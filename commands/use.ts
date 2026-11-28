@@ -9,16 +9,9 @@ import {
 import { versionLabel } from "../utils/tier.ts";
 import { findProject } from "../utils/project.ts";
 
-export class NotInstalled extends Error {
-  version: string;
+import { NotInstalled } from "./errors.ts";
 
-  constructor(version: string) {
-    super(`drenv: version '${version}' not installed`);
-
-    this.name = "NotInstalled";
-    this.version = version;
-  }
-}
+export { NotInstalled };
 
 export class NoVersionsInstalled extends Error {
   constructor() {

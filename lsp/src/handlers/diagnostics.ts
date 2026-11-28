@@ -1,6 +1,7 @@
 import type { Node } from "../ruby.ts";
 import type { Param } from "../types.ts";
 import { nodeRange } from "../analyze.ts";
+import { enclosingMethod } from "../resolve.ts";
 import {
   arrayPrimitivesRule,
   bulkConcatRule,
@@ -15,13 +16,6 @@ import type { Ctx } from "./ctx.ts";
 // Label keys (`anchor_x:`) surface without a colon; hash-rocket symbol keys
 // (`:anchor_x =>`) carry a leading one. Strip both so lookups match param names.
 const normKey = (text: string) => text.replace(/^:/, "").replace(/:$/, "");
-
-const enclosingMethod = (node: Node): Node | null => {
-  for (let p = node.parent; p; p = p.parent) {
-    if (p.type === "method" || p.type === "singleton_method") return p;
-  }
-  return null;
-};
 
 export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   const tree = ctx.ws.fileTree(uri);

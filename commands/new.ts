@@ -11,16 +11,9 @@ import {
 } from "../utils/installed-versions.ts";
 import { versionLabel } from "../utils/tier.ts";
 
-export class NotInstalled extends Error {
-  version: string;
+import { NotInstalled } from "./errors.ts";
 
-  constructor(version: string) {
-    super(`drenv: version '${version}' not installed`);
-
-    this.name = "NotInstalled";
-    this.version = version;
-  }
-}
+export { NotInstalled };
 
 type NewOptions = {
   version?: string;

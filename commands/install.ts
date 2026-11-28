@@ -330,6 +330,7 @@ export default async function install(options: { tier?: string } = {}) {
       spinner.succeed(message);
     } catch (err) {
       spinner.fail((err as Error).message);
+      Deno.exitCode = 1;
     } finally {
       spinner.stop();
     }

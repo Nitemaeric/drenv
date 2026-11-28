@@ -74,11 +74,6 @@ const scanSections = (lines: string[]): Section[] => {
     sections.push({ name, header: i, start: i + 1, end: lines.length });
   }
   sections[sections.length - 1].end = lines.length;
-  if (sections[0].header === -1 && sections.length > 1) {
-    sections[0].end = sections[1].header;
-  } else if (sections[0].header === -1) {
-    sections[0].end = lines.length;
-  }
   return sections;
 };
 

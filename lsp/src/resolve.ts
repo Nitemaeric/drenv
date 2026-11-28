@@ -51,7 +51,7 @@ const newTargetPath = (rhs: Node): string | null => {
     : null;
 };
 
-const enclosingMethod = (node: Node): Node | null => {
+export const enclosingMethod = (node: Node): Node | null => {
   for (let p = node.parent; p; p = p.parent) {
     if (p.type === "method" || p.type === "singleton_method") return p;
   }

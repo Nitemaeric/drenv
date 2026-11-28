@@ -1,5 +1,4 @@
 import { nodeRange } from "../analyze.ts";
-import type { Node } from "../ruby.ts";
 import type { Def, Loc, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
 
@@ -72,25 +71,20 @@ export const references = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
 
   // A local's references live inside its method, not across the workspace.
   const local = resolver.resolveLocal(uri, pos, word);
-  let scope: { uri: string; from: number; to: number } | null = null;
-  if (local) {
-    let method: Node | null = local.node;
-    while (
-      method && method.type !== "method" && method.type !== "singleton_method"
-    ) {
-      method = method.parent;
+  const scope = local
+    ? {
+      uri,
+      from: local.method.startPosition.row,
+      to: local.method.endPosition.row,
     }
-    if (method) {
-      scope = {
-        uri,
-        from: method.startPosition.row,
-        to: method.endPosition.row,
-      };
-    }
-  }
+    : null;
 
   const out: Loc[] = [];
-  const pattern = new RegExp(`\\b${word.replace(/[?!]/g, "\\$&")}\\b`, "g");
+  // `\b` never matches after `?`, `!`, or `=`.
+  const pattern = new RegExp(
+    `(?<![\\w])${word.replace(/[?!]/g, "\\$&")}(?![\\w])`,
+    "g",
+  );
   for (const fileUri of ws.fileUris()) {
     if (scope && fileUri !== scope.uri) continue;
     const lines = (ws.fileText(fileUri) ?? "").split("\n");

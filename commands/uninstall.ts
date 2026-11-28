@@ -2,16 +2,9 @@ import { versionsPath } from "../constants.ts";
 import { resolveVersionDir } from "../utils/installed-versions.ts";
 import { versionLabel } from "../utils/tier.ts";
 
-export class NotInstalled extends Error {
-  version: string;
+import { NotInstalled } from "./errors.ts";
 
-  constructor(version: string) {
-    super(`drenv: version '${version}' not installed`);
-
-    this.name = "NotInstalled";
-    this.version = version;
-  }
-}
+export { NotInstalled };
 
 export default async function uninstall(
   version: string,

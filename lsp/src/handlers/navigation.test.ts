@@ -220,6 +220,13 @@ describe("references", () => {
     assert(uris.has(uri("b.rb")));
   });
 
+  it("finds a name that ends in ?", () => {
+    const src = "def empty?\nend\nempty?\n";
+    const ctx = ctxOf({ "a.rb": src });
+    const out = references(ctx, uri("a.rb"), at(src, "empty?", 2));
+    assertEquals(out.length, 2);
+  });
+
   it("returns nothing on whitespace", () => {
     const ctx = ctxOf({ "a.rb": NAV });
     assertEquals(references(ctx, uri("a.rb"), { line: 4, character: 0 }), []);

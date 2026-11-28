@@ -4,11 +4,10 @@ import { basename, dirname } from "@std/path";
 import {
   type DependencySpec,
   InvalidManifest,
+  SOURCE_KINDS,
   type SourceKind,
   sourceKind,
 } from "./manifest.ts";
-
-const SOURCE_KINDS: SourceKind[] = ["github", "url", "git", "path"];
 
 export type ParsedSource = {
   kind: SourceKind;
