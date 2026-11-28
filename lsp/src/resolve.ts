@@ -1,6 +1,7 @@
 import type { Node } from "./ruby.ts";
 import type { ConstResolver, Def, Pos } from "./types.ts";
 import type { Workspace } from "./workspace.ts";
+import { armPaths } from "./yard.ts";
 
 export type LocalHit = {
   role: "parameter" | "block parameter" | "local variable";
@@ -15,7 +16,9 @@ export type LocalHit = {
  * patches Hash so `h.foo` reads `h[:foo]`, so they complete as members. */
 export type TypeGuess = {
   class: string;
-  source: "literal" | "new" | "ivar" | "return";
+  /** Two or more resolved arms. `class` is the first. */
+  classes?: string[];
+  source: "literal" | "new" | "ivar" | "return" | "yard";
   keys?: string[];
 };
 
@@ -120,7 +123,35 @@ export class Resolver implements ConstResolver {
     const before = line.slice(0, pos.character).match(/[\w?!]*$/)?.[0] ?? "";
     const after = line.slice(pos.character).match(/^[\w?!]*/)?.[0] ?? "";
     const word = before + after;
-    return word || null;
+    if (!word) return null;
+    // Tree-sitter parses `obj.mp=(1)` as an assignment of the call `obj.mp`,
+    // so the setter's name `mp=` is not a single token.
+    const node = this.#ws.fileTree(uri)?.rootNode.descendantForPosition({
+      row: pos.line,
+      column: pos.character,
+    });
+    const call = node?.parent?.type === "call" &&
+        node.parent.childForFieldName("method")?.id === node.id
+      ? node.parent
+      : null;
+    const method = call?.childForFieldName("method");
+    if (method?.text === `${word}=`) return method.text;
+    if (method?.text === word && call && this.#setterAssign(call)) {
+      return `${word}=`;
+    }
+    if (node?.text === `${word}=`) return node.text;
+    return word;
+  }
+
+  /** `recv.name = …` is the setter `name=`, including `recv.name=(…)`. */
+  #setterAssign(call: Node): boolean {
+    const parent = call.parent;
+    if (parent?.type !== "assignment") return false;
+    if (parent.childForFieldName("left")?.id !== call.id) return false;
+    for (let i = 0; i < parent.childCount; i++) {
+      if (parent.child(i)!.text === "=") return true;
+    }
+    return false;
   }
 
   enclosingNamespace(n: Node): string {
@@ -321,6 +352,93 @@ export class Resolver implements ConstResolver {
     return key ? this.namespaceIndex().get(key) ?? null : null;
   }
 
+  /** Nearest instance (or singleton) method of `name` on `qualified`. */
+  nearestMethod(
+    qualified: string,
+    name: string,
+    singleton = false,
+  ): Def | undefined {
+    return this.methodsOf(qualified, singleton ? { singleton: true } : {})
+      .find((m) => m.name === name);
+  }
+
+  /** `@param` type for `param`, and the namespace of the method that wrote it.
+   * The def's own tag wins, even with no type. Otherwise the nearest ancestor
+   * method of the same name and singleton bit. Match is by parameter name. */
+  paramType(
+    def: Def,
+    param: string,
+  ): { type: string; container: string } | undefined {
+    const own = def.tags?.params.find((p) => p.name === param);
+    if (own) {
+      return own.type
+        ? { type: own.type, container: def.container ?? "" }
+        : undefined;
+    }
+    return this.#inherited(def, (other) => {
+      const hit = other.tags?.params.find((p) => p.name === param);
+      return hit?.type
+        ? { type: hit.type, container: other.container ?? "" }
+        : undefined;
+    });
+  }
+
+  /** `@return` type and the namespace of the method that wrote it. */
+  returnType(def: Def): { type: string; container: string } | undefined {
+    if (def.tags?.returns) {
+      return { type: def.tags.returns, container: def.container ?? "" };
+    }
+    return this.#inherited(
+      def,
+      (other) =>
+        other.tags?.returns
+          ? { type: other.tags.returns, container: other.container ?? "" }
+          : undefined,
+    );
+  }
+
+  #inherited<T>(def: Def, pick: (other: Def) => T | undefined): T | undefined {
+    if (!def.container || !def.name) return undefined;
+    for (
+      const other of this.methodsOf(def.container, {
+        singleton: !!def.singleton,
+      })
+    ) {
+      if (other === def || other.name !== def.name) continue;
+      const hit = pick(other);
+      if (hit) return hit;
+    }
+    return undefined;
+  }
+
+  #resolveArms(type: string, container: string): string[] {
+    const out: string[] = [];
+    for (const path of armPaths(type)) {
+      if (CORE_CLASSES.has(path)) {
+        out.push(path);
+        continue;
+      }
+      const q = this.resolveConstName(path, container);
+      if (q) out.push(q);
+    }
+    return out;
+  }
+
+  #yardGuess(type: string, container: string): TypeGuess {
+    const classes = this.#resolveArms(type, container);
+    if (classes.length > 1) {
+      return { class: classes[0]!, classes, source: "yard" };
+    }
+    return { class: classes[0] ?? "", source: "yard" };
+  }
+
+  #defAt(uri: string, name: Node): Def | undefined {
+    return (this.#ws.defs.get(name.text) ?? []).find((d) =>
+      d.uri === uri && d.range.start.line === name.startPosition.row &&
+      d.range.start.character === name.startPosition.column
+    );
+  }
+
   /** Ranks a bare call's candidate definitions by the call site's enclosing
    * class, its superclass chain, then same-file — Ruby's own lookup order,
    * approximately. */
@@ -476,7 +594,7 @@ export class Resolver implements ConstResolver {
       receiver.type === "instance_variable" ||
       receiver.type === "class_variable"
     ) {
-      return this.#typeIvar(receiver);
+      return this.#typeIvar(uri, receiver);
     }
     if (receiver.type === "call" && allowReturn) {
       return this.#typeReturn(uri, receiver);
@@ -507,8 +625,19 @@ export class Resolver implements ConstResolver {
       for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
     scan(scope);
-    const rhs = (best as Node | null)?.childForFieldName("right");
-    if (!rhs) return null;
+    const assignment = best as Node | null;
+    if (assignment) {
+      const tag = this.#ws.typeTag(uri, assignment.startPosition.row);
+      if (tag) {
+        if (tag.name && tag.name !== name) {
+          return { class: "", source: "yard" };
+        }
+        return this.#yardGuess(tag.type, this.enclosingNamespace(receiver));
+      }
+    }
+
+    const rhs = assignment?.childForFieldName("right");
+    if (!rhs) return this.#paramGuess(uri, receiver);
 
     const core = LITERAL_CLASS[rhs.type];
     if (core) {
@@ -537,26 +666,71 @@ export class Resolver implements ConstResolver {
   // A dangling completion dot collapses the enclosing class into an ERROR node
   // (the def survives but its `class` parent doesn't), so fall back to the
   // nearest statement scope where the assignment still parses.
-  #typeIvar(receiver: Node): TypeGuess | null {
+  #paramGuess(uri: string, receiver: Node): TypeGuess | null {
+    const method = enclosingMethod(receiver);
+    const nameNode = method?.childForFieldName("name");
+    const params = method?.childForFieldName("parameters");
+    if (!method || !nameNode || !params) return null;
+    let isParam = false;
+    for (let i = 0; i < params.namedChildCount; i++) {
+      const child = params.namedChild(i)!;
+      const name = child.type === "identifier"
+        ? child.text
+        : child.childForFieldName("name")?.text;
+      if (name === receiver.text) isParam = true;
+    }
+    if (!isParam) return null;
+    const def = this.#defAt(uri, nameNode);
+    if (!def) return null;
+    const owned = this.paramType(def, receiver.text);
+    if (!owned) return null;
+    return this.#yardGuess(owned.type, owned.container);
+  }
+
+  #typeIvar(uri: string, receiver: Node): TypeGuess | null {
     const scope = enclosingClass(receiver) ??
       enclosingStatementScope(receiver);
     if (!scope) return null;
     const name = receiver.text;
 
-    const types: (string | null)[] = [];
-    const rhsNodes: Node[] = [];
+    const assigned: Node[] = [];
+    let nearest: Node | null = null;
     const scan = (n: Node) => {
       if (n.type === "assignment") {
         const left = n.childForFieldName("left");
         if (left?.type === receiver.type && left.text === name) {
-          const rhs = n.childForFieldName("right");
-          types.push(rhs ? this.#assignedClass(rhs, left) : null);
-          if (rhs) rhsNodes.push(rhs);
+          assigned.push(n);
+          if (
+            n.startIndex < receiver.startIndex &&
+            (!nearest || n.startIndex > nearest.startIndex)
+          ) {
+            nearest = n;
+          }
         }
       }
       for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
     scan(scope);
+
+    const nearestNode = nearest as Node | null;
+    if (nearestNode) {
+      const tag = this.#ws.typeTag(uri, nearestNode.startPosition.row);
+      if (tag && (!tag.name || tag.name === name)) {
+        return this.#yardGuess(tag.type, this.enclosingNamespace(nearestNode));
+      }
+      if (tag?.name && tag.name !== name) return { class: "", source: "yard" };
+    }
+
+    const types: (string | null)[] = [];
+    const rhsNodes: Node[] = [];
+    for (const n of assigned) {
+      const tag = this.#ws.typeTag(uri, n.startPosition.row);
+      if (tag && (!tag.name || tag.name === name)) continue;
+      const rhs = n.childForFieldName("right");
+      const left = n.childForFieldName("left")!;
+      types.push(rhs ? this.#assignedClass(rhs, left) : null);
+      if (rhs) rhsNodes.push(rhs);
+    }
 
     if (types.length === 0 || types.some((t) => t === null)) return null;
     const uniq = new Set(types);
@@ -582,38 +756,52 @@ export class Resolver implements ConstResolver {
       : null;
   }
 
-  // Rule 4: the receiver is a call `recv.meth`; type it by `meth`'s @return when
-  // `meth` resolves to exactly one workspace method (globally unique by name, or
-  // unique within `recv`'s own type — one nested, return-free hop).
+  // `@return` types this call. A receiver already typed by `@return` is a
+  // second hop and contributes nothing. A constant receiver reads the
+  // singleton method of that class. An untyped call does not fall through to
+  // "the method name is unique".
   #typeReturn(uri: string, receiver: Node): TypeGuess | null {
     const nameNode = receiver.childForFieldName("method");
     if (!nameNode) return null;
-    const candidates = (this.#ws.defs.get(nameNode.text) ?? []).filter((d) =>
-      d.kind === "method"
-    );
-    if (candidates.length === 0) return null;
+    const recv = receiver.childForFieldName("receiver");
+    const singletonRecv = recv?.type === "constant" ||
+      recv?.type === "scope_resolution";
+    const recvType = recv ? this.#receiverType(uri, recv, true) : null;
+    if (recvType?.source === "return") return null;
+    if (recv?.type === "call" && !recvType) return null;
+    if (recvType && !recvType.class) return null;
+
+    let arms = recvType?.classes ?? (recvType?.class ? [recvType.class] : null);
+    if (singletonRecv && recv) {
+      const q = this.resolveConstName(recv.text, this.enclosingNamespace(recv));
+      arms = q ? [q] : null;
+    }
 
     let target: Def | null = null;
-    if (new Set(candidates.map((c) => c.container ?? "")).size === 1) {
-      target = candidates[0];
+    if (arms) {
+      const found: Def[] = [];
+      for (const cls of arms) {
+        if (!cls || CORE_CLASSES.has(cls)) continue;
+        const hit = this.nearestMethod(cls, nameNode.text, singletonRecv);
+        if (hit) found.push(hit);
+      }
+      if (new Set(found).size === 1) target = found[0]!;
     } else {
-      const recv = receiver.childForFieldName("receiver");
-      const recvType = recv ? this.#receiverType(uri, recv, false) : null;
-      if (recvType) {
-        const chain = new Set(this.ancestors(recvType.class));
-        const inChain = candidates.filter((c) => chain.has(c.container ?? ""));
-        if (new Set(inChain.map((c) => c.container ?? "")).size === 1) {
-          target = inChain[0];
-        }
+      const candidates = (this.#ws.defs.get(nameNode.text) ?? []).filter((d) =>
+        d.kind === "method" && (singletonRecv ? !!d.singleton : !d.singleton)
+      );
+      if (new Set(candidates.map((c) => c.container ?? "")).size === 1) {
+        target = candidates[0] ?? null;
       }
     }
     if (!target) return null;
 
-    const t = target.doc?.match(/@return\s+\[([^\]]+)\]/)?.[1]
-      .match(/[A-Z][\w:]*/)?.[0];
-    if (!t) return null;
-    const cls = this.resolveConstName(t, target.container ?? "");
-    return cls ? { class: cls, source: "return" } : null;
+    const owned = this.returnType(target);
+    if (!owned) return null;
+    const classes = this.#resolveArms(owned.type, owned.container);
+    if (classes.length === 0) return null;
+    if (classes.length === 1) return { class: classes[0]!, source: "return" };
+    return { class: classes[0]!, classes, source: "return" };
   }
 
   #classChain(qualified: string): string[] {

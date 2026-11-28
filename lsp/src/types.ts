@@ -2,11 +2,36 @@ export type Pos = { line: number; character: number };
 export type Range = { start: Pos; end: Pos };
 export type Loc = { uri: string; range: Range };
 
+/** One `@overload`, or the parameter list of an `@!method`. */
+export type YardSig = {
+  params: {
+    name: string;
+    label: string;
+    optional: boolean;
+    rest: boolean;
+    type?: string;
+  }[];
+  returns?: string;
+};
+
+/** Tags that change completion or signature help. Hover still renders `doc`. */
+export type YardTags = {
+  params: { name: string; type?: string }[];
+  returns?: string;
+  overloads: YardSig[];
+};
+
 /** A workspace definition. */
 export type Def = Loc & {
   container?: string; // enclosing namespace, "Conjuration::Animation"
   kind?: "method" | "class" | "module";
   doc?: string; // raw comment block, rendered lazily
+  /** Method name. Set on method defs so inheritance can match without the map key. */
+  name?: string;
+  /** Parameters as written on the def or on an `@!method` signature. */
+  rubyParams?: { name: string; label: string }[];
+  /** YARD tags parsed once at index time. Absent when the comment has none. */
+  tags?: YardTags;
   superclass?: string; // as written at the class site
   singleton?: boolean; // P3: `def self.x` — display `Class.x`, not `Class#x`
   includes?: string[]; // module names from `include X` in this body, as written

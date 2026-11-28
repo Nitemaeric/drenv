@@ -20,13 +20,17 @@ editors report the server crashing on startup.
   methods on literal receivers (`[1, 2].`), your project's and vendored
   libraries' definitions, and one-hop typed variables (`enemies = []` →
   `enemies.` completes Array; `@anim = Animation.new` → `@anim.` completes the
-  class, inherited methods included).
+  class, inherited methods included). YARD `@param`, `@type`, and `@return` type
+  those receivers, including comma unions. `@!method` and `@!attribute` complete
+  as methods.
 - **Docs on hover** — the same content docs.dragonruby.org serves, matched to
   your installed engine version; your own code's comment blocks render too, with
   YARD tags (`@param`, `@return`, `@example`, …) as rich markdown and constant
   references as clickable links.
 - **Signature help** — positional/keyword parameters with the active argument
-  highlighted, including paren-less calls.
+  highlighted, including paren-less calls. Project methods pick up `@param` and
+  `@return` (inherited when the method itself omits them). `@overload` is shown
+  when the argument count matches one variant.
 - **Go to definition / references** — across `mygame/` and `vendor/`, with
   Ruby-style method resolution (own class, superclass chain, then same file) and
   method-scoped results for locals and parameters.

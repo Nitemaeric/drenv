@@ -71,6 +71,23 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         kind: 5, // Field
         detail: "hash key",
       }));
+      // A comma union completes every arm. One label per name. Core arms
+      // (`Array<T>`, `Hash{K => V}`) use the core table, not the parameter.
+      if ("classes" in guess && guess.classes && guess.classes.length > 1) {
+        const seen = new Set<string>();
+        const items: unknown[] = [...keyItems];
+        for (const cls of guess.classes) {
+          const part = CORE_CLASSES.has(cls)
+            ? completeCore(cls)
+            : methodCompletions(ctx, cls, false);
+          for (const item of part as { label: string }[]) {
+            if (seen.has(item.label)) continue;
+            seen.add(item.label);
+            items.push(item);
+          }
+        }
+        return items;
+      }
       if (CORE_CLASSES.has(guess.class)) {
         return [...keyItems, ...completeCore(guess.class)];
       }

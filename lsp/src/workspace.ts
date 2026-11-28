@@ -2,9 +2,10 @@ import { walk } from "@std/fs";
 import { dirname, join, resolve, toFileUrl } from "@std/path";
 
 import { readLock } from "../../utils/lockfile.ts";
-import { nodeRange } from "./analyze.ts";
+import { extractParams, nodeRange } from "./analyze.ts";
 import { type Node, Ruby, type Tree } from "./ruby.ts";
 import type { Def, Pos } from "./types.ts";
+import { parseSignature, parseTypeTag, tagsOf } from "./yard.ts";
 
 /** A single `textDocument/didChange` edit. A ranged edit patches the stored
  * text; a change with no `range` is a full-document replacement. */
@@ -31,6 +32,8 @@ export class Workspace {
   #ruby: Ruby;
   #fileText = new Map<string, string>();
   #fileTree = new Map<string, Tree>();
+  /** `@type` on the assignment that starts at this line. */
+  #typeTags = new Map<string, Map<number, { name?: string; type: string }>>();
 
   constructor(ruby: Ruby) {
     this.#ruby = ruby;
@@ -46,6 +49,12 @@ export class Workspace {
 
   fileUris(): Iterable<string> {
     return this.#fileText.keys();
+  }
+
+  /** `@type` attached to the assignment on this line, if the comment names it
+   * or names no variable. */
+  typeTag(uri: string, line: number): { name?: string; type: string } | null {
+    return this.#typeTags.get(uri)?.get(line) ?? null;
   }
 
   indexFile(uri: string, text: string): Tree {
@@ -127,12 +136,20 @@ export class Workspace {
       if (node.type === "method") {
         const name = node.childForFieldName("name");
         if (name && mode !== "skip") {
+          const doc = docAbove(node.startPosition.row);
+          const tags = tagsOf(doc);
           addDef(name.text, {
             uri,
             range: nodeRange(name),
             kind: "method",
+            name: name.text,
             container: container || undefined,
-            doc: docAbove(node.startPosition.row),
+            doc,
+            rubyParams: extractParams(node).map(({ name: n, label }) => ({
+              name: n,
+              label,
+            })),
+            ...(tags ? { tags } : {}),
             ...(mode === "singleton" ? { singleton: true } : {}),
           });
         }
@@ -153,12 +170,20 @@ export class Workspace {
       ) {
         const name = node.childForFieldName("name");
         if (name) {
+          const doc = docAbove(node.startPosition.row);
+          const tags = tagsOf(doc);
           addDef(name.text, {
             uri,
             range: nodeRange(name),
             kind: "method",
+            name: name.text,
             container: container || undefined,
-            doc: docAbove(node.startPosition.row),
+            doc,
+            rubyParams: extractParams(node).map(({ name: n, label }) => ({
+              name: n,
+              label,
+            })),
+            ...(tags ? { tags } : {}),
             singleton: true,
           });
         }
@@ -197,14 +222,27 @@ export class Workspace {
         for (let i = 0; i < (argsNode?.namedChildCount ?? 0); i++) {
           const arg = argsNode!.namedChild(i)!;
           if (arg.type !== "simple_symbol") continue;
-          addDef(arg.text.slice(1), {
+          const attrName = arg.text.slice(1);
+          const tags = tagsOf(doc);
+          addDef(attrName, {
             uri,
             range: nodeRange(arg),
             kind: "method",
+            name: attrName,
             container: container || undefined,
             doc,
+            ...(tags ? { tags } : {}),
             ...(mode === "singleton" ? { singleton: true } : {}),
           });
+        }
+      }
+
+      if (node.type === "assignment") {
+        const tag = parseTypeTag(docAbove(node.startPosition.row) ?? "");
+        if (tag) {
+          const map = this.#typeTags.get(uri) ?? new Map();
+          map.set(node.startPosition.row, tag);
+          this.#typeTags.set(uri, map);
         }
       }
 
@@ -213,6 +251,7 @@ export class Workspace {
       }
     };
     visit(tree.rootNode, "", undefined, "instance");
+    this.#indexDirectives(uri, lines, tree, addDef);
     return tree;
   }
 
@@ -278,6 +317,147 @@ export class Workspace {
       if (kept.length > 0) this.defs.set(name, kept);
       else this.defs.delete(name);
     }
+    this.#typeTags.delete(uri);
+  }
+
+  /** `@!method` and `@!attribute` in a class or module body become defs.
+   * Indented tag lines belong to the directive above them. */
+  #indexDirectives(
+    uri: string,
+    lines: string[],
+    tree: Tree,
+    addDef: (name: string, loc: Def) => void,
+  ): void {
+    const scopeAt = (
+      line: number,
+      column: number,
+    ): { container: string; singleton: boolean } | null => {
+      let node: Node | null = tree.rootNode.descendantForPosition({
+        row: line,
+        column,
+      });
+      const parts: string[] = [];
+      let eigen = 0;
+      let foreign = false;
+      let inMethod = false;
+      for (let p: Node | null = node; p; p = p.parent) {
+        if (p.type === "method" || p.type === "singleton_method") {
+          inMethod = true;
+        }
+        if (p.type === "singleton_class") {
+          if (p.namedChild(0)?.type !== "self") foreign = true;
+          else eigen++;
+        } else if (p.type === "class" || p.type === "module") {
+          const name = p.childForFieldName("name")?.text;
+          if (name) parts.unshift(name);
+        }
+      }
+      if (inMethod || foreign || eigen > 1 || parts.length === 0) return null;
+      return { container: parts.join("::"), singleton: eigen === 1 };
+    };
+
+    const flush = (rows: { text: string; line: number }[]) => {
+      if (!rows.some((r) => /^@!(method|attribute)\b/.test(r.text))) return;
+      const hash = lines[rows[0].line].indexOf("#");
+      const scope = scopeAt(rows[0].line, Math.max(0, hash));
+      if (!scope) return;
+      let cur: {
+        kind: "method" | "attribute";
+        header: string;
+        body: string[];
+        line: number;
+      } | null = null;
+      const emit = () => {
+        if (!cur) return;
+        const doc = cur.body.join("\n").replace(/\n+$/, "") || undefined;
+        const tags = tagsOf(doc);
+        const base = {
+          uri,
+          kind: "method" as const,
+          container: scope.container,
+          doc,
+          ...(tags ? { tags } : {}),
+          ...(scope.singleton ? { singleton: true } : {}),
+        };
+        const raw = lines[cur.line];
+        if (cur.kind === "method") {
+          const sig = parseSignature(cur.header);
+          if (!sig) return;
+          const at = raw.indexOf(sig.name);
+          if (at < 0) return;
+          addDef(sig.name, {
+            ...base,
+            name: sig.name,
+            range: {
+              start: { line: cur.line, character: at },
+              end: { line: cur.line, character: at + sig.name.length },
+            },
+            rubyParams: sig.params.map(({ name, label }) => ({ name, label })),
+          });
+          return;
+        }
+        const attr = cur.header.match(/^(?:\[(r|w|rw)\]\s+)?([A-Za-z_]\w*)$/);
+        if (!attr) return;
+        const mode = attr[1] ?? "rw";
+        const name = attr[2];
+        const at = raw.lastIndexOf(name);
+        if (at < 0) return;
+        const range = {
+          start: { line: cur.line, character: at },
+          end: { line: cur.line, character: at + name.length },
+        };
+        const names = mode === "r"
+          ? [name]
+          : mode === "w"
+          ? [`${name}=`]
+          : [name, `${name}=`];
+        for (const methodName of names) {
+          addDef(methodName, {
+            ...base,
+            name: methodName,
+            range,
+            ...(methodName.endsWith("=")
+              ? {
+                rubyParams: [{
+                  name: methodName.slice(0, -1),
+                  label: methodName.slice(0, -1),
+                }],
+              }
+              : {}),
+          });
+        }
+      };
+      for (const row of rows) {
+        const head = row.text.match(/^@!(method|attribute)\b\s*(.*)$/);
+        if (head) {
+          emit();
+          cur = {
+            kind: head[1] as "method" | "attribute",
+            header: head[2].trim(),
+            body: [],
+            line: row.line,
+          };
+          continue;
+        }
+        if (cur && (row.text.startsWith("  ") || row.text.trim() === "")) {
+          cur.body.push(row.text.startsWith("  ") ? row.text.slice(2) : "");
+        }
+      }
+      emit();
+    };
+
+    let rows: { text: string; line: number }[] = [];
+    const close = () => {
+      if (rows.length) flush(rows);
+      rows = [];
+    };
+    for (let r = 0; r < lines.length; r++) {
+      const trimmed = lines[r].trim();
+      if (trimmed.startsWith("#")) {
+        rows.push({ text: trimmed.replace(/^#[ ]?/, ""), line: r });
+      } else close();
+    }
+    close();
   }
 
   async #indexTree(dir: string, skip: RegExp[] = []): Promise<void> {
