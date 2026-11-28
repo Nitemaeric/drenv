@@ -1,5 +1,5 @@
-import { exists } from "@std/fs";
-import { join } from "@std/path";
+import { exists, walk } from "@std/fs";
+import { join, relative } from "@std/path";
 import { parse } from "@std/toml";
 
 import {
@@ -9,7 +9,7 @@ import {
 } from "../manifest.ts";
 import type { LockedDependency } from "../lockfile.ts";
 import { copyTree } from "../copy-tree.ts";
-import { filesetDigest, type FilesetPart } from "../integrity.ts";
+import { type FilesetPart, sha256Hex } from "../integrity.ts";
 
 export type VendorContext = {
   /** Absolute path to the project's `mygame` directory. */
@@ -123,6 +123,77 @@ export type StageResult = {
   staged: boolean;
 };
 
+// Same skips as copyTree: `.git` and `.DS_Store` are not copied, so they must
+// not keep a path dep dirty.
+const SHAPE_SKIP = [/(^|[\\/])\.DS_Store$/, /(^|[\\/])\.git([\\/]|$)/];
+
+const fileShape = async (path: string): Promise<string> => {
+  const info = await Deno.stat(path);
+  const mode = ((info.mode ?? 0) & 0o777).toString(8);
+  const hash = await sha256Hex(await Deno.readFile(path));
+  return `f ${mode} ${hash}`;
+};
+
+/**
+ * Vendored layout of `parts`: empty directories, file bytes, and permission
+ * bits. A missing part is recorded — a content digest ignores it, which let a
+ * new include that does not exist look unchanged.
+ */
+const filesetShape = async (
+  parts: FilesetPart[],
+): Promise<Map<string, string>> => {
+  const records = new Map<string, string>();
+
+  for (const part of parts) {
+    const info = await Deno.stat(part.path).catch(() => null);
+    if (!info) {
+      records.set(part.prefix, "missing");
+      continue;
+    }
+
+    if (info.isFile) {
+      records.set(part.prefix, await fileShape(part.path));
+      continue;
+    }
+
+    if (part.prefix) records.set(part.prefix, "d");
+
+    for await (const entry of walk(part.path, { skip: SHAPE_SKIP })) {
+      const rel = relative(part.path, entry.path).replaceAll("\\", "/");
+      if (!rel || rel === ".") continue;
+      const key = part.prefix ? `${part.prefix}/${rel}` : rel;
+      records.set(key, entry.isDirectory ? "d" : await fileShape(entry.path));
+    }
+  }
+
+  // copyTree ensureDir's every parent of a nested include. The vendor walk
+  // records those directories; the source parts do not. Fill missing ancestors
+  // only — never overwrite a file, and never store directory mode (copyTree
+  // turns 0700 into 0755, which would recopy forever).
+  for (const key of [...records.keys()]) {
+    const segments = key.split("/");
+    segments.pop();
+    while (segments.length > 0) {
+      const ancestor = segments.join("/");
+      if (ancestor && !records.has(ancestor)) records.set(ancestor, "d");
+      segments.pop();
+    }
+  }
+
+  return records;
+};
+
+const sameShape = (
+  left: Map<string, string>,
+  right: Map<string, string>,
+): boolean => {
+  if (left.size !== right.size) return false;
+  for (const [key, value] of left) {
+    if (right.get(key) !== value) return false;
+  }
+  return true;
+};
+
 /**
  * Mirrors a fetched library's package root into its vendor directory and
  * returns the require path. `staging` is the fetched tree — a temp checkout for
@@ -160,13 +231,16 @@ export const stageIntoVendor = async (
   ];
 
   // Re-vendoring rewrites every file's mtime, which makes DragonRuby's hot
-  // reloader reload the whole tree on boot. Recomputing the digest from the live
-  // source every sync keeps the "never miss a local edit" guarantee while
-  // skipping the churn when nothing — source or vendored output — has changed.
+  // reloader reload the whole tree on boot. Skip only when the vendored
+  // entrypoint exists and the tree matches, including empty directories and
+  // permission bits. A missing include or entrypoint falls through and throws.
   if (
     options.cache && await exists(dest) &&
-    await filesetDigest([{ path: dest, prefix: "" }]) ===
-      await filesetDigest(parts)
+    await exists(join(dest, entrypoint)) &&
+    sameShape(
+      await filesetShape([{ path: dest, prefix: "" }]),
+      await filesetShape(parts),
+    )
   ) {
     return { require, staged: false };
   }

@@ -100,4 +100,40 @@ describe("watchPathDeps", () => {
       "vendored file should be re-synced after the source changed",
     );
   });
+
+  it("re-vendors a transitive path dep when its source changes", async () => {
+    const dragon = join(tmp, "dragon_input");
+    await ensureDir(join(dragon, "lib"));
+    await Deno.writeTextFile(join(dragon, "lib", "dragon_input.rb"), "# di\n");
+    await Deno.writeTextFile(
+      join(tmp, "lib", "drenv.toml"),
+      '[dependencies.dragon_input]\npath = "../dragon_input"\n',
+    );
+    await bundle(project);
+
+    const vendored = join(
+      project.mygame,
+      "vendor",
+      "dragon_input",
+      "dragon_input.rb",
+    );
+
+    controller = new AbortController();
+    watching = watchPathDeps(project, controller.signal, () => {});
+    await delay(400);
+
+    await Deno.writeTextFile(
+      join(dragon, "lib", "dragon_input.rb"),
+      "# di changed\n",
+    );
+
+    const synced = await waitFor(
+      () => Deno.readTextFile(vendored),
+      "# di changed\n",
+    );
+    assert(
+      synced,
+      "transitive path dep should be re-synced after the source changed",
+    );
+  });
 });

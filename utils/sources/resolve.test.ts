@@ -223,6 +223,38 @@ describe("stageIntoVendor caching", () => {
     assertEquals((await stage(staging, mygame)).staged, false);
   });
 
+  it("skips the copy for a nested include file and a nested include directory", async () => {
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(mygame);
+
+    const nestedFile = join(tmp, "nested-file");
+    await ensureDir(join(nestedFile, "lib"));
+    await ensureDir(join(nestedFile, "metadata"));
+    await Deno.writeTextFile(join(nestedFile, "lib", "lib.rb"), "# lib\n");
+    await Deno.writeTextFile(join(nestedFile, "metadata", "app.json"), "{}\n");
+    await Deno.writeTextFile(
+      join(nestedFile, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "lib.rb"\ninclude = ["metadata/app.json"]\n',
+    );
+    assertEquals((await stage(nestedFile, mygame)).staged, true);
+    assertEquals((await stage(nestedFile, mygame)).staged, false);
+
+    const nestedDir = join(tmp, "nested-dir");
+    await ensureDir(join(nestedDir, "lib"));
+    await ensureDir(join(nestedDir, "sprites", "glyphs"));
+    await Deno.writeTextFile(join(nestedDir, "lib", "lib.rb"), "# lib\n");
+    await Deno.writeTextFile(
+      join(nestedDir, "sprites", "glyphs", "a.png"),
+      "PNG",
+    );
+    await Deno.writeTextFile(
+      join(nestedDir, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "lib.rb"\ninclude = ["sprites/glyphs"]\n',
+    );
+    assertEquals((await stage(nestedDir, mygame)).staged, true);
+    assertEquals((await stage(nestedDir, mygame)).staged, false);
+  });
+
   it("re-vendors when a source file changes", async () => {
     const { staging, mygame } = await setup();
     await stage(staging, mygame);
@@ -276,5 +308,79 @@ describe("stageIntoVendor caching", () => {
 
     assertEquals((await stage(staging, mygame, false)).staged, true);
     assertEquals((await stage(staging, mygame, false)).staged, true);
+  });
+
+  it("throws when a newly declared include path does not exist", async () => {
+    const { staging, mygame } = await setup();
+    await stage(staging, mygame);
+
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "lib.rb"\ninclude = ["sprites", "nope"]\n',
+    );
+
+    await assertRejects(
+      () => stage(staging, mygame),
+      Error,
+      "include path 'nope' not found",
+    );
+  });
+
+  it("does not cache a hit when the entrypoint file is gone", async () => {
+    const { staging, mygame } = await setup();
+    await stage(staging, mygame);
+
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "missing.rb"\ninclude = ["sprites"]\n',
+    );
+
+    await assertRejects(
+      () => stage(staging, mygame),
+      Error,
+      "entrypoint 'missing.rb' not found",
+    );
+  });
+
+  it("re-vendors when an empty directory is added under the package", async () => {
+    const { staging, mygame } = await setup();
+    await stage(staging, mygame);
+
+    await ensureDir(join(staging, "lib", "sounds"));
+
+    assertEquals((await stage(staging, mygame)).staged, true);
+    assert(
+      await exists(join(mygame, "vendor", "lib", "sounds"), {
+        isDirectory: true,
+      }),
+    );
+  });
+
+  it("re-vendors when an empty included directory is deleted from vendor", async () => {
+    const { staging, mygame } = await setup();
+    await Deno.remove(join(staging, "sprites", "a.png"));
+
+    assertEquals((await stage(staging, mygame)).staged, true);
+    const vendored = join(mygame, "vendor", "lib", "sprites");
+    assert(await exists(vendored, { isDirectory: true }));
+
+    await Deno.remove(vendored, { recursive: true });
+
+    assertEquals((await stage(staging, mygame)).staged, true);
+    assert(await exists(vendored, { isDirectory: true }));
+  });
+
+  it("re-vendors when a file's executable bit changes", async () => {
+    if (Deno.build.os === "windows") return;
+    const { staging, mygame } = await setup();
+    await stage(staging, mygame);
+
+    await Deno.chmod(join(staging, "lib", "lib.rb"), 0o755);
+
+    assertEquals((await stage(staging, mygame)).staged, true);
+    const mode = (await Deno.stat(join(mygame, "vendor", "lib", "lib.rb")))
+      .mode ?? 0;
+    assert((mode & 0o111) !== 0, "executable bit was not copied");
+    assertEquals((await stage(staging, mygame)).staged, false);
   });
 });

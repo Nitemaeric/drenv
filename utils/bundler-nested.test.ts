@@ -13,8 +13,8 @@ import { bundle, reconcile, updateDependency } from "./bundler.ts";
 import { readLock } from "./lockfile.ts";
 import type { Project } from "./project.ts";
 
-const git = async (args: string[], cwd: string) => {
-  const { success, stderr } = await new Deno.Command("git", {
+const git = async (args: string[], cwd: string): Promise<string> => {
+  const { success, stdout, stderr } = await new Deno.Command("git", {
     args: [
       "-c",
       "user.name=drenv-test",
@@ -34,6 +34,8 @@ const git = async (args: string[], cwd: string) => {
       `git ${args.join(" ")}: ${new TextDecoder().decode(stderr)}`,
     );
   }
+
+  return new TextDecoder().decode(stdout).trim();
 };
 
 /** A library at <tmp>/<name> with lib/<name>.rb and an optional drenv.toml. */
@@ -508,5 +510,94 @@ describe("bundler (nested dependencies)", () => {
       logs.join("\n"),
       "using your spec",
     );
+  });
+
+  it("rejects transitive git deps that declare different refs", async () => {
+    const url = "https://example.com/shared.git";
+    await makeLib(
+      tmp,
+      "parent_a",
+      '[package]\nroot = "lib"\nentrypoint = "parent_a.rb"\n\n' +
+        `[dependencies.shared]\ngit = "${url}"\nref = "aaa"\n`,
+    );
+    await makeLib(
+      tmp,
+      "parent_b",
+      '[package]\nroot = "lib"\nentrypoint = "parent_b.rb"\n\n' +
+        `[dependencies.shared]\ngit = "${url}"\nref = "bbb"\n`,
+    );
+
+    const project = await makeGame(
+      tmp,
+      '[dependencies.parent_a]\npath = "../../parent_a"\n\n' +
+        '[dependencies.parent_b]\npath = "../../parent_b"\n',
+    );
+
+    await assertRejects(
+      () => bundle(project),
+      Error,
+      "conflicting specs for 'shared'",
+    );
+  });
+
+  it("requires a shared top-level dep before its parent after an unrelated update", async () => {
+    await makeLib(tmp, "dragon_input");
+    await makeLib(
+      tmp,
+      "conjuration",
+      '[package]\nroot = "lib"\nentrypoint = "conjuration.rb"\n\n' +
+        '[dependencies.dragon_input]\npath = "../dragon_input"\n',
+    );
+    await makeLib(tmp, "other");
+
+    const project = await makeGame(
+      tmp,
+      '[dependencies.conjuration]\npath = "../../conjuration"\n\n' +
+        '[dependencies.dragon_input]\npath = "../../dragon_input"\n\n' +
+        '[dependencies.other]\npath = "../../other"\n',
+    );
+
+    await bundle(project);
+    const before = await readLock(project.lockPath);
+    assertEquals(
+      before?.dependencies.find((d) => d.name === "dragon_input")?.via,
+      ["conjuration"],
+    );
+
+    await updateDependency(project, "other");
+
+    const bundleFile = await Deno.readTextFile(
+      join(project.mygame, "app", "drenv_bundle.rb"),
+    );
+    assert(
+      bundleFile.indexOf("vendor/dragon_input/") <
+        bundleFile.indexOf("vendor/conjuration/"),
+      "dragon_input must stay required before conjuration",
+    );
+  });
+
+  it("checks out a git ref when a tag is also declared", async () => {
+    const repo = await makeLib(tmp, "timer", undefined, "# v1\n");
+    await git(["init", "-b", "main"], repo);
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "v1"], repo);
+    await git(["tag", "v1"], repo);
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# v2\n");
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "v2"], repo);
+    const sha = await git(["rev-parse", "HEAD"], repo);
+
+    const project = await makeGame(
+      tmp,
+      `[dependencies.timer]\ngit = "${
+        repo.replaceAll("\\", "/")
+      }"\ntag = "v1"\nref = "${sha}"\n`,
+    );
+    await bundle(project);
+
+    const vendored = await Deno.readTextFile(
+      join(project.mygame, "vendor", "timer", "timer.rb"),
+    );
+    assertEquals(vendored.replaceAll("\r\n", "\n"), "# v2\n");
   });
 });

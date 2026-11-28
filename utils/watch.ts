@@ -1,7 +1,8 @@
 import { exists } from "@std/fs";
 import { dirname, resolve, SEPARATOR } from "@std/path";
 
-import { readManifest, sourceKind } from "./manifest.ts";
+import { type DependencySpec, readManifest, sourceKind } from "./manifest.ts";
+import { type LockedDependency, readLock } from "./lockfile.ts";
 import { type VendorContext, vendorDependency } from "./sources/mod.ts";
 import type { Project } from "./project.ts";
 
@@ -10,11 +11,26 @@ const DEBOUNCE_MS = 150;
 const ignored = (path: string): boolean =>
   path.endsWith(".DS_Store") || path.includes(`${SEPARATOR}.git${SEPARATOR}`);
 
+/** A locked transitive path dep. Git and github entries are not watched. */
+const lockedPathSpec = (
+  locked: LockedDependency,
+): DependencySpec | undefined => {
+  if (!locked.via?.length || !locked.source.startsWith("path:")) {
+    return undefined;
+  }
+  return {
+    name: locked.name,
+    path: locked.source.slice("path:".length),
+    entrypoint: locked.entrypoint,
+  };
+};
+
 /**
  * Watches the source directory of every `path:` dependency and re-vendors it
  * when its files change, so DragonRuby's hot reload picks up edits to a local
- * library while the game runs. Remote deps are pinned, so they're never
- * watched. Runs until `signal` is aborted (when the game exits).
+ * library while the game runs. Transitive path deps are taken from the lock
+ * (`via` set); git and github deps are pinned and never watched. Runs until
+ * `signal` is aborted (when the game exits).
  */
 export const watchPathDeps = async (
   project: Project,
@@ -23,10 +39,20 @@ export const watchPathDeps = async (
 ): Promise<void> => {
   const manifest = await readManifest(project.manifestPath);
   const manifestDir = dirname(project.manifestPath);
+  const lock = await readLock(project.lockPath);
+
+  const specs = new Map<string, DependencySpec>();
+  for (const dep of manifest.dependencies) {
+    if (sourceKind(dep) === "path") specs.set(dep.name, dep);
+  }
+  for (const locked of lock?.dependencies ?? []) {
+    if (specs.has(locked.name)) continue;
+    const spec = lockedPathSpec(locked);
+    if (spec) specs.set(locked.name, spec);
+  }
 
   const targets: { name: string; dir: string }[] = [];
-  for (const dep of manifest.dependencies) {
-    if (sourceKind(dep) !== "path") continue;
+  for (const dep of specs.values()) {
     const dir = resolve(manifestDir, dep.path!);
     if (!await exists(dir)) continue;
     // Canonicalize so prefix checks match the paths fs events report — macOS
@@ -41,7 +67,6 @@ export const watchPathDeps = async (
     manifestDir,
     log: () => {},
   };
-  const specs = new Map(manifest.dependencies.map((dep) => [dep.name, dep]));
 
   const watcher = Deno.watchFs(targets.map((t) => t.dir));
   const pending = new Set<string>();

@@ -49,4 +49,14 @@ describe("compareVersions", () => {
     assertEquals(compareVersions("7.11", "7.11-indie") < 0, true);
     assertEquals(compareVersions("7.11-pro", "7.11-indie") > 0, true);
   });
+
+  it("orders -standard and a trailing -beta token without NaN", () => {
+    assertEquals(compareVersions("7.11-standard", "7.11"), 0);
+    assertEquals(compareVersions("7.11-pro", "7.11-standard") > 0, true);
+    assertEquals(compareVersions("7.12-beta", "7.11-pro") > 0, true);
+    assertEquals(compareVersions("7.11-beta", "7.11") < 0, true);
+    assertEquals(compareVersions("7.11-beta2", "7.11-beta10") < 0, true);
+    assertEquals(Number.isNaN(compareVersions("7.11-standard", "7.11")), false);
+    assertEquals(Number.isNaN(compareVersions("7.12-beta", "7.11")), false);
+  });
 });

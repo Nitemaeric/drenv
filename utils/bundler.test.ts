@@ -207,4 +207,37 @@ describe("bundler (library-resolved entrypoint)", () => {
 
     assertEquals(lock.dependencies[0].require, ["vendor/mylib/mylib.rb"]);
   });
+
+  it("reconcile follows a changed library entrypoint into the lock and bundle", async () => {
+    await Deno.writeTextFile(join(tmp, "repo", "lib", "old.rb"), "# old\n");
+    await Deno.writeTextFile(join(tmp, "repo", "lib", "new.rb"), "# new\n");
+    await Deno.writeTextFile(
+      join(tmp, "repo", "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "old.rb"\n',
+    );
+
+    await bundle(project);
+
+    await Deno.remove(join(tmp, "repo", "lib", "old.rb"));
+    await Deno.writeTextFile(
+      join(tmp, "repo", "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "new.rb"\n',
+    );
+
+    await reconcile(project);
+
+    const lock = await readLock(project.lockPath);
+    assertEquals(lock?.dependencies[0].require, ["vendor/mylib/new.rb"]);
+    const generated = await Deno.readTextFile(
+      join(project.mygame, "app", "drenv_bundle.rb"),
+    );
+    assert(generated.includes("require 'vendor/mylib/new.rb'"));
+    assertFalse(generated.includes("old.rb"));
+    assertEquals(
+      await Deno.readTextFile(
+        join(project.mygame, "vendor", "mylib", "new.rb"),
+      ),
+      "# new\n",
+    );
+  });
 });

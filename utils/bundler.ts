@@ -38,18 +38,21 @@ const context = (
 
 /**
  * A dependency's declared identity — source plus pins — used to decide whether
- * two declarations of the same name agree. Resolved refs are deliberately
- * excluded: a lock-derived spec carries the pinned sha while a manifest spec
- * carries the declared intent, and those must compare equal.
+ * two declarations of the same name agree. A declared `ref` participates; a
+ * missing one is omitted so a floating spec still matches a lock identity.
+ * The resolved lock sha is not part of that identity (it would look like a pin
+ * change on every floating dep).
  */
 const specIdentity = (spec: DependencySpec): string => {
   const kind = sourceKind(spec);
-  return [
+  const parts = [
     `${kind}:${spec[kind]}`,
     spec.tag ?? "",
     spec.branch ?? "",
     spec.entrypoint ?? "",
-  ].join("|");
+  ];
+  if (spec.ref) parts.push(`ref:${spec.ref}`);
+  return parts.join("|");
 };
 
 const lockedIdentity = (locked: LockedDependency): string =>
@@ -162,6 +165,9 @@ const resolveGraph = async (
           }) but your drenv.toml declares it — using your spec`,
         );
       }
+      // Still record the edge. A later update rebuilds children only from
+      // `via`, and this package has to be required before `parent`.
+      existing.via.add(parent.spec.name);
       return;
     }
 
@@ -243,9 +249,12 @@ const resolveGraph = async (
     }
     state.set(name, "done");
 
+    const via = [...node.via].sort();
     ordered.push({
       ...node.locked!,
-      via: node.topLevel ? undefined : [...node.via].sort(),
+      // Keep parents even for a top-level package — `via` is the only edge
+      // that survives into the lock, and require order is rebuilt from it.
+      via: via.length ? via : undefined,
     });
   };
 
@@ -346,6 +355,7 @@ export const reconcile = async (
   const manifest = await readManifest(project.manifestPath);
   const ctx = context(project, log);
 
+  let requireChanged = false;
   for (const locked of lock.dependencies) {
     // Path deps sync from the manifest's spec (their source is mutable), or
     // from the lock for transitive ones. Remote deps are always restored from
@@ -356,7 +366,17 @@ export const reconcile = async (
     const dir = join(project.mygame, "vendor", locked.name);
 
     if (sourceKind(spec) === "path") {
-      await vendorDependency(spec, ctx);
+      const result = await vendorDependency(spec, ctx);
+      // `[package].entrypoint` lives in the library, not the game manifest, so
+      // the lock digest stays put while the file we need to require changes.
+      const next = result.locked.require;
+      if (
+        next.length !== locked.require.length ||
+        next.some((path, index) => path !== locked.require[index])
+      ) {
+        locked.require = next;
+        requireChanged = true;
+      }
     } else if (!await matches(dir, locked.integrity)) {
       await vendorDependency(lockedToSpec(locked), ctx);
 
@@ -368,6 +388,7 @@ export const reconcile = async (
     }
   }
 
+  if (requireChanged) await writeLock(project.lockPath, lock);
   await writeBundleFile(project.mygame, lock);
   await ensureVendorIgnore(project.mygame);
 

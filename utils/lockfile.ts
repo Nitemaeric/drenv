@@ -8,7 +8,8 @@ export type LockedDependency = {
   ref?: string;
   require: string[];
   integrity?: string;
-  /** Names of the dependencies that requested this one; absent = top-level. */
+  /** Packages that depend on this one. Omitted when none do — a top-level
+   * package can still list parents so require order survives an update. */
   via?: string[];
   /** The declared tag/branch pin, kept so the dep can be re-resolved later. */
   tag?: string;

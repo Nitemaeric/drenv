@@ -52,12 +52,25 @@ export const vendorGit = async (
   ctx: VendorContext,
 ): Promise<VendorResult> => {
   const url = spec.git!;
+  // `ref` wins over tag/branch, matching `gitRef` / `vendorGithub`. A sha is
+  // not fetchable with `--depth 1`, so any declared ref clones in full.
   const named = spec.tag ?? spec.branch;
 
   const tmp = await Deno.makeTempDir({ prefix: "drenv-git-" });
 
   try {
-    if (named) {
+    if (spec.ref) {
+      const { ok } = await git(["clone", url, tmp]);
+      if (!ok) {
+        throw new Error(`drenv: failed to clone '${spec.name}' from ${url}`);
+      }
+      const { ok: checkedOut } = await git(["-C", tmp, "checkout", spec.ref]);
+      if (!checkedOut) {
+        throw new Error(
+          `drenv: failed to checkout '${spec.ref}' for '${spec.name}'`,
+        );
+      }
+    } else if (named) {
       const { ok } = await git([
         "clone",
         "--depth",
@@ -70,18 +83,6 @@ export const vendorGit = async (
       if (!ok) {
         throw new Error(
           `drenv: failed to clone '${spec.name}' from ${url} (ref ${named})`,
-        );
-      }
-    } else if (spec.ref) {
-      // Arbitrary commits aren't fetchable with --depth 1, so clone in full.
-      const { ok } = await git(["clone", url, tmp]);
-      if (!ok) {
-        throw new Error(`drenv: failed to clone '${spec.name}' from ${url}`);
-      }
-      const { ok: checkedOut } = await git(["-C", tmp, "checkout", spec.ref]);
-      if (!checkedOut) {
-        throw new Error(
-          `drenv: failed to checkout '${spec.ref}' for '${spec.name}'`,
         );
       }
     } else {
