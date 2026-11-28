@@ -93,6 +93,30 @@ export class Workspace {
     // inside `class << self` — not this class's methods.
     type Mode = "instance" | "singleton" | "skip";
 
+    const addMethod = (
+      method: Node,
+      name: Node,
+      container: string,
+      singleton: boolean,
+    ) => {
+      const doc = docAbove(method.startPosition.row);
+      const tags = tagsOf(doc);
+      addDef(name.text, {
+        uri,
+        range: nodeRange(name),
+        kind: "method",
+        name: name.text,
+        container: container || undefined,
+        doc,
+        rubyParams: extractParams(method).map(({ name: n, label }) => ({
+          name: n,
+          label,
+        })),
+        ...(tags ? { tags } : {}),
+        ...(singleton ? { singleton: true } : {}),
+      });
+    };
+
     const visit = (
       node: Node,
       container: string,
@@ -136,22 +160,7 @@ export class Workspace {
       if (node.type === "method") {
         const name = node.childForFieldName("name");
         if (name && mode !== "skip") {
-          const doc = docAbove(node.startPosition.row);
-          const tags = tagsOf(doc);
-          addDef(name.text, {
-            uri,
-            range: nodeRange(name),
-            kind: "method",
-            name: name.text,
-            container: container || undefined,
-            doc,
-            rubyParams: extractParams(node).map(({ name: n, label }) => ({
-              name: n,
-              label,
-            })),
-            ...(tags ? { tags } : {}),
-            ...(mode === "singleton" ? { singleton: true } : {}),
-          });
+          addMethod(node, name, container, mode === "singleton");
         }
         const inner: Mode = mode === "skip" ? "skip" : "instance";
         for (let i = 0; i < node.namedChildCount; i++) {
@@ -160,33 +169,16 @@ export class Workspace {
         return;
       }
 
-      // `def self.x` is a class method only directly in the class body. Inside
-      // `class << self`, `self` is the eigenclass, so the def is not `Class.x`.
-      // A non-`self` receiver is skipped: it isn't provably this namespace.
+      // `def self.x` is a class method only in the class body. Inside
+      // `class << self`, `self` is the eigenclass. A non-`self` receiver
+      // is not this namespace.
       if (
         node.type === "singleton_method" &&
         node.childForFieldName("object")?.type === "self" &&
         mode === "instance"
       ) {
         const name = node.childForFieldName("name");
-        if (name) {
-          const doc = docAbove(node.startPosition.row);
-          const tags = tagsOf(doc);
-          addDef(name.text, {
-            uri,
-            range: nodeRange(name),
-            kind: "method",
-            name: name.text,
-            container: container || undefined,
-            doc,
-            rubyParams: extractParams(node).map(({ name: n, label }) => ({
-              name: n,
-              label,
-            })),
-            ...(tags ? { tags } : {}),
-            singleton: true,
-          });
-        }
+        if (name) addMethod(node, name, container, true);
       }
 
       // `include M` / `extend M` recorded on the enclosing namespace's Def.

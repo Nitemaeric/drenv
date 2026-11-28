@@ -70,7 +70,6 @@ const activeIndex = (call: Node, pos: Pos): number => {
   return active;
 };
 
-/** Argument nodes, skipping a block. Not the active-parameter index. */
 const argCount = (call: Node): number => {
   const args = call.childForFieldName("arguments");
   if (!args) return 0;
@@ -86,16 +85,11 @@ const argCount = (call: Node): number => {
 const formatType = (type: string): string => typeArms(type).join(", ");
 
 const fits = (sig: YardSig, count: number): boolean => {
-  let required = 0;
-  let optional = 0;
-  let rest = false;
-  for (const p of sig.params) {
-    if (p.rest) rest = true;
-    else if (p.optional) optional++;
-    else required++;
-  }
-  return rest ? count >= required : count >= required &&
-    count <= required + optional;
+  const params = sig.params.filter((p) => !p.label.startsWith("&"));
+  const rest = params.some((p) => p.rest);
+  const required = params.filter((p) => !p.rest && !p.optional).length;
+  const optional = params.filter((p) => p.optional).length;
+  return count >= required && (rest || count <= required + optional);
 };
 
 const pieceOf = (

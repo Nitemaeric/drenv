@@ -334,6 +334,7 @@ describe("YARD tags as types", () => {
       "  camera = Camera.new",
       "  camera.ui.draw",
       "  camera.ui.draw.slide",
+      "  (camera.ui).draw.slide",
       "end",
       "",
     ].join("\n");
@@ -345,6 +346,10 @@ describe("YARD tags as types", () => {
     );
     assertEquals(
       labelsAt(ctx, u, src, "camera.ui.draw.slide", "camera.ui.draw"),
+      [],
+    );
+    assertEquals(
+      labelsAt(ctx, u, src, "(camera.ui).draw.slide", "(camera.ui).draw"),
       [],
     );
     const md = hoverText(ctx, u, src, "camera.ui.draw", "draw");
@@ -446,6 +451,10 @@ describe("YARD tags as types", () => {
       "    def opts(opts)",
       "      opts.each",
       "    end",
+      "    # @param [Hash{String => Hud, Sidebar}] bag",
+      "    def bag(bag)",
+      "      bag.each",
+      "    end",
       "    # @param [Array<Hud, Sidebar>] nested",
       "    def nested(nested)",
       "      nested.each",
@@ -467,6 +476,7 @@ describe("YARD tags as types", () => {
       "  hud = Game::Hud.new",
       "  hud.items(nil)",
       "  hud.opts(nil)",
+      "  hud.bag(nil)",
       "  hud.nested(nil)",
       "  hud.panel.paint",
       "  hud.mixed.map",
@@ -486,6 +496,7 @@ describe("YARD tags as types", () => {
     assertEquals(labelsAt(ctx, u, src, "items.each", "items"), array);
     assertEquals(labelsAt(ctx, u, src, "nested.each", "nested"), array);
     assertEquals(labelsAt(ctx, u, src, "opts.each", "opts"), hash);
+    assertEquals(labelsAt(ctx, u, src, "bag.each", "bag"), hash);
     assertEquals(labelsAt(ctx, u, src, "hud.panel.paint", "hud.panel"), [
       "paint",
     ]);
@@ -495,6 +506,7 @@ describe("YARD tags as types", () => {
     const mixed = [
       ...new Set([
         ...array,
+        "bag",
         "items",
         "opts",
         "nested",
@@ -520,6 +532,16 @@ describe("YARD tags as types", () => {
       "nil",
       "hud.opts(opts: Hash{String => Widget})",
       0,
+    );
+    expectSig(
+      ctx,
+      u,
+      src,
+      "hud.bag(nil)",
+      "nil",
+      "hud.bag(bag: Hash{String => Hud, Sidebar})",
+      0,
+      ["bag: Hash{String => Hud, Sidebar}"],
     );
     expectSig(
       ctx,
@@ -659,6 +681,11 @@ describe("YARD tags as types", () => {
       "  #   @return [Sidebar]",
       "  def paint(*args)",
       "  end",
+      "  # @overload brush(x, &block)",
+      "  #   @param [Integer] x",
+      "  #   @return [Hud]",
+      "  def brush(*args)",
+      "  end",
       "end",
       "def tick",
       "  p = Painter.new",
@@ -670,6 +697,8 @@ describe("YARD tags as types", () => {
       "  p.find(1)",
       "  p.paint(1)",
       "  p.paint(1, 2)",
+      "  p.brush(1)",
+      "  p.brush(1) { }",
       "end",
       "",
     ].join("\n");
@@ -725,6 +754,25 @@ describe("YARD tags as types", () => {
       "2",
       "p.paint(x: Integer, y: Integer) → Sidebar",
       1,
+    );
+    expectSig(
+      ctx,
+      u,
+      src,
+      "p.brush(1)",
+      "1",
+      "p.brush(x: Integer, &block) → Hud",
+      0,
+      ["x: Integer", "&block"],
+    );
+    expectSig(
+      ctx,
+      u,
+      src,
+      "p.brush(1) { }",
+      "1",
+      "p.brush(x: Integer, &block) → Hud",
+      0,
     );
   });
 

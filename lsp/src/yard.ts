@@ -61,11 +61,9 @@ export class YardRenderer {
 
     const typed = (rest: string): string => {
       const r = rest.match(/^(?:\[([^\]]*)\])?\s*(.*)$/);
-      return r
-        ? `${r[1] ? `(${this.renderType(r[1], container)}) ` : ""}${
-          this.inlineMd(r[2] ?? "")
-        }`
-        : this.inlineMd(rest);
+      return `${r?.[1] ? `(${this.renderType(r[1], container)}) ` : ""}${
+        this.inlineMd(r?.[2] ?? "")
+      }`;
     };
 
     for (const line of raw.split("\n")) {
@@ -183,8 +181,6 @@ const NON_TYPE = new Set([
   "self",
 ]);
 
-/** Text inside the brackets that open `s`, or null when `s` does not start
- * with `[`. Commas inside `<>` `{}` `()` stay inside. */
 const readBracket = (s: string): string | null => {
   if (!s.startsWith("[")) return null;
   let depth = 0;
@@ -199,25 +195,28 @@ const readBracket = (s: string): string | null => {
   return null;
 };
 
-/** Top-level comma split. `Array<Hud, Sidebar>` is one arm. */
-export const typeArms = (type: string): string[] => {
-  const arms: string[] = [];
+/** Commas inside `<>` `{}` `()` `[]` stay in the piece. `=>` is not a closer. */
+const splitTop = (s: string): string[] => {
+  const parts: string[] = [];
   let depth = 0;
   let cur = "";
-  for (const ch of type) {
-    if (ch === "<" || ch === "{" || ch === "(") depth++;
-    else if (ch === ">" || ch === "}" || ch === ")") {
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if ("<{([".includes(ch)) depth++;
+    else if (")}]".includes(ch) || (ch === ">" && s[i - 1] !== "=")) {
       depth = Math.max(0, depth - 1);
     } else if (ch === "," && depth === 0) {
-      arms.push(cur.trim());
+      parts.push(cur.trim());
       cur = "";
       continue;
     }
     cur += ch;
   }
-  if (cur.trim()) arms.push(cur.trim());
-  return arms;
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
 };
+
+export const typeArms = (type: string): string[] => splitTop(type);
 
 /** Outer constant paths of a type list. Ducks and non-completing arms drop. */
 export const armPaths = (type: string): string[] => {
@@ -230,16 +229,15 @@ export const armPaths = (type: string): string[] => {
   return out;
 };
 
-/** `@type [Animation]` or `@type [Animation] hero` from a stripped comment. */
 export const parseTypeTag = (
   doc: string,
 ): { name?: string; type: string } | null => {
   for (const line of doc.split("\n")) {
-    if (!line.startsWith("@type")) continue;
-    const type = readBracket(line.replace(/^@type\s+/, ""));
+    const rest = line.replace(/^@type\s+/, "");
+    if (rest === line) continue;
+    const type = readBracket(rest);
     if (type === null) continue;
-    const after = line.replace(/^@type\s+/, "").slice(type.length + 2).trim();
-    const name = after.match(/^(\S+)/)?.[1];
+    const name = rest.slice(type.length + 2).trim().match(/^(\S+)/)?.[1];
     return name ? { type, name } : { type };
   }
   return null;
@@ -265,27 +263,8 @@ const splitParam = (
   return { name, type, text: after.slice(type.length + 2).trim() };
 };
 
-const splitArgs = (inner: string): string[] => {
-  const parts: string[] = [];
-  let depth = 0;
-  let cur = "";
-  for (const ch of inner) {
-    if (ch === "(" || ch === "[" || ch === "{" || ch === "<") depth++;
-    else if (ch === ")" || ch === "]" || ch === "}" || ch === ">") {
-      depth = Math.max(0, depth - 1);
-    } else if (ch === "," && depth === 0) {
-      parts.push(cur.trim());
-      cur = "";
-      continue;
-    }
-    cur += ch;
-  }
-  if (cur.trim()) parts.push(cur.trim());
-  return parts;
-};
-
 const sigParams = (inner: string): YardSig["params"] =>
-  splitArgs(inner).map((label) => {
+  splitTop(inner).map((label) => {
     if (label.startsWith("*")) {
       return {
         name: label.replace(/^\*+/, ""),
@@ -298,7 +277,6 @@ const sigParams = (inner: string): YardSig["params"] =>
     return { name, label, optional: label.includes("="), rest: false };
   });
 
-/** `draw(x, y = nil)` → name and parameters. Parens are required. */
 export const parseSignature = (
   header: string,
 ): { name: string; params: YardSig["params"] } | null => {
@@ -307,14 +285,8 @@ export const parseSignature = (
   return { name: m[1], params: sigParams(m[2]) };
 };
 
-const bracketType = (rest: string): string | undefined => {
-  const type = readBracket(rest.trim());
-  return type === null ? undefined : type;
-};
-
-/** Params, return, and overloads from a stripped comment. Indented tags
- * belong to the overload above them. */
-export const parseYard = (raw: string): YardTags => {
+// An indented tag belongs to the overload above it, not the method.
+const parseYard = (raw: string): YardTags => {
   const params: YardTags["params"] = [];
   let returns: string | undefined;
   const overloads: YardSig[] = [];
@@ -324,8 +296,9 @@ export const parseYard = (raw: string): YardTags => {
     if (current && (line.startsWith(" ") || line.trim() === "")) {
       const tag = line.trim().match(/^@(param|return)\b\s*(.*)$/);
       if (!tag) continue;
-      if (tag[1] === "return") current.returns = bracketType(tag[2]);
-      else {
+      if (tag[1] === "return") {
+        current.returns = readBracket(tag[2].trim()) ?? undefined;
+      } else {
         const p = splitParam(tag[2]);
         const slot = p && current.params.find((x) => x.name === p.name);
         if (slot && p?.type) slot.type = p.type;
@@ -335,14 +308,14 @@ export const parseYard = (raw: string): YardTags => {
     const ov = line.match(/^@overload\s+(\S.*)$/);
     if (ov) {
       const sig = parseSignature(ov[1].trim());
-      current = { params: sig?.params ?? [], returns: undefined };
+      current = { params: sig?.params ?? [] };
       overloads.push(current);
       continue;
     }
     current = null;
     const tag = line.match(/^@(param|return)\b\s*(.*)$/);
     if (!tag) continue;
-    if (tag[1] === "return") returns = bracketType(tag[2]);
+    if (tag[1] === "return") returns = readBracket(tag[2].trim()) ?? undefined;
     else {
       const p = splitParam(tag[2]);
       if (p) params.push({ name: p.name, ...(p.type ? { type: p.type } : {}) });
@@ -355,7 +328,6 @@ export const parseYard = (raw: string): YardTags => {
   };
 };
 
-/** Tags worth storing. Empty comments stay off the def. */
 export const tagsOf = (doc: string | undefined): YardTags | undefined => {
   if (!doc) return undefined;
   const tags = parseYard(doc);

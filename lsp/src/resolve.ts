@@ -135,11 +135,9 @@ export class Resolver implements ConstResolver {
       ? node.parent
       : null;
     const method = call?.childForFieldName("method");
-    if (method?.text === `${word}=`) return method.text;
     if (method?.text === word && call && this.#setterAssign(call)) {
       return `${word}=`;
     }
-    if (node?.text === `${word}=`) return node.text;
     return word;
   }
 
@@ -540,7 +538,15 @@ export class Resolver implements ConstResolver {
    * certain. The `return`-dispatch rule may type the immediately-prior receiver,
    * but that result is never re-fed to type a further one — the chain stops. */
   receiverType(uri: string, receiver: Node): TypeGuess | null {
-    return this.#receiverType(uri, receiver, true);
+    if (receiver.type === "identifier") return this.#typeLocal(uri, receiver);
+    if (
+      receiver.type === "instance_variable" ||
+      receiver.type === "class_variable"
+    ) {
+      return this.#typeIvar(uri, receiver);
+    }
+    if (receiver.type === "call") return this.#typeReturn(uri, receiver);
+    return null;
   }
 
   /** The single literal RHS a local was assigned in `method`, if assigned
@@ -580,26 +586,6 @@ export class Resolver implements ConstResolver {
     if (assignments.length !== 1 || mutated) return null;
     const rhs = assignments[0].childForFieldName("right");
     return rhs && rhs.type in LITERAL_CLASS ? rhs : null;
-  }
-
-  #receiverType(
-    uri: string,
-    receiver: Node,
-    allowReturn: boolean,
-  ): TypeGuess | null {
-    if (receiver.type === "identifier") {
-      return this.#typeLocal(uri, receiver);
-    }
-    if (
-      receiver.type === "instance_variable" ||
-      receiver.type === "class_variable"
-    ) {
-      return this.#typeIvar(uri, receiver);
-    }
-    if (receiver.type === "call" && allowReturn) {
-      return this.#typeReturn(uri, receiver);
-    }
-    return null;
   }
 
   // Rule 1 (literal) + rule 2 (`Klass.new`): the nearest preceding same-method
@@ -763,10 +749,11 @@ export class Resolver implements ConstResolver {
   #typeReturn(uri: string, receiver: Node): TypeGuess | null {
     const nameNode = receiver.childForFieldName("method");
     if (!nameNode) return null;
-    const recv = receiver.childForFieldName("receiver");
+    let recv = receiver.childForFieldName("receiver");
+    while (recv?.type === "parenthesized_statements") recv = recv.namedChild(0);
     const singletonRecv = recv?.type === "constant" ||
       recv?.type === "scope_resolution";
-    const recvType = recv ? this.#receiverType(uri, recv, true) : null;
+    const recvType = recv ? this.receiverType(uri, recv) : null;
     if (recvType?.source === "return") return null;
     if (recv?.type === "call" && !recvType) return null;
     if (recvType && !recvType.class) return null;
