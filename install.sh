@@ -84,7 +84,11 @@ if [ -n "${BIN_NAME##*.exe}" ]; then
 
   echo "Add the following line to your shell profile ($PROFILE):"
   echo ""
-  echo "    export PATH=\"\$HOME/.drenv/bin:\$PATH\""
+  if [ "$SHELL_NAME" = "fish" ]; then
+    echo "    fish_add_path \"\$HOME/.drenv/bin\""
+  else
+    echo "    export PATH=\"\$HOME/.drenv/bin:\$PATH\""
+  fi
   echo ""
   echo "Then restart your shell or run:"
   echo "    source $PROFILE"

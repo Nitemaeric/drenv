@@ -94,16 +94,56 @@ async function authenticate(kv: Deno.Kv, spinner: Ora): Promise<string> {
   return apiKey;
 }
 
+/** itch.io rejects a bad API key with 401/403 or `errors: ["invalid key"]`. */
+class ItchAuthError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ItchAuthError";
+  }
+}
+
+const isInvalidItchKey = (errors: string[] | undefined): boolean =>
+  !!errors?.some((error) => /invalid key/i.test(error));
+
 async function getDownloadKeyId(apiKey: string): Promise<number> {
   const res = await fetch(`${ITCH_API}/profile/owned-keys`, {
     headers: { "Authorization": apiKey },
   });
 
-  const data = await res.json();
+  let data: {
+    errors?: string[];
+    owned_keys?: { game_id: number; id: number }[];
+  } | undefined;
 
-  if (data.errors) {
+  try {
+    data = await res.json();
+  } catch {
+    data = undefined;
+  }
+
+  const errors = Array.isArray(data?.errors)
+    ? data.errors.map(String)
+    : undefined;
+
+  if (
+    res.status === 401 || res.status === 403 || isInvalidItchKey(errors)
+  ) {
+    throw new ItchAuthError(
+      `drenv: could not fetch owned keys: ${
+        errors?.join(", ") ?? `status ${res.status}`
+      }`,
+    );
+  }
+
+  if (errors) {
     throw new Error(
-      `drenv: could not fetch owned keys: ${data.errors.join(", ")}`,
+      `drenv: could not fetch owned keys: ${errors.join(", ")}`,
+    );
+  }
+
+  if (!res.ok || !data) {
+    throw new Error(
+      `drenv: could not fetch owned keys: status ${res.status}`,
     );
   }
 
@@ -118,6 +158,23 @@ async function getDownloadKeyId(apiKey: string): Promise<number> {
   }
 
   return entry.id;
+}
+
+/**
+ * Runs `fetchKey` once. On an auth failure only, re-authenticates and tries
+ * exactly once more. Any other error propagates.
+ */
+export async function resolveItchDownloadKey(
+  apiKey: string,
+  reauthenticate: () => Promise<string>,
+): Promise<{ apiKey: string; downloadKeyId: number }> {
+  try {
+    return { apiKey, downloadKeyId: await getDownloadKeyId(apiKey) };
+  } catch (error) {
+    if (!(error instanceof ItchAuthError)) throw error;
+    const fresh = await reauthenticate();
+    return { apiKey: fresh, downloadKeyId: await getDownloadKeyId(fresh) };
+  }
 }
 
 async function getUpload(
@@ -211,14 +268,13 @@ async function installFromItch(kv: Deno.Kv, spinner: Ora): Promise<string> {
   }
 
   spinner.text = "Finding DragonRuby GTK download key...";
-  let downloadKeyId: number;
-  try {
-    downloadKeyId = await getDownloadKeyId(apiKey);
-  } catch {
-    // Cached key may be expired — re-authenticate and retry once
-    apiKey = await authenticate(kv, spinner);
-    downloadKeyId = await getDownloadKeyId(apiKey);
-  }
+  // Cached key may be expired — re-authenticate and retry once on auth failure.
+  const resolved = await resolveItchDownloadKey(
+    apiKey,
+    () => authenticate(kv, spinner),
+  );
+  apiKey = resolved.apiKey;
+  const downloadKeyId = resolved.downloadKeyId;
 
   const upload = await getUpload(apiKey, downloadKeyId, "standard");
 

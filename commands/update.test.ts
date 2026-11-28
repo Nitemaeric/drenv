@@ -81,4 +81,46 @@ describe("update", () => {
       "no dependency named 'nope'",
     );
   });
+
+  it("rejects an unknown dependency name when there is no lockfile", async () => {
+    await assertRejects(
+      () => update("nope"),
+      Error,
+      "no dependency named 'nope'",
+    );
+    assertEquals(await exists(project.lockPath), false);
+  });
+
+  it("reports a dependency that disappeared", async () => {
+    await ensureDir(join(tmp, "other"));
+    await Deno.writeTextFile(join(tmp, "other", "other.rb"), "# other\n");
+    await Deno.writeTextFile(
+      project.manifestPath,
+      [
+        "[dependencies.conjuration]",
+        'path = "../../lib"',
+        'entrypoint = "conjuration.rb"',
+        "",
+        "[dependencies.other]",
+        'path = "../../other"',
+        'entrypoint = "other.rb"',
+        "",
+      ].join("\n"),
+    );
+    await bundle(project);
+    logs.length = 0;
+
+    await Deno.writeTextFile(
+      project.manifestPath,
+      '[dependencies.conjuration]\npath = "../../lib"\nentrypoint = "conjuration.rb"\n',
+    );
+
+    await update();
+
+    const out = logs.join("\n");
+    assertStringIncludes(out, "other");
+    assertStringIncludes(out, "removed");
+    assert(!out.includes("→"));
+    assert(!out.includes("conjuration  added"));
+  });
 });

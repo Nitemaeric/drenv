@@ -27,7 +27,15 @@ export default async function selfUpdate() {
   const dataResponse = await fetch(
     "https://api.github.com/repos/nitemaeric/drenv/releases/latest",
   );
+  if (!dataResponse.ok) {
+    throw new Error(
+      `drenv: failed to read the latest release (status ${dataResponse.status})`,
+    );
+  }
   const data = await dataResponse.json();
+  if (typeof data.tag_name !== "string") {
+    throw new Error("drenv: latest release response is missing tag_name");
+  }
 
   const localVersion = parse(config.version);
   const remoteVersion = parse(data.tag_name.slice(1));
@@ -44,8 +52,10 @@ export default async function selfUpdate() {
 
       const downloadResponse = await fetch(targetAsset.browser_download_url);
 
-      if (!downloadResponse.body) {
-        throw new Error("Could not download the new version");
+      if (!downloadResponse.ok || !downloadResponse.body) {
+        throw new Error(
+          `drenv: failed to download the update (status ${downloadResponse.status})`,
+        );
       }
 
       await installBinary(downloadResponse.body, drenvBinPath);
