@@ -13,9 +13,8 @@ plain Ruby projects are untouched.
 
 - Neovim **>= 0.11** (for the native `vim.lsp.config` / `vim.lsp.enable` API).
 - `drenv` on your `PATH`. If you installed drenv the usual way, add
-  `~/.drenv/bin` to your `PATH`. The config below prefers a `drenv-lsp-spike`
-  binary while the spike branch exists and falls back to `drenv` once
-  `drenv lsp` ships in the main binary.
+  `~/.drenv/bin` to your `PATH`. The config below runs `drenv lsp`, the same
+  command the VS Code and Zed extensions use.
 
 ## Neovim >= 0.11 (native API)
 
@@ -23,12 +22,7 @@ Drop this in your config (e.g. `~/.config/nvim/init.lua`, or a file under
 `~/.config/nvim/lua/` that you `require`):
 
 ```lua
--- Prefer the spike binary while it exists; fall back to `drenv` once
--- `drenv lsp` ships in the main binary.
-local drenv = vim.fn.exepath("drenv-lsp-spike")
-if drenv == "" then
-  drenv = vim.fn.exepath("drenv")
-end
+local drenv = vim.fn.exepath("drenv")
 
 if drenv ~= "" then
   vim.lsp.config("drenv", {
@@ -61,10 +55,7 @@ config:
 local lspconfig = require("lspconfig")
 local configs = require("lspconfig.configs")
 
-local drenv = vim.fn.exepath("drenv-lsp-spike")
-if drenv == "" then
-  drenv = vim.fn.exepath("drenv")
-end
+local drenv = vim.fn.exepath("drenv")
 
 if drenv ~= "" and not configs.drenv then
   configs.drenv = {
@@ -100,5 +91,5 @@ design.
 
 This config is **untested on the machine it was authored on** (Neovim is not
 installed there). It mirrors the server command the field-tested Zed extension
-uses (`drenv-lsp-spike` → `drenv`, arg `lsp`). Please report issues if the
-root-marker or filetype wiring needs adjustment for your setup.
+uses (`drenv` with arg `lsp`). Please report issues if the root-marker or
+filetype wiring needs adjustment for your setup.

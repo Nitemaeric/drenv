@@ -219,9 +219,9 @@ function ManifestMock() {
         <span class="text-zinc-100">[package]</span>
       </div>
       <div>
-        <span class="text-sky-300">name</span>
+        <span class="text-sky-300">root</span>
         <span class="text-zinc-100">{" = "}</span>
-        <span class="text-emerald-300">"my_game"</span>
+        <span class="text-emerald-300">"lib"</span>
       </div>
       <div>
         <Wavy>

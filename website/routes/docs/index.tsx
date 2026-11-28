@@ -76,6 +76,11 @@ const GROUPS: Group[] = [
           "Sync dependencies and launch the project. Watches path deps and re-vendors them as you edit. Extra args go to dragonruby.",
       },
       {
+        name: "build [args...]",
+        desc:
+          "Verify dependencies against the lockfile, then package the project locally with dragonruby-publish --only-package. Extra args are forwarded.",
+      },
+      {
         name: "publish [args...]",
         desc:
           "Verify dependencies against the lockfile, then run dragonruby-publish — always shipping exactly what's locked.",

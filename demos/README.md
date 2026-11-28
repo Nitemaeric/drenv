@@ -24,8 +24,8 @@ npm run studio      # opens the Remotion Studio to scrub/preview compositions
 ## Render
 
 ```sh
-npm run render      # → out/quick-start.mp4
-npm run render:gif  # → out/quick-start.gif
+npm run render             # all compositions → out/*.mp4
+npm run render:quickstart  # → out/quick-start.mp4
 ```
 
 ## Layout

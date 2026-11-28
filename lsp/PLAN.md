@@ -6,11 +6,11 @@
 > self-contained: it captures what the spike proved, the architecture, the
 > design principles, and the phased path to production.
 
-Status: **P1–P3 complete, validated** (branch `feat/lsp`). The ~1,800-line spike
-server is modularized into `lsp/src/*` (P1) with the full engine index (P2) and
-inference-lite + new perf rules + the `drenv.toml` service (P3) landed. 60
-scripted client checks pass over stdio; field-tested in Zed via a dev extension
-against the conjuration monorepo. Owner: Nitemaeric.
+Status: **P1–P3 complete, validated** (branch `main`). `lsp/server.ts` is a thin
+entry over `lsp/src/*` (P1) with the full engine index (P2) and inference-lite +
+new perf rules + the `drenv.toml` service (P3) landed. 65 scripted client checks
+pass over stdio; field-tested in Zed via a dev extension against the conjuration
+monorepo. Owner: Nitemaeric.
 
 ---
 
@@ -234,10 +234,10 @@ Files: `lsp/server.ts` (server), `lsp/client-test.ts` (scripted protocol client
   the VS Code extension to the marketplace. Neovim is out of scope for
   distribution (a config snippet lives in `editors/nvim/README.md` for anyone
   who wants it).
-- `drenv lsp doctor` (optional, read-only): diagnose a broken connection —
-  project markers detected here, engine found, binary on PATH, editors installed
-  — and print copy-paste config for unpublished setups. drenv never writes
-  another app's config files.
+- [done] `drenv lsp doctor` (read-only, `lsp/doctor.ts`, wired from `main.ts`):
+  diagnose a broken connection — project markers detected here, engine found,
+  binary on PATH, editors installed. drenv never writes another app's config
+  files.
 - Docs: site page + `docs/lsp.md`; demo clip via the existing Remotion pipeline
   (`demos/`).
 - Release as **experimental** in a minor (`drenv lsp` clearly labeled), keep the
@@ -272,9 +272,9 @@ Files: `lsp/server.ts` (server), `lsp/client-test.ts` (scripted protocol client
 
 ## Evidence
 
-- Branch: `feat/lsp` — modular server (`lsp/src/*`), client tests, Zed + VS Code
+- Branch: `main` — modular server (`lsp/src/*`), client tests, Zed + VS Code
   extensions, this plan.
-- 60/60 scripted checks
+- 65/65 scripted checks
   (`deno run -A lsp/client-test.ts deno run -A main.ts lsp`).
 - Binary cost: +~2.2 MB WASM (74 MB total). Parse: ~7 ms/file. Engine index
   build: sub-second (uncached).

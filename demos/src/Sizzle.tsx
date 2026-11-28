@@ -22,31 +22,70 @@ const SEG_END_HOLD = 10;
 
 // --- Condensed segments ------------------------------------------------------
 
-const installTimeline = buildTimeline([
-  { kind: "command", text: "drenv install" },
-  { kind: "output", text: "✔ drenv: Installed 7.11", tone: "green", hold: 16 },
-  { kind: "command", text: "drenv new my-game" },
-  { kind: "output", text: "drenv: Created my-game (7.11)", tone: "green", hold: 16 },
-  { kind: "command", text: "drenv run" },
-  { kind: "output", text: "▸ Launching DragonRuby 7.11", tone: "rose", hold: 22 },
-] satisfies ScriptLine[], { endHold: SEG_END_HOLD });
+const installTimeline = buildTimeline(
+  [
+    { kind: "command", text: "drenv install" },
+    {
+      kind: "output",
+      text: "✔ drenv: Installed 7.11",
+      tone: "green",
+      hold: 16,
+    },
+    { kind: "command", text: "drenv new my-game" },
+    {
+      kind: "output",
+      text: "drenv: Created my-game (7.11)",
+      tone: "green",
+      hold: 16,
+    },
+    { kind: "command", text: "drenv run" },
+    {
+      kind: "output",
+      text: "▸ Launching DragonRuby 7.11",
+      tone: "rose",
+      hold: 22,
+    },
+  ] satisfies ScriptLine[],
+  { endHold: SEG_END_HOLD },
+);
 
-const depsTimeline = buildTimeline([
-  { kind: "command", text: "drenv add github:Nitemaeric/conjuration" },
-  { kind: "output", text: "drenv: added conjuration", tone: "green", hold: 16 },
-  { kind: "command", text: "drenv update" },
-  { kind: "output", text: "drenv: updated", tone: "muted" },
-  { kind: "output", text: "  conjuration  a1b2c3d → f4e5d6c", tone: "green", hold: 22 },
-] satisfies ScriptLine[], { endHold: SEG_END_HOLD });
+const depsTimeline = buildTimeline(
+  [
+    { kind: "command", text: "drenv add github:Nitemaeric/conjuration" },
+    {
+      kind: "output",
+      text: "drenv: added conjuration",
+      tone: "green",
+      hold: 16,
+    },
+    { kind: "command", text: "drenv update" },
+    { kind: "output", text: "drenv: updated", tone: "muted" },
+    {
+      kind: "output",
+      text: "  conjuration  a1b2c3d → f4e5d6c",
+      tone: "green",
+      hold: 22,
+    },
+  ] satisfies ScriptLine[],
+  { endHold: SEG_END_HOLD },
+);
 
-const tiersTimeline = buildTimeline([
-  { kind: "command", text: "drenv install --tier pro" },
-  { kind: "output", text: "✔ drenv: Installed 7.11-pro", tone: "green", hold: 16 },
-  { kind: "command", text: "drenv versions" },
-  { kind: "output", text: "  7.11 Pro", tone: "default" },
-  { kind: "output", text: "  7.11 Indie", tone: "default" },
-  { kind: "output", text: "* 7.11", tone: "default", hold: 22 },
-] satisfies ScriptLine[], { endHold: SEG_END_HOLD });
+const tiersTimeline = buildTimeline(
+  [
+    { kind: "command", text: "drenv install --tier pro" },
+    {
+      kind: "output",
+      text: "✔ drenv: Installed 7.11-pro",
+      tone: "green",
+      hold: 16,
+    },
+    { kind: "command", text: "drenv versions" },
+    { kind: "output", text: "* 7.11 Pro", tone: "default" },
+    { kind: "output", text: "* 7.11 Indie", tone: "default" },
+    { kind: "output", text: "* 7.11", tone: "default", hold: 22 },
+  ] satisfies ScriptLine[],
+  { endHold: SEG_END_HOLD },
+);
 
 const C_INSTALL = { "drenv install": "Zero to running game" };
 const C_DEPS = {
@@ -75,12 +114,23 @@ const Dots: React.FC = () => (
 const TitleCard: React.FC = () => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const enter = spring({ frame, fps, config: { damping: 200 }, durationInFrames: 22 });
-  const opacity = interpolate(frame, [0, 14], [0, 1], { extrapolateRight: "clamp" });
+  const enter = spring({
+    frame,
+    fps,
+    config: { damping: 200 },
+    durationInFrames: 22,
+  });
+  const opacity = interpolate(frame, [0, 14], [0, 1], {
+    extrapolateRight: "clamp",
+  });
 
   return (
     <AbsoluteFill
-      style={{ background: theme.bg, alignItems: "center", justifyContent: "center" }}
+      style={{
+        background: theme.bg,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
     >
       <Dots />
       <div
@@ -123,11 +173,17 @@ const TitleCard: React.FC = () => {
 
 const EndCard: React.FC = () => {
   const frame = useCurrentFrame();
-  const opacity = interpolate(frame, [0, 14], [0, 1], { extrapolateRight: "clamp" });
+  const opacity = interpolate(frame, [0, 14], [0, 1], {
+    extrapolateRight: "clamp",
+  });
 
   return (
     <AbsoluteFill
-      style={{ background: theme.bg, alignItems: "center", justifyContent: "center" }}
+      style={{
+        background: theme.bg,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
     >
       <Dots />
       <div style={{ opacity, textAlign: "center" }}>
@@ -198,11 +254,15 @@ export const Sizzle: React.FC = () => (
         <TitleCard />
       </TransitionSeries.Sequence>
       {trans()}
-      <TransitionSeries.Sequence durationInFrames={installTimeline.durationInFrames}>
+      <TransitionSeries.Sequence
+        durationInFrames={installTimeline.durationInFrames}
+      >
         <Scene timeline={installTimeline} captions={C_INSTALL} />
       </TransitionSeries.Sequence>
       {trans()}
-      <TransitionSeries.Sequence durationInFrames={depsTimeline.durationInFrames}>
+      <TransitionSeries.Sequence
+        durationInFrames={depsTimeline.durationInFrames}
+      >
         <Scene
           timeline={depsTimeline}
           captions={C_DEPS}
@@ -210,7 +270,9 @@ export const Sizzle: React.FC = () => (
         />
       </TransitionSeries.Sequence>
       {trans()}
-      <TransitionSeries.Sequence durationInFrames={tiersTimeline.durationInFrames}>
+      <TransitionSeries.Sequence
+        durationInFrames={tiersTimeline.durationInFrames}
+      >
         <Scene timeline={tiersTimeline} captions={C_TIERS} />
       </TransitionSeries.Sequence>
       {trans()}

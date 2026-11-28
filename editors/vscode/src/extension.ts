@@ -1,4 +1,7 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import * as vscode from "vscode";
 import {
   LanguageClient,
@@ -19,7 +22,14 @@ function resolveBinary(): string | undefined {
   } catch {
     // not on PATH
   }
-  return undefined;
+  // Installer default when ~/.drenv/bin is not on PATH.
+  const installed = join(
+    homedir(),
+    ".drenv",
+    "bin",
+    process.platform === "win32" ? "drenv.exe" : "drenv",
+  );
+  return existsSync(installed) ? installed : undefined;
 }
 
 export function activate(_context: vscode.ExtensionContext): void {
@@ -40,7 +50,7 @@ export function activate(_context: vscode.ExtensionContext): void {
   const clientOptions: LanguageClientOptions = {
     documentSelector: [
       { scheme: "file", language: "ruby" },
-      { scheme: "file", language: "toml" },
+      { scheme: "file", pattern: "**/drenv.toml" },
     ],
   };
 

@@ -1,9 +1,9 @@
 # drenv lsp — production architecture contract
 
-This is the binding contract for modularizing the spike (`lsp/server.ts`, ~1,800
-lines, the **behavior reference**) into production modules. Implementers extract
+This is the binding contract for modularizing the spike into production modules.
+`lsp/server.ts` is a thin entry, not an ~1,800-line spike. Implementers extract
 logic from the spike — behavior must not drift. The end-to-end lock is
-`lsp/client-test.ts` (49 checks):
+`lsp/client-test.ts` (65 checks):
 `deno run -A lsp/client-test.ts deno run -A
 main.ts lsp` must print
 `ALL CHECKS PASSED` when integration completes.
@@ -13,7 +13,7 @@ main.ts lsp` must print
 - Deno 2.x. Imports: `@std/*` via the root import map; tree-sitter as
   `npm:web-tree-sitter@0.25.3` (same as the spike).
 - Tests are colocated `<module>.test.ts` (repo convention — see
-  `utils/*.test.ts`), run by CI's `deno test -A --unstable-kv` on 5 platforms:
+  `utils/*.test.ts`), run by CI's `deno test -A --unstable-kv` on 4 platforms:
   **no test may depend on a real DragonRuby install, the network, or this
   machine's paths**. Synthesize fixtures in temp dirs; use forward slashes via
   `@std/path` joins.
@@ -72,6 +72,12 @@ export type Def = Loc & {
   container?: string; // enclosing namespace, "Conjuration::Animation"
   kind?: "method" | "class" | "module";
   doc?: string; // raw comment block, rendered lazily
+  /** Method name. Set on method defs so inheritance can match without the map key. */
+  name?: string;
+  /** Parameters as written on the def or on an `@!method` signature. */
+  rubyParams?: { name: string; label: string }[];
+  /** YARD tags parsed once at index time. Absent when the comment has none. */
+  tags?: YardTags;
   superclass?: string; // as written at the class site
   singleton?: boolean; // P3: `def self.x` — display `Class.x`, not `Class#x`
   includes?: string[]; // `include X` module names in this body, as written
@@ -321,7 +327,8 @@ perf hints are all version-independent and keep firing with an empty engine.
 - `navigation.ts`: `definition(ctx, uri, pos)`, `references(ctx, uri, pos)` —
   local narrowing (method-scoped references), context narrowing, plain
   `{uri, range}` payloads (strip Def extras).
-- `signature.ts`: `signatureHelp(ctx, uri, pos)` — tree-based active param.
+- `signature.ts`: `signatureHelp(ctx, uri, pos)` — tree-based active param for
+  engine methods and for user methods.
 - `diagnostics.ts`: `diagnostics(ctx, uri): unknown[]` — syntax errors,
   validity, arity, kwargs, duck shapes, perf hints. Validity/arity/kwargs/shape
   fire only when both `engine.validityReceivers.has(recv)` AND `engine.api` has
@@ -476,8 +483,8 @@ with `singleton: true`, container = enclosing namespace. `def SomeConst.x`
 `qualified()` helpers branch on `Def.singleton`. This adds Defs but removes
 none; the vendored `DragonInput.pressed?` fixture in `client-test.ts` exists
 precisely for the integration agent's new `DragonInput.pressed?` singleton
-check. No fixture in the existing 49 checks defines `def self.` in a position
-that any current assertion counts, so the lock holds.
+check. `client-test.ts` contains `def self.build`, and a check asserts
+`Factory.build` resolves to that site.
 
 **Object model — `resolve.ts` gains:**
 
@@ -492,7 +499,7 @@ methodsOf(qualifiedClass: string, opts?: { singleton?: boolean }): Def[];
  * | "String" | "Numeric" | "Symbol") or a workspace-qualified class name, plus
  * the origin (which gates diagnostics). null when no rule fires. */
 receiverType(uri: string, receiver: Node): TypeGuess | null;
-// TypeGuess = { class: string; source: "literal" | "new" | "ivar" | "return" }
+// TypeGuess = { class: string; classes?: string[]; keys?: string[]; source: "literal" | "new" | "ivar" | "return" | "yard" }
 
 /** The single literal RHS a local was assigned in `method`, if assigned exactly
  * once and never reassigned. `deriveShapes`' inherited guard only adds to
@@ -657,7 +664,7 @@ and leave `generation`/`defs`/diagnostics for ruby untouched.
 2. `deno test -A --unstable-kv lsp/` green (new unit tests), and the full repo
    `deno test -A --unstable-kv` stays green.
 3. Behavior lock: `deno run -A lsp/client-test.ts deno run -A main.ts lsp` →
-   `ALL CHECKS PASSED` (49/49), and again against the compiled binary.
+   `ALL CHECKS PASSED` (65/65), and again against the compiled binary.
 4. `deno fmt --check lsp/src` clean.
 5. `lsp/server.ts` shrinks to wiring only (~≤200 lines); no logic left in it
    that belongs to a module.

@@ -34,7 +34,7 @@ root from project.el (usually the git root); the server detects `dragonruby`,
    (make-lsp-client
     :new-connection (lsp-stdio-connection '("drenv" "lsp"))
     :activation-fn (lsp-activate-on "ruby")
-    :priority -1
+    :priority 1
     :server-id 'drenv)))
 ```
 

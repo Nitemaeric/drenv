@@ -24,9 +24,18 @@
   "icon": "icon.png",
   "activationEvents": [
     "onLanguage:ruby",
-    "onLanguage:toml"
+    "onLanguage:toml",
+    "workspaceContains:**/drenv.toml"
   ],
   "main": "./dist/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "toml",
+        "filenames": ["drenv.toml"]
+      }
+    ]
+  },
   "scripts": {
     "build": "esbuild src/extension.ts --bundle --outfile=dist/extension.js --external:vscode --format=cjs --platform=node",
     "watch": "npm run build -- --sourcemap --watch",
