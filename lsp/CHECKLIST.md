@@ -1,0 +1,176 @@
+# drenv lsp — feature checklist
+
+`drenv lsp` is the self-contained language server for a DragonRuby project. It
+learns mruby, DragonRuby GTK, and the project's own Ruby from the engine
+install and the workspace. It does not run CRuby, RuboCop, or a gem.
+
+Two bars, used for different rows:
+
+- **ruby-lsp** (Shopify) is the bar for editor features: completion, hover,
+  signature help, navigation, symbols, diagnostics.
+- **Solargraph** is the bar for YARD. Tags there drive completion and
+  signatures, not only hover text.
+- **Steep**, **Sorbet**, and **TypeProf** are CRuby type systems (RBS or
+  `.rbi`). They are listed so the comparison is complete. They are not
+  dependencies and not a model for mruby.
+- **RuboCop's LSP** is a linter. Out of scope.
+
+Status: `shipped`, `partial`, `gap`, `next`, `later`, `out`.
+
+`next` is the YARD cut at the bottom of this file. `later` waits until
+completion, hover, signature help, definition, references, and diagnostics
+are solid. `out` is a CRuby, Rails, or formatting feature this server will
+not grow.
+
+## Completions
+
+Show every method the engine or the project can actually reach.
+
+- [x] `args.*` from the installed engine, including nested chains. `shipped`
+- [x] Engine modules (`Geometry`, `Easing`), including `def self` and
+  `class << self` in the engine's own sources. `shipped`
+- [x] mruby core on literal receivers, plus DragonRuby extensions from
+  `docs/api`. `shipped` (plain mruby is the one curated table; the engine
+  ships patches, not the upstream method tables)
+- [x] Constant-receiver variants the engine documents (`Array.filter_map`).
+  `shipped`
+- [x] One hop from a local or `@`/`@@` variable: literal RHS, `Klass.new`,
+  or a unique `@return`. `shipped`
+- [x] Superclass and `include`d instance methods on a typed instance.
+  `shipped`
+- [x] Bare completion is locals, constants, and methods reachable on `self`.
+  `shipped`
+- [x] `@` and `@@` names from the enclosing class chain. `shipped`
+- [x] `Factory.` completes `def self.build`, inherited singleton methods,
+  `extend`, and one level of `class << self`. Instance methods stay on
+  the instance. `shipped`
+- [ ] `@param`, `@type`, and `@return` change what completes. `next`
+- [ ] `@!method` and `@!attribute` complete like real defs. `next`
+- [ ] `require` path completion. `out` — DragonRuby has no gem load path.
+  Vendored libraries are indexed as source.
+- [ ] Ruby keyword snippets. `out` — the editor owns snippets. ruby-lsp and
+  Solargraph do not invent `def`/`class` templates in the server.
+
+## Hover and documentation
+
+- [x] Engine markdown on engine and core methods. `shipped`
+- [x] Leading comments rendered as markdown, with RDoc `+code+`. `shipped`
+- [x] YARD rendered on hover: `@param`, `@return`, `@yield`, `@yieldparam`,
+  `@yieldreturn`, `@raise`, `@note`, `@deprecated`, `@see`, `@example`.
+  Constant paths link when the workspace defines them. `shipped`
+- [x] A parameter hover shows its `@param` line. `shipped`
+- [ ] `@overload` is not a set of signatures. `next`
+- [ ] `@!method` / `@!attribute` have no def to attach the doc to. `next`
+- [ ] An override with no tags does not inherit the ancestor's `@param` /
+  `@return`. `next`
+- [ ] A documentation search palette (Solargraph). `out` — hover is the LSP
+  equivalent.
+
+## Signature help
+
+- [x] Engine methods, paren-less calls included, with the active argument.
+  `shipped`
+- [ ] User methods. `signature.ts` only reads the engine API, so a project
+  method never gets a signature. `gap`
+- [ ] `@param` names and types on that signature. `next`
+- [ ] `@overload` picked by argument count when one variant fits. `next`
+
+## Navigation
+
+- [x] Definition for methods, lexically resolved constants, locals, and
+  parameters. `shipped`
+- [x] `Factory.build` jumps to `def self.build` when the name is unique.
+  `shipped`
+- [x] References. Locals and parameters stay inside the method. `shipped`
+- [ ] References match the word, not the resolution. Accepted until a
+  semantic pass is cheaper than the false positives it removes. `partial`
+- [ ] Workspace symbol search. `later` (ruby-lsp, Solargraph, Sorbet)
+- [ ] Document symbols / outline. `later`
+- [ ] Type hierarchy. `later` — `ancestors()` already walks it
+- [ ] Rename. `out` until the rows above are solid (ruby-lsp has it;
+  Solargraph's is experimental)
+
+## Diagnostics
+
+Warn only where the server owns the whole surface.
+
+- [x] Syntax errors from the tree. `shipped`
+- [x] Unknown method, arity, keywords, and duck shapes for `Geometry` and
+  `Easing` only. `shipped`
+- [x] Performance hints from the engine guide, at Information. `shipped`
+- [x] `drenv.toml` keys and unknown keys. `shipped`
+- [ ] Core classes (`Array`, `String`, …) never get those warnings. They
+  have methods the docs do not list. `shipped` behavior, keep it
+- [ ] YARD type mismatches. `out` of the next cut. Solargraph's checker and
+  Steep/Sorbet diagnostics need a closed world this server does not have.
+- [ ] RuboCop. `out`
+
+## What ruby-lsp offers that waits or is out
+
+- [ ] Formatting, format-on-type. `out` — would shell out to RuboCop or
+  syntax_tree. The plan already excludes formatting.
+- [ ] Semantic tokens. `later`
+- [ ] Folding ranges, selection ranges. `later`
+- [ ] Inlay hints. `later`
+- [ ] Code actions. `later`, and never RuboCop autocorrect
+- [ ] Code lens and a test runner. `out` — DragonRuby is not minitest/Rails
+- [ ] Document highlight. `later`
+- [ ] ERB and Rails. `out`
+
+## Project services
+
+- [x] Activates for `dragonruby`, `mygame`, or a root `drenv.toml`. Any
+  other workspace gets an idle server. `shipped`
+- [x] Indexes `mygame/` and `vendor/`. A `path:` dependency is not indexed
+  twice. `shipped`
+- [x] Engine index cached under `~/.drenv/cache/lsp`. `shipped`
+- [x] `drenv lsp doctor`. `shipped`
+
+## Comparison, one line each
+
+| Server | What drenv should take from it |
+| --- | --- |
+| ruby-lsp | Completion, hover, signature help, definition, references, symbols, fast index. Not RuboCop, tests, ERB, or formatting. |
+| Solargraph | YARD tags as types: `@param`, `@return`, `@type`, `@overload`, `@!method`, `@!attribute`. Not the type-checker levels, `@!macro`, or `yard gems`. |
+| Steep | Nothing to run. RBS does not describe mruby or GTK. |
+| Sorbet | Nothing to run. `sig` and `.rbi` are a different language. |
+| TypeProf | Nothing to run. It interprets CRuby. |
+| RuboCop LSP | Nothing to run. |
+
+## Next cut — YARD as a type source
+
+Hover already renders tags. This cut makes the same tags change completion
+and signature help. Parse each tag once, when the file is indexed. Hover,
+completion, and signatures read that parse. The `@return` regex in the
+resolver goes away.
+
+In:
+
+- `@param [Type] name` types that parameter for the rest of the method.
+- `@type [Type]` types the next local, `@ivar`, or `@@cvar` assignment.
+- `@return [Type]` types a call. Still one hop. The result is not used to
+  type the next call.
+- A comma-separated union completes the union of the methods. Completion
+  is generous.
+- `Array<T>` and `Hash{K => V}` complete as `Array` and `Hash`. `A::B`
+  resolves like any other constant.
+- `@!method` and `@!attribute` become definitions: completion, hover, and
+  definition.
+- `@overload` supplies signature help when the argument count selects one
+  variant. When it does not, signature help stays quiet.
+- A method with no `@param` or `@return` inherits them from the nearest
+  ancestor method of the same name.
+- `Factory.` lists singleton methods (own, inherited, `extend`).
+  `class << self` methods are singletons of the enclosing class.
+
+Out of this cut:
+
+- `@!parse`, `@!macro`, `@!scope`, `@generic`.
+- Duck types (`#x`) do not invent methods.
+- No new diagnostics. A YARD type is a completion hint, not a proof.
+- No generic solver. The outer class is enough.
+- No yardoc database and no gem install.
+
+Quality: correct labels and signatures first, then the cost of a
+completion, then fewer lines. A smaller pipeline beats a port of
+Solargraph.
