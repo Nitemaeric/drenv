@@ -25,7 +25,7 @@ const DEFAULT_CACHE_DIR = join(homePath, "cache", "lsp");
 // to the api/methodDocs payload shape: #loadCache keys only on drenv/engine
 // version, so a dev machine (unchanged drenvVersion) would otherwise serve stale
 // derived data after an args-tree or CORE_BASELINE edit. Shape 1 was the spike.
-const CACHE_SCHEMA_VERSION = 2;
+const CACHE_SCHEMA_VERSION = 3;
 
 // The built index serialized as plain data (no tree-sitter objects). Keyed by
 // {schemaVersion, drenvVersion, engineVersion} so a schema bump, a drenv
@@ -55,6 +55,28 @@ const DOC_FILES: [string, string][] = [
 
 const cacheFilePath = (cacheDir: string, label: string): string =>
   join(cacheDir, `${label}.json`);
+
+// True when `s` ends with a `open`/`close` literal whose opener is not an
+// index or call (`arr[0]`, `h[:key]`), so only real literals match.
+const isDelimitedLiteral = (
+  s: string,
+  open: string,
+  close: string,
+): boolean => {
+  if (!s.endsWith(close)) return false;
+  let depth = 0;
+  for (let i = s.length - 1; i >= 0; i--) {
+    if (s[i] === close) depth++;
+    else if (s[i] === open) {
+      depth--;
+      if (depth === 0) {
+        const before = s.slice(0, i);
+        return before === "" || !/[\w?!\]\)}]/.test(before[before.length - 1]);
+      }
+    }
+  }
+  return false;
+};
 
 const isDir = async (path: string): Promise<boolean> => {
   try {
@@ -231,14 +253,22 @@ export class EngineIndex {
     return [...new Set([...baseline, ...docs.keys()])];
   }
 
-  /** A literal receiver names its class outright — no inference needed. */
+  /** A literal receiver names its class outright — no inference needed.
+   * The receiver itself must be the literal: a trailing digit or `]` is not
+   * enough (`sprite1.`, `arr[0].`, `h[:key].` are calls, not literals). */
   literalClass(prefix: string): string | null {
-    const lit = prefix.match(/(\]|\}|"|'|\d)\s*\.\s*\w*$/)?.[1];
-    if (!lit) return null;
-    if (lit === "]") return "Array";
-    if (lit === "}") return "Hash";
-    if (lit === '"' || lit === "'") return "String";
-    return "Numeric";
+    if (!/\.\s*\w*$/.test(prefix)) return null;
+    const recv = prefix.replace(/\.\s*\w*$/, "").trimEnd();
+    if (!recv) return null;
+    if (/(?:^|[^\\])(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/.test(recv)) {
+      return "String";
+    }
+    if (isDelimitedLiteral(recv, "{", "}")) return "Hash";
+    if (isDelimitedLiteral(recv, "[", "]")) return "Array";
+    if (/(?:^|[^\w?!])[-+]?\d[\d_]*(?:\.\d[\d_]*)?$/.test(recv)) {
+      return "Numeric";
+    }
+    return null;
   }
 
   async #index(dir: string): Promise<void> {
@@ -333,7 +363,9 @@ export class EngineIndex {
       if (!entries) continue;
       for (const entry of entries) {
         const doc = docs.get(entry.label);
-        if (doc) entry.doc = doc;
+        // Class-method blurbs share a name with the instance heading. Keep
+        // them; Geometry's markdown still replaces the Ruby comment.
+        if (doc && !entry.doc.includes("Class-level variant:")) entry.doc = doc;
       }
       const bodies = this.#docBodies.get(key);
       for (const [name, doc] of docs) {

@@ -7,7 +7,7 @@
 import { join } from "@std/path";
 
 import type { ApiEntry } from "../types.ts";
-import { firstProse, memberNames, parseHeadings } from "./md.ts";
+import { firstProse, leadingIdent, parseHeadings } from "./md.ts";
 
 // Their contents are runtime/user-defined (P5): they appear as `args.` members
 // but expose no static sub-members, so we never emit a chain entry for them.
@@ -29,6 +29,46 @@ const FILE_CHAIN_ROOTS: Record<string, string> = {
 };
 
 const CHAIN_ANNOTATION = /\(`(args[^`]*)`\)/;
+
+// A heading whose only backtick is the chain itself: `` `args.inputs.touch` ``.
+const FULL_PATH = /^args(?:\.[\w?!]+)+$/;
+
+const fullPaths = (text: string): string[] => {
+  const keys: string[] = [];
+  for (const m of text.matchAll(/`([^`]+)`/g)) {
+    const token = m[1].trim();
+    if (FULL_PATH.test(token)) keys.push(token);
+  }
+  return keys;
+};
+
+// `(left|right)_analog` → left_analog, right_analog. The raw token is not a
+// member (`leadingIdent` stays null); only clean identifiers are registered.
+const alternationNames = (token: string): string[] | null => {
+  const m = token.match(/^(.*?)\(([^)]+)\)(.*)$/);
+  if (!m || !m[2].includes("|")) return null;
+  const names = m[2].split("|").map((part) => `${m[1]}${part}${m[3]}`);
+  if (names.length < 2 || names.some((n) => !/^[a-z_][\w?!]*$/.test(n))) {
+    return null;
+  }
+  return names;
+};
+
+const membersOf = (headingText: string): string[] => {
+  const names: string[] = [];
+  for (const m of headingText.matchAll(/`([^`]+)`/g)) {
+    const token = m[1].trim();
+    if (FULL_PATH.test(token)) continue;
+    const alt = alternationNames(token);
+    if (alt) {
+      names.push(...alt);
+      continue;
+    }
+    const name = leadingIdent(token);
+    if (name && name !== "args") names.push(name);
+  }
+  return names;
+};
 
 type MemberDocs = Map<string, string>; // member name -> doc (may be empty)
 
@@ -134,10 +174,23 @@ export async function buildArgsChains(
         }
         continue;
       }
+      const paths = fullPaths(h.text);
+      if (paths.length > 0) {
+        const prose = firstProse(h.body);
+        current = [];
+        for (const raw of paths) {
+          for (const key of expandChain(raw)) {
+            addMember(parentOf(key), leafOf(key), prose);
+            if (NO_SUBMEMBERS.has(key)) continue;
+            ensure(key);
+            current.push(key);
+          }
+        }
+        continue;
+      }
       if (current.length === 0) continue;
       const doc = firstProse(h.body);
-      for (const name of memberNames(h.text)) {
-        if (name === "args") continue; // a dotted `args.x.y` token's leading id
+      for (const name of membersOf(h.text)) {
         for (const key of current) addMember(key, name, doc);
       }
     }

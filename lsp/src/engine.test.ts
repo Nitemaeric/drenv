@@ -41,6 +41,10 @@ const ARRAY_MD = `# Array
 
 Iterates with the index.
 
+## \`map\`
+
+Maps each element.
+
 ## \`Array\` Class Methods
 
 Faster class-level variants:
@@ -198,8 +202,10 @@ describe("EngineIndex.build with a synthesized engine dir", () => {
 
   it("surfaces Array class-level variants and doc-only methods", () => {
     const map = entry(index, "Array", "map");
+    // Instance heading prose must not replace the class-level blurb.
     assert(map.doc.includes("Class-level variant"));
     assert(map.doc.includes("Array.map(collection"));
+    assert(map.doc.includes("Maps each element."));
     // A doc-only instance method (no bullet) is still surfaced.
     const eachWithIndex = entry(index, "Array", "each_with_index");
     assertEquals(eachWithIndex.doc, "Iterates with the index.");
@@ -286,6 +292,11 @@ describe("EngineIndex version-independent tables", () => {
     assertEquals(index.literalClass("{}."), "Hash");
     assertEquals(index.literalClass("42."), "Numeric");
     assertEquals(index.literalClass("foo."), null);
+    assertEquals(index.literalClass("sprite1."), null);
+    assertEquals(index.literalClass("h[:key]."), null);
+    assertEquals(index.literalClass("arr[0]."), null);
+    assertEquals(index.literalClass("puts [1, 2]."), "Array");
+    assertEquals(index.literalClass("return {a: 1}."), "Hash");
   });
 });
 
@@ -476,7 +487,7 @@ describe("EngineIndex cache", () => {
       rebuilt.api.get("Geometry")?.some((e) => e.label === "intersect_rect?"),
     );
     const after = JSON.parse(await Deno.readTextFile(path));
-    assertEquals(after.schemaVersion, 2);
+    assertEquals(after.schemaVersion, 3);
 
     await Deno.remove(dir, { recursive: true });
     await Deno.remove(cacheDir, { recursive: true });

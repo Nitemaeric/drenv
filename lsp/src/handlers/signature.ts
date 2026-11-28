@@ -8,8 +8,16 @@ const entryFor = (
   ctx: Ctx,
   receiver: string,
   method: string,
-): ApiEntry | undefined =>
-  ctx.engine.api.get(receiver)?.find((e) => e.label === method);
+  preferSingleton: boolean,
+): ApiEntry | undefined => {
+  const matches = ctx.engine.api.get(receiver)?.filter((e) =>
+    e.label === method
+  );
+  // A constant call runs the eigenclass def. A typed variable is an instance,
+  // so it keeps the wrapper pushed first.
+  if (preferSingleton) return matches?.find((e) => e.singleton) ?? matches?.[0];
+  return matches?.find((e) => !e.singleton) ?? matches?.[0];
+};
 
 const beforeOrAt = (a: Pos, row: number, column: number): boolean =>
   row < a.line || (row === a.line && column <= a.character);
@@ -32,10 +40,10 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
 
   // Direct engine receiver (Geometry, args.*, …), else one-hop typed variable.
   // An engine entry wins unchanged: no YARD types and no arrow.
-  let entry = entryFor(ctx, receiver, method);
+  let entry = entryFor(ctx, receiver, method, true);
   if (!entry && receiverNode) {
     const cls = ctx.resolver.receiverType(uri, receiverNode)?.class;
-    if (cls) entry = entryFor(ctx, cls, method);
+    if (cls) entry = entryFor(ctx, cls, method, false);
   }
   if (entry?.params?.length) {
     const active = activeIndex(node, pos);

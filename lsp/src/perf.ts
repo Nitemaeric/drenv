@@ -223,7 +223,10 @@ const localNamesIn = (method: Node): Set<string> => {
         if (name) locals.add(name);
       }
     }
-    if (n.type === "assignment") {
+    // A nested `def` is not this method's body. Operator assignment
+    // (`f ||= 1`, `f += 1`) is a write of the name, same as `f = 1`.
+    if (n.type === "method" || n.type === "singleton_method") return;
+    if (n.type === "assignment" || n.type === "operator_assignment") {
       const left = n.childForFieldName("left");
       if (left?.type === "identifier") locals.add(left.text);
     }
@@ -241,6 +244,8 @@ const selfCallNode = (
   name: string,
   locals: Set<string>,
 ): Node | null => {
+  // `def g; f; end` nested in `def f` is g's call, not f recursing.
+  if (n.type === "method" || n.type === "singleton_method") return null;
   if (n.type === "call") {
     const recv = n.childForFieldName("receiver");
     if (

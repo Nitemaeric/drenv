@@ -160,6 +160,25 @@ describe("Connection", () => {
     assertEquals(await collect(streamOf([concat(written)])), expected);
   });
 
+  it("retries a short write until the whole frame is accepted", async () => {
+    const written: Uint8Array[] = [];
+    let calls = 0;
+    const conn = new Connection({
+      write(p) {
+        calls++;
+        const n = Math.min(3, p.length);
+        written.push(p.slice(0, n));
+        return Promise.resolve(n);
+      },
+    });
+
+    await conn.respond(1, { ok: true });
+
+    const [msg] = await collect(streamOf([concat(written)]));
+    assertEquals(msg, { jsonrpc: "2.0", id: 1, result: { ok: true } });
+    assert(calls > 1);
+  });
+
   it("frames an error response", async () => {
     const written: Uint8Array[] = [];
     const conn = new Connection({

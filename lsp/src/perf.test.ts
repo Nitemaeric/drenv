@@ -141,6 +141,19 @@ describe("perf — recursion notice", () => {
     assertEquals(runRule(recursionRule, "def f\n  f = 1\n  f\nend\n"), []);
   });
 
+  it("treats operator assignment as a write, not a self-call", () => {
+    assertEquals(runRule(recursionRule, "def f\n  f ||= 1\nend\n"), []);
+    assertEquals(runRule(recursionRule, "def f\n  f += 1\nend\n"), []);
+    assertEquals(runRule(recursionRule, "def f\n  f ||= 1\n  f\nend\n"), []);
+  });
+
+  it("does not treat a nested def's call as recursion of the outer method", () => {
+    assertEquals(
+      runRule(recursionRule, "def f\n  def g\n    f\n  end\nend\n"),
+      [],
+    );
+  });
+
   it("does not fire on a non-recursive method", () => {
     assertEquals(runRule(recursionRule, "def f\n  g\nend\n"), []);
   });

@@ -51,6 +51,8 @@ export type ApiEntry = {
   doc: string;
   params?: Param[];
   signature?: string;
+  /** `def self.` or a `class << self` def. Constant calls prefer this over an instance wrapper of the same name. */
+  singleton?: boolean;
 };
 
 export interface ConstResolver {

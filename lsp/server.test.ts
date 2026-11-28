@@ -4,6 +4,13 @@ import { assert, assertEquals } from "@std/assert";
 import { ensureDir } from "@std/fs";
 import { join, toFileUrl } from "@std/path";
 
+import { exitStatus } from "./server.ts";
+
+Deno.test("exit status is 1 before shutdown and 0 after", () => {
+  assertEquals(exitStatus(false), 1);
+  assertEquals(exitStatus(true), 0);
+});
+
 const MAIN_TS = join(import.meta.dirname!, "..", "main.ts");
 
 type Session = {

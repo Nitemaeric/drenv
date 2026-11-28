@@ -103,20 +103,47 @@ module GTK
     def inside_rect? outer
     end
 
+    def angle_to other_point
+    end
+
     class << self
       def rotate_point point, angle
+      end
+
+      def angle_to start_point, end_point
+      end
+
+      def distance point_one, point_two
       end
     end
   end
 end`,
     );
 
-    const labels = (await buildModule(ruby, dir, "geometry.rb")).map((e) =>
-      e.label
-    );
+    const entries = await buildModule(ruby, dir, "geometry.rb");
+    const labels = entries.map((e) => e.label);
     assert(labels.includes("inside_rect?"));
     assert(labels.includes("rotate_point"));
     assert(!labels.includes("pow"), "Math.pow must not leak into Geometry");
+
+    // Instance wrapper stays, and is not the eigenclass def of the same name.
+    const angle = entries.filter((e) => e.label === "angle_to");
+    assertEquals(angle.map((e) => e.signature), [
+      "angle_to(other_point)",
+      "angle_to(start_point, end_point)",
+    ]);
+    assertEquals(angle[0].singleton, undefined);
+    assertEquals(angle[1].singleton, true);
+    assertEquals(
+      entries.find((e) => e.label === "inside_rect?")?.singleton,
+      undefined,
+    );
+    // distance exists only on the eigenclass.
+    assertEquals(
+      entries.find((e) => e.label === "distance")?.signature,
+      "distance(point_one, point_two)",
+    );
+    assertEquals(entries.find((e) => e.label === "distance")?.singleton, true);
   });
 
   it("derives the target module from a multi-word filename", async () => {

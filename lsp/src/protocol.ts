@@ -78,9 +78,18 @@ export class Connection {
     const header = this.#encoder.encode(
       `Content-Length: ${body.length}\r\n\r\n`,
     );
+    const frame = new Uint8Array(header.length + body.length);
+    frame.set(header);
+    frame.set(body, header.length);
+    // One frame, retried until every byte is accepted. A short write must not
+    // drop the tail, and header/body must not be separate writes.
     const task = this.#writeQueue.then(async () => {
-      await this.#out.write(header);
-      await this.#out.write(body);
+      let offset = 0;
+      while (offset < frame.length) {
+        const n = await this.#out.write(frame.subarray(offset));
+        if (n <= 0) throw new Error("drenv lsp: write failed");
+        offset += n;
+      }
     });
     this.#writeQueue = task.catch(() => {});
     return task;

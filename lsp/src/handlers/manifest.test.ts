@@ -94,6 +94,13 @@ describe("manifestDiagnostics", () => {
     assertEquals(out[0].range.start.line, 2);
   });
 
+  it("does not throw when a quoted key contains regex metacharacters", () => {
+    const out = diags('[package]\n"foo)" = "x"\n');
+    assertEquals(out.length, 1);
+    assert(out[0].message.includes("`foo)`"));
+    assertEquals(out[0].range.start.line, 1);
+  });
+
   it("does not warn on a bare [dependencies] table with inline specs", () => {
     const out = diags('[dependencies]\nfoo = { github = "a/b" }\n');
     assertEquals(out, []);

@@ -37,9 +37,20 @@ export async function buildModule(
   // Both plain `def foo` (`method`) and `def self.foo` (`singleton_method`)
   // expose the method surface — easing.rb declares every method as
   // `def self.x`, so limiting to `method` would drop the module entirely.
-  const visit = (node: Node) => {
+  // Instance wrappers and the `class << self` def of the same name are both
+  // kept; the eigenclass one is tagged so constant calls can prefer it.
+  const visit = (node: Node, eigen: boolean) => {
     if (node.type === "module") {
       moduleStack.push(node.childForFieldName("name")?.text ?? "");
+    }
+    if (node.type === "singleton_class") {
+      const next = node.childForFieldName("value")?.type === "self"
+        ? true
+        : eigen;
+      for (let i = 0; i < node.namedChildCount; i++) {
+        visit(node.namedChild(i)!, next);
+      }
+      return;
     }
     if (node.type === "method" || node.type === "singleton_method") {
       const method = node.childForFieldName("name")?.text;
@@ -52,18 +63,24 @@ export async function buildModule(
           prev = prev.previousNamedSibling;
         }
         const params = extractParams(node);
+        const singleton = node.type === "method"
+          ? eigen
+          : !eigen && node.childForFieldName("object")?.type === "self";
         entries.push({
           label: method,
           doc: docLines.join("\n"),
           params,
           signature: renderSignature(method, params),
+          ...(singleton ? { singleton: true } : {}),
         });
       }
     }
-    for (let i = 0; i < node.namedChildCount; i++) visit(node.namedChild(i)!);
+    for (let i = 0; i < node.namedChildCount; i++) {
+      visit(node.namedChild(i)!, eigen);
+    }
     if (node.type === "module") moduleStack.pop();
   };
-  visit(ruby.parse(text).rootNode);
+  visit(ruby.parse(text).rootNode, false);
 
   return entries;
 }

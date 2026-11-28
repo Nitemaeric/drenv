@@ -77,8 +77,12 @@ const scanSections = (lines: string[]): Section[] => {
   return sections;
 };
 
+const escapeRegExp = (s: string): string =>
+  s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 const keyLine = (lines: string[], section: Section, key: string): number => {
-  const pat = new RegExp(`^\\s*(?:${key}|["']${key}["'])\\s*=`);
+  const k = escapeRegExp(key);
+  const pat = new RegExp(`^\\s*(?:${k}|["']${k}["'])\\s*=`);
   for (let i = section.start; i < section.end; i++) {
     if (pat.test(lines[i])) return i;
   }

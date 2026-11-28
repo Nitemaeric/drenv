@@ -192,4 +192,40 @@ describe("args_tree.buildArgsChains", () => {
     );
     await Deno.remove(d, { recursive: true });
   });
+
+  it("expands controller alternation headings and full-path chain headings", async () => {
+    const d = await Deno.makeTempDir({ prefix: "drenv-args-alt-" });
+    await ensureDir(join(d, "docs", "api"));
+    await Deno.writeTextFile(
+      join(d, "docs", "api", "inputs.md"),
+      [
+        "# Inputs (`args.inputs`)",
+        "",
+        "## Controller (`args.inputs.controller_(one-four)`)",
+        "",
+        "### `(left|right)_analog`",
+        "",
+        "Analog stick.",
+        "",
+        "## `args.inputs.touch`",
+        "",
+        "Touch points.",
+        "",
+        "### `x`",
+        "",
+        "Touch x.",
+      ].join("\n"),
+    );
+    const chains = await buildArgsChains(d);
+    const one = labels(chains, "args.inputs.controller_one");
+    assert(one.includes("left_analog"), one.join(","));
+    assert(one.includes("right_analog"), one.join(","));
+    assert(
+      !one.some((n) => n.includes("|") || n.includes("(")),
+      `invented member: ${one.join(",")}`,
+    );
+    assert(labels(chains, "args.inputs").includes("touch"));
+    assert(labels(chains, "args.inputs.touch").includes("x"));
+    await Deno.remove(d, { recursive: true });
+  });
 });

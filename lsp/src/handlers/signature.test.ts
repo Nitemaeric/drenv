@@ -12,17 +12,29 @@ import type { Ctx } from "./ctx.ts";
 import { signatureHelp } from "./signature.ts";
 
 const GEOMETRY_RB = `module Geometry
-  # Returns the distance between two points.
-  def distance point_one, point_two
-    point_one.x
-    point_one.y
-    point_two.x
-    point_two.y
+  # Instance wrapper. Constant calls must not use this signature.
+  def distance other_point
+  end
+
+  def angle_to other_point
   end
 
   # Rotates a point around another.
   def rotate_point point, angle, around = nil
     point.x
+  end
+
+  class << self
+    # Returns the distance between two points.
+    def distance point_one, point_two
+      point_one.x
+      point_one.y
+      point_two.x
+      point_two.y
+    end
+
+    def angle_to start_point, end_point
+    end
   end
 end
 `;
@@ -32,6 +44,7 @@ const FIXTURE = `def sig_demo
   Geometry.rotate_point point_a, angle_b
   Geometry.rotate_point(1, 2, 3, 4)
   Geometry.distance()
+  Geometry.angle_to(p1, p2)
   local.thing(1, 2)
 end
 `;
@@ -163,6 +176,22 @@ describe("signatureHelp", () => {
     });
     assertEquals(sig.signatures[0].parameters.length, 3);
     assertEquals(sig.activeParameter, 2);
+  });
+
+  it("uses the eigenclass angle_to, not angle_to(other_point)", () => {
+    const lineNo = FIXTURE.split("\n").findIndex((l) =>
+      l.includes("Geometry.angle_to")
+    );
+    const line = FIXTURE.split("\n")[lineNo];
+    const sig: Sig = signatureHelp(ctx, URI, {
+      line: lineNo,
+      character: line.indexOf("(p1") + 1,
+    });
+    assert(sig);
+    assertEquals(
+      sig.signatures[0].label,
+      "Geometry.angle_to(start_point, end_point)",
+    );
   });
 
   it("returns null when the receiver has no engine entry", () => {

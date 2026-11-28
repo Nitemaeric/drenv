@@ -38,6 +38,20 @@ const GEOMETRY_RB = `module Geometry
     at.x
     at.y
   end
+
+  def inside_rect? outer
+  end
+
+  def angle_to other_point
+  end
+
+  class << self
+    def angle_to start_point, end_point
+    end
+
+    def distance point_one, point_two
+    end
+  end
 end
 `;
 
@@ -133,6 +147,30 @@ describe("diagnostics — method validity", () => {
   it("does not warn on a known method", () => {
     const diags = run(engine, "Geometry.intersect_rect?(a, b)\n");
     assertEquals(messages(diags), []);
+  });
+
+  it("keeps an instance method that has no eigenclass twin", () => {
+    const diags = run(engine, "Geometry.inside_rect?(a)\n");
+    assertEquals(messages(diags), []);
+  });
+
+  it("uses the eigenclass arity for Geometry.angle_to, not the instance wrapper", () => {
+    const ok = run(engine, "Geometry.angle_to(p1, p2)\n");
+    assertEquals(messages(ok), []);
+    const diags = run(engine, "Geometry.angle_to(p1)\n");
+    assert(
+      has(diags, "angle_to(start_point, end_point)"),
+      messages(diags).join(" | "),
+    );
+    assert(!has(diags, "angle_to(other_point)"), messages(diags).join(" | "));
+  });
+
+  it("keeps an eigenclass-only method (distance)", () => {
+    const diags = run(engine, "Geometry.distance(a)\n");
+    assert(
+      has(diags, "distance(point_one, point_two)"),
+      messages(diags).join(" | "),
+    );
   });
 });
 

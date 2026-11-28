@@ -54,7 +54,10 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
           } (DragonRuby ${ctx.engine.label})`,
         });
       } else if (known && method) {
-        const entry = known.find((e) => e.label === method.text);
+        const matches = known.filter((e) => e.label === method.text);
+        // Same name can be an instance wrapper and a later eigenclass def.
+        // `Geometry.angle_to(...)` runs the class method.
+        const entry = matches.find((e) => e.singleton) ?? matches[0];
         const argsNode = node.childForFieldName("arguments");
         if (entry?.params && argsNode) {
           const all: Node[] = [];

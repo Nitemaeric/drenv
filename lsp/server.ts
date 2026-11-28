@@ -24,6 +24,10 @@ import {
 } from "./src/handlers/manifest.ts";
 import type { Pos } from "./src/types.ts";
 
+/** LSP `exit` status: 0 after `shutdown`, 1 if `exit` arrives first. */
+export const exitStatus = (shutdownReceived: boolean): number =>
+  shutdownReceived ? 0 : 1;
+
 // Only `drenv.toml` gets the manifest service; every other `.toml` is ignored,
 // and toml never enters the ruby index.
 const isToml = (uri: string) => uri.endsWith(".toml");
@@ -79,6 +83,7 @@ export default async function lsp() {
 
   let ctx: Ctx | null = null;
   let dormant = false;
+  let shutdownReceived = false;
   let roots: string[] = [];
   let indexedRoots = new Set<string>();
 
@@ -246,9 +251,22 @@ export default async function lsp() {
       return;
     }
 
+    if (method === "exit") Deno.exit(exitStatus(shutdownReceived));
+
+    if (method === "shutdown") {
+      shutdownReceived = true;
+      return conn.respond(id!, null);
+    }
+
+    // After shutdown the server must not keep serving other requests.
+    if (shutdownReceived) {
+      if (id !== undefined) {
+        await conn.error(id, -32600, "server shutting down");
+      }
+      return;
+    }
+
     if (dormant) {
-      if (method === "exit") Deno.exit(0);
-      if (method === "shutdown") return conn.respond(id!, null);
       if (id !== undefined) await conn.respond(id, null);
       return;
     }
@@ -351,13 +369,6 @@ export default async function lsp() {
           id!,
           ctx ? references(ctx, params.textDocument.uri, params.position) : [],
         );
-
-      case "shutdown":
-        return conn.respond(id!, null);
-
-      case "exit":
-        Deno.exit(0);
-        break;
 
       default:
         if (id !== undefined) await conn.respond(id, null);
