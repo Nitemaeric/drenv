@@ -432,6 +432,87 @@ describe("completion", () => {
     assert(labels.includes("shared"));
   });
 
+  it("completes singleton methods on a constant, not instance methods", () => {
+    const u = "file:///test/factory.rb";
+    const src = [
+      "module Helpers",
+      "  def help",
+      "  end",
+      "  def self.not_mixed",
+      "  end",
+      "end",
+      "class Spawner",
+      "  def self.spawn",
+      "  end",
+      "  class << self",
+      "    def wake",
+      "    end",
+      "  end",
+      "  def instance_only",
+      "  end",
+      "end",
+      "class Factory < Spawner",
+      "  extend Helpers",
+      "  def self.build",
+      "  end",
+      "  def draw",
+      "  end",
+      "  class << self",
+      "    def reset",
+      "    end",
+      "    def self.inner",
+      "    end",
+      "    class << self",
+      "      def meta",
+      "      end",
+      "    end",
+      "  end",
+      "  class Inner",
+      "    class << self",
+      "      def nested_reset",
+      "      end",
+      "    end",
+      "  end",
+      "  class << other",
+      "    def foreign",
+      "    end",
+      "  end",
+      "end",
+      "module Tools",
+      "  class << self",
+      "    def version",
+      "    end",
+      "  end",
+      "end",
+      "def tick_class",
+      "  Factory.build",
+      "end",
+      "def tick_inst",
+      "  factory = Factory.new",
+      "  factory.draw",
+      "  made = Factory.new",
+      "  made.draw",
+      "end",
+      "def tick_tools",
+      "  Tools.version",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    const classLabels = labelsOf(completion(ctx, u, afterDot(src, "Factory")))
+      .sort();
+    assertEquals(classLabels, ["build", "help", "reset", "spawn", "wake"]);
+    const inst = labelsOf(completion(ctx, u, afterDot(src, "factory"))).sort();
+    assertEquals(inst, ["draw", "instance_only"]);
+    // `Factory.new.` is the same instance side as the local.
+    const made = labelsOf(completion(ctx, u, afterDot(src, "made"))).sort();
+    assertEquals(made, ["draw", "instance_only"]);
+    assertEquals(
+      labelsOf(completion(ctx, u, afterDot(src, "Tools"))),
+      ["version"],
+    );
+  });
+
   it("returns nothing for a member access on an untypeable receiver", () => {
     const u = "file:///test/untyped.rb";
     // `mystery` is a bare method call — no known type — so `.` completes to

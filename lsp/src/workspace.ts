@@ -78,35 +78,95 @@ export class Workspace {
 
     const ATTRS = new Set(["attr_reader", "attr_writer", "attr_accessor"]);
 
-    const visit = (node: Node, container: string, owner?: Def) => {
-      let inner = container;
-      let innerOwner = owner;
-      if (["method", "class", "module"].includes(node.type)) {
+    // `instance`: methods belong to the enclosing class. `singleton`: one
+    // `class << self` deep, so a plain `def` is a class method of that class.
+    // `skip`: eigenclass of an eigenclass, `class << other`, or `def self`
+    // inside `class << self` — not this class's methods.
+    type Mode = "instance" | "singleton" | "skip";
+
+    const visit = (
+      node: Node,
+      container: string,
+      owner: Def | undefined,
+      mode: Mode,
+    ) => {
+      if (
+        (node.type === "class" || node.type === "module") &&
+        node.childForFieldName("name")
+      ) {
+        const name = node.childForFieldName("name")!;
+        const def: Def = {
+          uri,
+          range: nodeRange(name),
+          kind: node.type as Def["kind"],
+          container: container || undefined,
+          doc: docAbove(node.startPosition.row),
+          superclass: node.type === "class"
+            ? node.childForFieldName("superclass")?.namedChild(0)?.text
+            : undefined,
+        };
+        addDef(name.text, def);
+        const inner = container ? `${container}::${name.text}` : name.text;
+        for (let i = 0; i < node.namedChildCount; i++) {
+          visit(node.namedChild(i)!, inner, def, "instance");
+        }
+        return;
+      }
+
+      if (node.type === "singleton_class") {
+        const next: Mode = node.namedChild(0)?.type === "self" &&
+            mode === "instance"
+          ? "singleton"
+          : "skip";
+        for (let i = 0; i < node.namedChildCount; i++) {
+          visit(node.namedChild(i)!, container, owner, next);
+        }
+        return;
+      }
+
+      if (node.type === "method") {
         const name = node.childForFieldName("name");
-        if (name) {
-          const def: Def = {
+        if (name && mode !== "skip") {
+          addDef(name.text, {
             uri,
             range: nodeRange(name),
-            kind: node.type as Def["kind"],
+            kind: "method",
             container: container || undefined,
             doc: docAbove(node.startPosition.row),
-            superclass: node.type === "class"
-              ? node.childForFieldName("superclass")?.namedChild(0)?.text
-              : undefined,
-          };
-          addDef(name.text, def);
+            ...(mode === "singleton" ? { singleton: true } : {}),
+          });
+        }
+        const inner: Mode = mode === "skip" ? "skip" : "instance";
+        for (let i = 0; i < node.namedChildCount; i++) {
+          visit(node.namedChild(i)!, container, owner, inner);
+        }
+        return;
+      }
 
-          if (node.type !== "method") {
-            inner = container ? `${container}::${name.text}` : name.text;
-            innerOwner = def;
-          }
+      // `def self.x` is a class method only directly in the class body. Inside
+      // `class << self`, `self` is the eigenclass, so the def is not `Class.x`.
+      // A non-`self` receiver is skipped: it isn't provably this namespace.
+      if (
+        node.type === "singleton_method" &&
+        node.childForFieldName("object")?.type === "self" &&
+        mode === "instance"
+      ) {
+        const name = node.childForFieldName("name");
+        if (name) {
+          addDef(name.text, {
+            uri,
+            range: nodeRange(name),
+            kind: "method",
+            container: container || undefined,
+            doc: docAbove(node.startPosition.row),
+            singleton: true,
+          });
         }
       }
 
-      // `include M` / `extend M` in a class or module body: mixin references
-      // recorded on the enclosing namespace's Def (owner), so ancestry lookups
-      // can follow them. `include` mixes instance methods in; `extend` mixes a
-      // module's instance methods in as the class's singleton methods.
+      // `include M` / `extend M` recorded on the enclosing namespace's Def.
+      // `include` mixes instance methods in; `extend` mixes a module's
+      // instance methods in as the class's singleton methods.
       if (
         node.type === "call" && !node.childForFieldName("receiver") && owner &&
         (node.childForFieldName("method")?.text === "include" ||
@@ -126,28 +186,10 @@ export class Workspace {
         }
       }
 
-      // `def self.x` is a class-level method (display `Class.x`). A non-`self`
-      // receiver (`def SomeConst.x`) isn't certain to be this namespace, so skip.
-      if (
-        node.type === "singleton_method" &&
-        node.childForFieldName("object")?.type === "self"
-      ) {
-        const name = node.childForFieldName("name");
-        if (name) {
-          addDef(name.text, {
-            uri,
-            range: nodeRange(name),
-            kind: "method",
-            container: container || undefined,
-            doc: docAbove(node.startPosition.row),
-            singleton: true,
-          });
-        }
-      }
-
       // attr_reader :x, :y and friends define methods too.
       if (
         node.type === "call" && !node.childForFieldName("receiver") &&
+        mode !== "skip" &&
         ATTRS.has(node.childForFieldName("method")?.text ?? "")
       ) {
         const doc = docAbove(node.startPosition.row);
@@ -161,15 +203,16 @@ export class Workspace {
             kind: "method",
             container: container || undefined,
             doc,
+            ...(mode === "singleton" ? { singleton: true } : {}),
           });
         }
       }
 
       for (let i = 0; i < node.namedChildCount; i++) {
-        visit(node.namedChild(i)!, inner, innerOwner);
+        visit(node.namedChild(i)!, container, owner, mode);
       }
     };
-    visit(tree.rootNode, "");
+    visit(tree.rootNode, "", undefined, "instance");
     return tree;
   }
 

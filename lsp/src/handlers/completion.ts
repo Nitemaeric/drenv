@@ -74,10 +74,19 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       if (CORE_CLASSES.has(guess.class)) {
         return [...keyItems, ...completeCore(guess.class)];
       }
-      const typed = classMethodCompletions(ctx, guess.class);
+      const typed = methodCompletions(ctx, guess.class, false);
       if (keyItems.length > 0 || typed.length > 0) {
         return [...keyItems, ...typed];
       }
+    }
+    // `Factory.` / `Game::Player.` — singleton methods of the resolved class.
+    // The same def bit as `factory.`; there is not a second list.
+    if (recv.type === "constant" || recv.type === "scope_resolution") {
+      const q = resolver.resolveConstName(
+        recv.text,
+        resolver.enclosingNamespace(recv),
+      );
+      return q ? methodCompletions(ctx, q, true) : [];
     }
     // A member access on a receiver we can't type gets no completions — never
     // the bare-identifier list below (every class/method name), which is
@@ -154,9 +163,10 @@ const receiverNode = (
     column: dotCol - 1,
   });
   // Climb to the whole receiver expression when it ends exactly at the dot
-  // (`camera.ui.` → the `camera.ui` call, not its `ui` method name).
+  // (`camera.ui.` → the `camera.ui` call, `Game::Player.` → the path).
   while (
-    node?.parent?.type === "call" &&
+    node?.parent &&
+    (node.parent.type === "call" || node.parent.type === "scope_resolution") &&
     node.parent.endPosition.row === pos.line &&
     node.parent.endPosition.column === dotCol
   ) {
@@ -165,17 +175,21 @@ const receiverNode = (
   return node;
 };
 
-// Instance methods of a workspace class and its superclass chain, as completion
-// items. Names come from the def index (methodsOf yields Defs without their
-// name key); the container set is that same chain.
-const classMethodCompletions = (ctx: Ctx, qualified: string): unknown[] => {
+// Instance (`singleton` false) or class methods of a workspace class, nearest
+// ancestor first, including `include` / `extend`. `methodsOf` yields the same
+// Def objects the index stores, so membership is the filter — one list.
+const methodCompletions = (
+  ctx: Ctx,
+  qualified: string,
+  singleton: boolean,
+): unknown[] => {
   const { ws, yard } = ctx;
-  const containers = new Set(ctx.resolver.ancestors(qualified));
+  const wanted = new Set(
+    ctx.resolver.methodsOf(qualified, singleton ? { singleton: true } : {}),
+  );
   const items: unknown[] = [];
   for (const [name, locs] of ws.defs) {
-    const methods = locs.filter((l) =>
-      l.kind === "method" && !l.singleton && containers.has(l.container ?? "")
-    );
+    const methods = locs.filter((l) => wanted.has(l));
     if (methods.length === 0) continue;
     const docs = [...new Set(methods.map((l) => l.doc).filter(Boolean))];
     const documented = methods.find((l) => l.doc);

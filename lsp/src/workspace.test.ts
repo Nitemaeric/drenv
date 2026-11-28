@@ -170,6 +170,37 @@ describe("Workspace.indexFile singleton methods", () => {
     // A non-`self` receiver isn't provably this namespace — skipped entirely.
     assertEquals(ws.defs.get("helper"), undefined);
   });
+
+  it("indexes one level of `class << self` as singleton methods", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Factory",
+        "  class << self",
+        "    def reset",
+        "    end",
+        "    def self.inner",
+        "    end",
+        "    class << self",
+        "      def meta",
+        "      end",
+        "    end",
+        "  end",
+        "  class << other",
+        "    def foreign",
+        "    end",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("reset")![0].singleton, true);
+    assertEquals(ws.defs.get("reset")![0].container, "Factory");
+    assertEquals(ws.defs.get("inner"), undefined);
+    assertEquals(ws.defs.get("meta"), undefined);
+    assertEquals(ws.defs.get("foreign"), undefined);
+  });
 });
 
 describe("Workspace.applyEdits", () => {
