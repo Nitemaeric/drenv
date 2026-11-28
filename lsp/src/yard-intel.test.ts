@@ -314,6 +314,92 @@ describe("YARD tags as types", () => {
     assertEquals(labelsAt(ctx, u, src, "@@hero.nope", "@@hero"), []);
   });
 
+  it("types operator assignment, mass assignment, parens, and block shadows", () => {
+    const src = [
+      "class Animation",
+      "  def play",
+      "  end",
+      "end",
+      "class Sidebar",
+      "  def slide",
+      "  end",
+      "end",
+      "class Scene",
+      "  # @param [Animation] anim",
+      "  def plus(anim)",
+      "    anim += 1",
+      "    anim.after_plus",
+      "  end",
+      "  # @param [Animation] anim",
+      "  def mass(anim)",
+      "    anim.before_mass",
+      "    anim, other = 1, 2",
+      "    anim.after_mass",
+      "  end",
+      "  # @param [Animation] anim",
+      "  def shadow(anim)",
+      "    anim.each do |anim|",
+      "      anim.inside",
+      "    end",
+      "    anim.after_block",
+      "  end",
+      "  # @param [Animation] anim",
+      "  def leaks(anim)",
+      "    anim.each do",
+      "      anim.before_leak",
+      "      anim = something_untyped",
+      "      anim.after_leak",
+      "    end",
+      "    anim.later",
+      "  end",
+      "  def paren",
+      "    anim = Animation.new",
+      "    (anim).play",
+      "    x = (Animation.new)",
+      "    x.play_rhs",
+      "    y = ([])",
+      "    y.each_y",
+      "  end",
+      "  def ops",
+      "    # @type [Animation]",
+      "    hero ||= something_untyped",
+      "    hero.play_op",
+      "    @bag ||= []",
+      "    @bag.each_bag",
+      "    # @type [Animation] x",
+      "    x, y = something_untyped",
+      "    x.named_x",
+      "    y.named_y",
+      "    # @type [Animation]",
+      "    a, b = something_untyped",
+      "    a.unnamed_a",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    const { ctx, uri } = load({ name: "assign-shapes.rb", text: src });
+    const u = uri("assign-shapes.rb");
+    const play = ["play"];
+    const plus = labelsAt(ctx, u, src, "anim.after_plus", "anim");
+    assert(plus.includes("times"), plus.join(","));
+    assert(!plus.includes("play"));
+    assertEquals(labelsAt(ctx, u, src, "anim.before_mass", "anim"), play);
+    assertEquals(labelsAt(ctx, u, src, "anim.after_mass", "anim"), []);
+    assertEquals(labelsAt(ctx, u, src, "anim.inside", "anim"), []);
+    assertEquals(labelsAt(ctx, u, src, "anim.after_block", "anim"), play);
+    assertEquals(labelsAt(ctx, u, src, "anim.before_leak", "anim"), play);
+    assertEquals(labelsAt(ctx, u, src, "anim.after_leak", "anim"), []);
+    assertEquals(labelsAt(ctx, u, src, "anim.later", "anim"), []);
+    assertEquals(labelsAt(ctx, u, src, "(anim).play", "(anim)"), play);
+    assertEquals(labelsAt(ctx, u, src, "x.play_rhs", "x"), play);
+    assert(labelsAt(ctx, u, src, "y.each_y", "y").includes("each"));
+    assertEquals(labelsAt(ctx, u, src, "hero.play_op", "hero"), play);
+    assert(labelsAt(ctx, u, src, "@bag.each_bag", "@bag").includes("each"));
+    assertEquals(labelsAt(ctx, u, src, "x.named_x", "x"), play);
+    assertEquals(labelsAt(ctx, u, src, "y.named_y", "y"), []);
+    assertEquals(labelsAt(ctx, u, src, "a.unnamed_a", "a"), []);
+  });
+
   it("applies @return one hop, not two", () => {
     const src = [
       "class Sidebar",
@@ -686,6 +772,11 @@ describe("YARD tags as types", () => {
       "  #   @return [Hud]",
       "  def brush(*args)",
       "  end",
+      '  # @overload tint(x, color: "red")',
+      "  #   @param [Integer] x",
+      "  #   @return [Hud]",
+      "  def tint(*args)",
+      "  end",
       "end",
       "def tick",
       "  p = Painter.new",
@@ -699,6 +790,9 @@ describe("YARD tags as types", () => {
       "  p.paint(1, 2)",
       "  p.brush(1)",
       "  p.brush(1) { }",
+      "  p.tint(1)",
+      "  p.tint()",
+      "  p.tint(1, 2, 3)",
       "end",
       "",
     ].join("\n");
@@ -774,6 +868,18 @@ describe("YARD tags as types", () => {
       "p.brush(x: Integer, &block) → Hud",
       0,
     );
+    expectSig(
+      ctx,
+      u,
+      src,
+      "p.tint(1)",
+      "1",
+      'p.tint(x: Integer, color: "red") → Hud',
+      0,
+      ["x: Integer", 'color: "red"'],
+    );
+    expectQuiet(ctx, u, src, "p.tint()", "(");
+    expectQuiet(ctx, u, src, "p.tint(1, 2, 3)", "3");
   });
 
   it("inherits each missing tag from the nearest ancestor, live", () => {

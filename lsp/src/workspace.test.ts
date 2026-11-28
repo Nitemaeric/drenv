@@ -201,6 +201,76 @@ describe("Workspace.indexFile singleton methods", () => {
     assertEquals(ws.defs.get("meta"), undefined);
     assertEquals(ws.defs.get("foreign"), undefined);
   });
+
+  it("does not index method-body eigenclass defs as the class's methods", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Host",
+        "  def inst",
+        "    class << self",
+        "      def bar",
+        "      end",
+        "      def self.baz",
+        "      end",
+        "    end",
+        "    def self.qux",
+        "    end",
+        "    def nested_plain",
+        "    end",
+        "  end",
+        "  class << self",
+        "    def reset",
+        "    end",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("bar"), undefined);
+    assertEquals(ws.defs.get("baz"), undefined);
+    assertEquals(ws.defs.get("qux"), undefined);
+    assertEquals(ws.defs.get("reset")![0].singleton, true);
+    assertEquals(ws.defs.get("reset")![0].container, "Host");
+    const nested = ws.defs.get("nested_plain")!;
+    assertEquals(nested.length, 1);
+    assertEquals(nested[0].container, "Host");
+    assertEquals(nested[0].singleton, undefined);
+  });
+
+  it("indexes def self inside a method opened by class << self", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Host",
+        "  class << self",
+        "    def m",
+        "      def self.inner",
+        "      end",
+        "      class << self",
+        "        def deeper",
+        "        end",
+        "      end",
+        "    end",
+        "  end",
+        "  def inst",
+        "    def self.x",
+        "    end",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("m")![0].singleton, true);
+    assertEquals(ws.defs.get("m")![0].container, "Host");
+    assertEquals(ws.defs.get("inner")![0].singleton, true);
+    assertEquals(ws.defs.get("inner")![0].container, "Host");
+    assertEquals(ws.defs.get("deeper")![0].singleton, true);
+    assertEquals(ws.defs.get("deeper")![0].container, "Host");
+    assertEquals(ws.defs.get("x"), undefined);
+  });
 });
 
 describe("Workspace.applyEdits", () => {

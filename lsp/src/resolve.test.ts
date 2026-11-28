@@ -121,6 +121,57 @@ describe("Resolver.resolveLocal", () => {
       null,
     );
   });
+
+  it("lets a block parameter shadow a method parameter of the same name", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "def use(anim)",
+      "  anim.each do |anim|",
+      "    anim.inside",
+      "  end",
+      "  anim.outside",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    const inside = r.resolveLocal(uri, at(src, 2, "anim"), "anim");
+    assertEquals(inside?.role, "block parameter");
+    assertEquals(inside?.node.startPosition.row, 1);
+    const outside = r.resolveLocal(uri, at(src, 4, "anim"), "anim");
+    assertEquals(outside?.role, "parameter");
+    assertEquals(outside?.node.startPosition.row, 0);
+  });
+
+  it("resolves ||= and mass assignment as locals, not the shadowed block", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "def use",
+      "  hero ||= 1",
+      "  left, right = 1, 2",
+      "  hero.each do |hero|",
+      "    hero.inside",
+      "  end",
+      "  hero.outside",
+      "  left.later",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    const inside = r.resolveLocal(uri, at(src, 4, "hero"), "hero");
+    assertEquals(inside?.role, "block parameter");
+    const outside = r.resolveLocal(uri, at(src, 6, "hero"), "hero");
+    assertEquals(outside?.role, "local variable");
+    assertEquals(outside?.node.startPosition.row, 1);
+    const mass = r.resolveLocal(uri, at(src, 7, "left"), "left");
+    assertEquals(mass?.role, "local variable");
+    assertEquals(mass?.node.startPosition.row, 2);
+    assertEquals(
+      r.localsInScope(uri, at(src, 6, "hero")).sort(),
+      ["hero", "left", "right"],
+    );
+  });
 });
 
 describe("Resolver.namespaceIndex", () => {
@@ -414,6 +465,86 @@ describe("Resolver.methodsOf", () => {
     // extend does not touch the instance side.
     assertEquals(r.methodsOf("Registry"), []);
   });
+
+  it("walks includes and extends last to first", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module A",
+        "  def build",
+        "  end",
+        "  def from_a",
+        "  end",
+        "end",
+        "module B",
+        "  def build",
+        "  end",
+        "  def from_b",
+        "  end",
+        "end",
+        "class C",
+        "  include A",
+        "  include B",
+        "  extend A",
+        "  extend B",
+        "  def own",
+        "  end",
+        "  def self.own_s",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.ancestors("C"), ["C", "B", "A"]);
+    // A second call must not flip a cached mixin list.
+    assertEquals(r.ancestors("C"), ["C", "B", "A"]);
+    assertEquals(r.nearestMethod("C", "build")?.container, "B");
+    assertEquals(r.nearestMethod("C", "build", true)?.container, "B");
+    assertEquals(
+      r.methodsOf("C").map((d) => nameOfDef(ws, d)),
+      ["own", "build", "from_b", "build", "from_a"],
+    );
+    assertEquals(
+      r.methodsOf("C", { singleton: true }).map((d) => nameOfDef(ws, d)),
+      ["own_s", "build", "from_b", "build", "from_a"],
+    );
+  });
+
+  it("treats include inside class << self as the class's extend", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module M",
+        "  def from_m",
+        "  end",
+        "end",
+        "module N",
+        "  def from_n",
+        "  end",
+        "end",
+        "class Host",
+        "  class << self",
+        "    include M",
+        "    extend N",
+        "  end",
+        "  def self.keep",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(ws.defs.get("Host")![0].includes, undefined);
+    assertEquals(ws.defs.get("Host")![0].extends, ["M"]);
+    assertEquals(
+      r.methodsOf("Host", { singleton: true }).map((d) => nameOfDef(ws, d)),
+      ["keep", "from_m"],
+    );
+    assertEquals(r.methodsOf("Host"), []);
+  });
 });
 
 describe("Resolver.receiverType — literal (rule 1)", () => {
@@ -595,6 +726,297 @@ describe("Resolver.receiverType — ivar (rule 3)", () => {
     const r = new Resolver(ws);
     const dot = receiverOf(ws, uri, "end"); // the mis-parsed `@players.end`
     assertEquals(r.receiverType(uri, dot)?.class, "Array");
+  });
+
+  it("ignores ivar assignments that live only in a nested class", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Animation",
+        "end",
+        "class Outer",
+        "  def set",
+        "    @anim = Animation.new",
+        "    @@anim = Animation.new",
+        "  end",
+        "  class Inner",
+        "    def set",
+        "      @anim = []",
+        "      @@anim = []",
+        "    end",
+        "    def use",
+        "      @anim.inner_each",
+        "      @@anim.inner_c_each",
+        "    end",
+        "  end",
+        "  def use",
+        "    @anim.outer_play",
+        "    @@anim.outer_c_play",
+        "  end",
+        "end",
+        "class OnlyInner",
+        "  class Inner",
+        "    def set",
+        "      @anim = Animation.new",
+        "      @@anim = Animation.new",
+        "    end",
+        "  end",
+        "  def use",
+        "    @anim.missing_outer",
+        "    @@anim.missing_c_outer",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "outer_play")), {
+      class: "Animation",
+      source: "ivar",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "outer_c_play")), {
+      class: "Animation",
+      source: "ivar",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "inner_each")), {
+      class: "Array",
+      source: "ivar",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "inner_c_each")), {
+      class: "Array",
+      source: "ivar",
+    });
+    assertEquals(
+      r.receiverType(uri, receiverOf(ws, uri, "missing_outer")),
+      null,
+    );
+    assertEquals(
+      r.receiverType(uri, receiverOf(ws, uri, "missing_c_outer")),
+      null,
+    );
+  });
+});
+
+describe("Resolver.receiverType — assignment shapes", () => {
+  const anim = [
+    "class Animation",
+    "  def play",
+    "  end",
+    "end",
+    "class Sidebar",
+    "  def slide",
+    "  end",
+    "end",
+    "",
+  ];
+
+  it("types +=, ||=, &&=, and @type on operator assignment", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        ...anim,
+        "class Scene",
+        "  # @param [Animation] anim",
+        "  def plus(anim)",
+        "    anim += 1",
+        "    anim.after_plus",
+        "  end",
+        "  def ops",
+        "    # @type [Animation]",
+        "    hero ||= something_untyped",
+        "    hero.play_op",
+        "    # @type [Animation] hero",
+        "    other &&= Animation.new",
+        "    other.nope_op",
+        "    @bag ||= []",
+        "    @bag.each_bag",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "after_plus")), {
+      class: "Numeric",
+      source: "literal",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "play_op")), {
+      class: "Animation",
+      source: "yard",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "nope_op")), {
+      class: "",
+      source: "yard",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "each_bag")), {
+      class: "Array",
+      source: "ivar",
+    });
+  });
+
+  it("ends a param on mass assignment and applies a named @type to one name", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        ...anim,
+        "class Scene",
+        "  # @param [Animation] anim",
+        "  def mass(anim)",
+        "    anim.before_mass",
+        "    anim, other = 1, 2",
+        "    anim.after_mass",
+        "  end",
+        "  def typed",
+        "    # @type [Animation] x",
+        "    x, y = something_untyped",
+        "    x.play_named",
+        "    y.nope_named",
+        "    # @type [Animation]",
+        "    a, b = something_untyped",
+        "    a.nope_unnamed",
+        "    # @type [Animation] z",
+        "    p, q = Animation.new",
+        "    p.nope_mismatch",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "before_mass")), {
+      class: "Animation",
+      source: "yard",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "after_mass")), null);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "play_named")), {
+      class: "Animation",
+      source: "yard",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "nope_named")), {
+      class: "",
+      source: "yard",
+    });
+    assertEquals(
+      r.receiverType(uri, receiverOf(ws, uri, "nope_unnamed")),
+      null,
+    );
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "nope_mismatch")), {
+      class: "",
+      source: "yard",
+    });
+  });
+
+  it("unwraps parentheses around a receiver and an assignment RHS", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      ...anim,
+      "def m",
+      "  anim = Animation.new",
+      "  (anim).play",
+      "  ((anim)).play_double",
+      "  x = (Animation.new)",
+      "  x.play_rhs",
+      "  y = ([])",
+      "  y.each_y",
+      "  z = (([]))",
+      "  z.each_z",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    const guess = { class: "Animation", source: "new" as const };
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "play")), guess);
+    assertEquals(
+      r.receiverType(uri, receiverOf(ws, uri, "play_double")),
+      guess,
+    );
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "play_rhs")), guess);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "each_y")), {
+      class: "Array",
+      source: "literal",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "each_z")), {
+      class: "Array",
+      source: "literal",
+    });
+    let paren: Node | null = null;
+    const walk = (n: Node) => {
+      if (paren) return;
+      if (!n.isNamed && n.text === ")" && n.parent?.text === "(anim)") {
+        paren = n;
+        return;
+      }
+      for (let i = 0; i < n.childCount; i++) walk(n.child(i)!);
+    };
+    walk(ws.fileTree(uri)!.rootNode);
+    assert(paren);
+    assertEquals(r.receiverType(uri, paren), guess);
+  });
+
+  it("types a block parameter from assignments inside the block only", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        ...anim,
+        "class Scene",
+        "  # @param [Animation] anim",
+        "  def shadow(anim)",
+        "    anim.each do |anim|",
+        "      anim.inside",
+        "      anim = Sidebar.new",
+        "      anim.blocked",
+        "    end",
+        "    anim.after_block",
+        "  end",
+        "  # @param [Animation] anim",
+        "  def leaks(anim)",
+        "    anim.each do |other|",
+        "      anim.before_leak",
+        "      anim = something_untyped",
+        "      anim.after_leak",
+        "    end",
+        "    anim.later",
+        "  end",
+        "  def rebind",
+        "    anim = Animation.new",
+        "    anim.each do |anim|",
+        "      anim.outer_hidden",
+        "    end",
+        "    anim.outer_kept",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "inside")), null);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "blocked")), {
+      class: "Sidebar",
+      source: "new",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "after_block")), {
+      class: "Animation",
+      source: "yard",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "before_leak")), {
+      class: "Animation",
+      source: "yard",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "after_leak")), null);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "later")), null);
+    assertEquals(
+      r.receiverType(uri, receiverOf(ws, uri, "outer_hidden")),
+      null,
+    );
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "outer_kept")), {
+      class: "Animation",
+      source: "new",
+    });
   });
 });
 
@@ -784,5 +1206,37 @@ describe("Resolver.sameMethodLiteral", () => {
     ws.indexFile(uri, "def m\n  p = build\n  use(p)\nend\n");
     const r = new Resolver(ws);
     assertEquals(r.sameMethodLiteral(methodNode(ws, uri), "p"), null);
+  });
+
+  it("returns null after += or a mass assignment of the name", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(uri, "def m\n  p = { x: 0 }\n  p += { y: 1 }\nend\n");
+    assertEquals(
+      new Resolver(ws).sameMethodLiteral(methodNode(ws, uri), "p"),
+      null,
+    );
+    ws.indexFile(uri, "def m\n  p = { x: 0 }\n  a, p = 1, 2\nend\n");
+    assertEquals(
+      new Resolver(ws).sameMethodLiteral(methodNode(ws, uri), "p"),
+      null,
+    );
+  });
+
+  it("keeps the outer literal when a block parameter shadows the name", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      "def m\n  p = { x: 0 }\n  each do |p|\n    p = []\n    p.merge!(q)\n  end\nend\n",
+    );
+    const rhs = new Resolver(ws).sameMethodLiteral(methodNode(ws, uri), "p");
+    assertEquals(rhs?.type, "hash");
+    ws.indexFile(
+      uri,
+      "def m\n  p = { x: 0 }\n  each do\n    p += { y: 1 }\n  end\nend\n",
+    );
+    assertEquals(
+      new Resolver(ws).sameMethodLiteral(methodNode(ws, uri), "p"),
+      null,
+    );
   });
 });

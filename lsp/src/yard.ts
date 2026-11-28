@@ -274,7 +274,16 @@ const sigParams = (inner: string): YardSig["params"] =>
       };
     }
     const name = label.split(/[\s=:]/)[0] ?? label;
-    return { name, label, optional: label.includes("="), rest: false };
+    // `color: "red"` is a keyword with a default. `color:` is still required.
+    // `y = nil` already has `=`. `&block` is not rest and not optional.
+    const colon = label.indexOf(":");
+    const keywordDefault = colon >= 0 && label.slice(colon + 1).trim() !== "";
+    return {
+      name,
+      label,
+      optional: label.includes("=") || keywordDefault,
+      rest: false,
+    };
   });
 
 export const parseSignature = (
