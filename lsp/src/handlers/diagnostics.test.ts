@@ -111,6 +111,10 @@ const GEOMETRY_RB = `module Geometry
     b.x
   end
 
+  def placed(a, b = nil, *rest, c)
+    c.x
+  end
+
   class << self
     def angle_to start_point, end_point
     end
@@ -793,6 +797,19 @@ describe("diagnostics — symbol keys, splats, and shape reads", () => {
     const diags = run(engine, "Geometry.tail({ y: 1 }, { x: 1 }, { z: 1 })\n");
     assert(
       messages(diags).join(" | ").includes("(`b`) is missing `.x`"),
+      messages(diags).join(" | "),
+    );
+  });
+
+  it("binds the argument after an omitted optional to the post-rest parameter", () => {
+    const diags = run(
+      engine,
+      "Geometry.placed({ y: 1 }, { z: 1 })\n",
+    );
+    assert(
+      messages(diags).join(" | ").includes(
+        "argument 2 (`c`) is missing `.x`",
+      ),
       messages(diags).join(" | "),
     );
   });

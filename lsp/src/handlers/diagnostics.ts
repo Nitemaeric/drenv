@@ -291,13 +291,23 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
               }
               return;
             }
-            const tail = concrete.length - trailing.length;
+            // An optional before `*rest` is filled only after the required
+            // leading parameters and every trailing parameter have arguments.
+            // `placed(a, b = nil, *rest, c)` with two hashes binds the second
+            // hash to `c`.
+            const requiredLead = leading.filter((p) =>
+              p.kind === "required"
+            ).length;
+            const tail = Math.min(
+              concrete.length,
+              Math.max(requiredLead, concrete.length - trailing.length),
+            );
             for (let i = 0; i < leading.length && i < tail; i++) {
               shapeCheck(concrete[i]!, leading[i]!, `argument ${i + 1}`);
             }
             for (let i = 0; i < trailing.length; i++) {
               const argIndex = tail + i;
-              if (argIndex < leading.length || argIndex >= concrete.length) {
+              if (argIndex < requiredLead || argIndex >= concrete.length) {
                 continue;
               }
               shapeCheck(
