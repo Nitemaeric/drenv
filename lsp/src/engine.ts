@@ -257,9 +257,18 @@ export class EngineIndex {
    * The receiver itself must be the literal: a trailing digit or `]` is not
    * enough (`sprite1.`, `arr[0].`, `h[:key].` are calls, not literals). */
   literalClass(prefix: string): string | null {
-    if (!/\.\s*\w*$/.test(prefix)) return null;
-    const recv = prefix.replace(/\.\s*\w*$/, "").trimEnd();
+    if (!/\.\s*[\p{L}\p{N}_?!]*$/u.test(prefix)) return null;
+    const recv = prefix.replace(/\.\s*[\p{L}\p{N}_?!]*$/u, "").trimEnd();
     if (!recv) return null;
+    // `:"sym"` / `:'sym'` end in a quote but construct a Symbol, not a String.
+    // A single colon, so `::ZFactory` and `A::B` stay constants.
+    if (
+      /(?:^|[^\w:?!]):"(?:[^"\\]|\\.)*"$/.test(recv) ||
+      /(?:^|[^\w:?!]):'(?:[^'\\]|\\.)*'$/.test(recv) ||
+      /(?:^|[^\w:?!]):[A-Za-z_]\w*[?!]?$/.test(recv)
+    ) {
+      return "Symbol";
+    }
     if (/(?:^|[^\\])(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/.test(recv)) {
       return "String";
     }

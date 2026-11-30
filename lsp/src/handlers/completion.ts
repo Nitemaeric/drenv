@@ -1,4 +1,9 @@
-import { CORE_CLASSES, hashLiteralKeys, literalCoreClass } from "../resolve.ts";
+import {
+  CORE_CLASSES,
+  hashLiteralKeys,
+  literalCoreClass,
+  unwrapParens,
+} from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
@@ -7,6 +12,12 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   const { ws, resolver, yard, engine } = ctx;
   const line = (ws.fileText(uri) ?? "").split("\n")[pos.line] ?? "";
   const prefix = line.slice(0, pos.character);
+  const here = ws.fileTree(uri)?.rootNode.descendantForPosition({
+    row: pos.line,
+    column: pos.character,
+  });
+  // Comments and string bodies are not code. `#{enemies.}` is.
+  if (here && inLiteralOrComment(here)) return [];
 
   const completeCore = (cls: string): unknown[] => {
     const docs = engine.methodDocs(cls);
@@ -25,7 +36,8 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // `@`/`@@` sigil: instance or class variables of the enclosing class chain.
   // The edit range spans the sigil so clients whose word pattern stops at `@`
   // still filter and replace the whole name.
-  const sigil = prefix.match(/(?<![\w@])(@@?)\w*$/);
+  // `$@` is a global. The `@` is not an ivar sigil.
+  const sigil = prefix.match(/(?<![\w@$])(@@?)\w*$/);
   if (sigil) {
     const start = pos.character - sigil[0].length;
     const kind = sigil[1] === "@@" ? "class_variable" : "instance_variable";
@@ -40,7 +52,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     }));
   }
 
-  const chain = prefix.match(/([A-Za-z_][\w.]*)\.\s*[\w]*$/)?.[1];
+  const chain = prefix.match(/([A-Za-z_][\w.]*)\.\s*[\p{L}\p{N}_?!]*$/u)?.[1];
   if (chain) {
     const entries = engine.api.get(chain);
     if (entries) {
@@ -59,7 +71,8 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // One-hop typed receiver: `enemies = []` → `enemies.` completes Array;
   // `@anim = Klass.new` → `@anim.` completes the class's methods (inherited too);
   // `h = { f: 1 }` → `h.` completes the hash's keys (DragonRuby dot-access) too.
-  const recv = receiverNode(ctx, uri, pos, prefix);
+  const rawRecv = receiverNode(ctx, uri, pos, prefix);
+  const recv = rawRecv && expressionOf(rawRecv);
   if (recv) {
     const lit = literalCoreClass(recv);
     const guess = lit
@@ -96,7 +109,10 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         return [...keyItems, ...typed];
       }
     }
-    // `Factory.` / `Game::Player.` — singleton methods of the resolved class.
+    // `self` in an instance method is the instance. In a class method,
+    // `class << self` method, or the class body it is the class.
+    if (recv.type === "self") return completeSelf(ctx, recv);
+    // `Factory.` / `Game::Player.` / `(Klass).` — singleton methods.
     // The same def bit as `factory.`; there is not a second list.
     if (recv.type === "constant" || recv.type === "scope_resolution") {
       const q = resolver.resolveConstName(
@@ -115,10 +131,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // locals in scope, methods on `self` (the enclosing class chain) or defined
   // at top level, and constants. NOT every method name in the workspace: a
   // bare call can't reach an unrelated class's method.
-  const node = ws.fileTree(uri)?.rootNode.descendantForPosition({
-    row: pos.line,
-    column: pos.character,
-  });
+  const node = here;
   const selfChain = node
     ? new Set(resolver.ancestors(resolver.enclosingNamespace(node)))
     : new Set<string>();
@@ -170,7 +183,7 @@ const receiverNode = (
 ): Node | null => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return null;
-  const dot = prefix.match(/\.\s*\w*$/);
+  const dot = prefix.match(/(?:&\.|\.)\s*[\p{L}\p{N}_?!]*$/u);
   if (!dot) return null;
   const dotCol = pos.character - dot[0].length;
   if (dotCol <= 0) return null;
@@ -179,17 +192,95 @@ const receiverNode = (
     row: pos.line,
     column: dotCol - 1,
   });
-  // Climb to the whole receiver expression when it ends exactly at the dot
-  // (`camera.ui.` → the `camera.ui` call, `Game::Player.` → the path).
+  // Climb to the whole receiver when it ends exactly at the dot
+  // (`camera.ui.` → the call, `%w[a].` → the array, `(Klass).` → the parens).
+  // The completion call itself ends after the dot, so it is not climbed.
   while (
     node?.parent &&
-    (node.parent.type === "call" || node.parent.type === "scope_resolution") &&
     node.parent.endPosition.row === pos.line &&
     node.parent.endPosition.column === dotCol
   ) {
     node = node.parent;
   }
   return node;
+};
+
+/** `(expr)` is the inner expression. A cursor on `)` is that list. */
+const expressionOf = (node: Node): Node => {
+  let cur = node;
+  if (!cur.isNamed && cur.parent?.type === "parenthesized_statements") {
+    cur = cur.parent;
+  }
+  return unwrapParens(cur) ?? cur;
+};
+
+/** True inside a comment or string, unless this node is interpolation code. */
+const inLiteralOrComment = (node: Node): boolean => {
+  for (let p: Node | null = node; p; p = p.parent) {
+    if (p.type === "interpolation") return false;
+    if (
+      p.type === "comment" ||
+      p.type === "string" ||
+      p.type === "string_content" ||
+      p.type === "heredoc_content" ||
+      p.type === "heredoc_body"
+    ) return true;
+  }
+  return false;
+};
+
+type SelfKind = "instance" | "singleton" | "skip";
+
+/** Whether `self` at this node is the instance or the class. Mirrors the
+ * indexer's mode walk: a `class << self` inside an instance method, and
+ * `def self` inside `class << self`, are not the enclosing class. */
+const selfKind = (selfNode: Node): SelfKind => {
+  const chain: Node[] = [];
+  for (let p = selfNode.parent; p; p = p.parent) chain.push(p);
+  chain.reverse();
+  let mode: "instance" | "singleton" | "body" | "skip" = "instance";
+  let kind: SelfKind = "instance";
+  for (const n of chain) {
+    if (
+      (n.type === "class" || n.type === "module") &&
+      n.childForFieldName("name")
+    ) {
+      mode = "instance";
+      kind = "singleton";
+    } else if (n.type === "singleton_class") {
+      const value = unwrapParens(
+        n.childForFieldName("value") ?? n.namedChild(0),
+      );
+      mode = value?.type === "self" && mode === "instance"
+        ? "singleton"
+        : "skip";
+      kind = mode === "singleton" ? "singleton" : "skip";
+    } else if (n.type === "method") {
+      kind = mode === "singleton"
+        ? "singleton"
+        : mode === "instance" || mode === "body"
+        ? "instance"
+        : "skip";
+      mode = mode === "singleton"
+        ? "instance"
+        : mode === "instance" || mode === "body"
+        ? "body"
+        : "skip";
+    } else if (n.type === "singleton_method") {
+      const classMethod = n.childForFieldName("object")?.type === "self" &&
+        mode === "instance";
+      kind = classMethod ? "singleton" : "skip";
+    }
+  }
+  return kind;
+};
+
+const completeSelf = (ctx: Ctx, selfNode: Node): unknown[] => {
+  const kind = selfKind(selfNode);
+  if (kind === "skip") return [];
+  const ns = ctx.resolver.enclosingNamespace(selfNode);
+  if (!ns) return [];
+  return methodCompletions(ctx, ns, kind === "singleton");
 };
 
 // Instance (`singleton` false) or class methods of a workspace class, nearest

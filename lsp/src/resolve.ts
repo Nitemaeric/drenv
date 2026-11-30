@@ -37,9 +37,22 @@ export const CORE_CLASSES: ReadonlySet<string> = new Set(
   Object.values(LITERAL_CLASS),
 );
 
+// Percent, quoted-symbol, command, and heredoc nodes. Kept out of
+// `LITERAL_CLASS` so `Regexp` is not treated as a core completion class.
+const EXTRA_LITERAL: Record<string, string> = {
+  delimited_symbol: "Symbol",
+  string_array: "Array",
+  symbol_array: "Array",
+  regex: "Regexp",
+  subshell: "String",
+  heredoc_beginning: "String",
+};
+
+const nodeClass = (n: Node): string | null =>
+  LITERAL_CLASS[n.type] ?? EXTRA_LITERAL[n.type] ?? null;
+
 /** A literal receiver node names its core class outright. */
-export const literalCoreClass = (n: Node): string | null =>
-  LITERAL_CLASS[n.type] ?? null;
+export const literalCoreClass = (n: Node): string | null => nodeClass(n);
 
 // `Klass.new` / `Klass::Nested.new` -> the constant path, else null.
 const newTargetPath = (rhs: Node): string | null => {
@@ -110,6 +123,31 @@ const isAssignNode = (n: Node): boolean =>
 const isBlockNode = (n: Node): boolean =>
   n.type === "do_block" || n.type === "block";
 
+const isBroadScope = (n: Node): boolean =>
+  n.type === "program" || n.type === "class" || n.type === "module";
+
+/** A class/program body must not see methods or nested classes. */
+const hidesInnerScope = (scope: Node, n: Node): boolean =>
+  n !== scope && isBroadScope(scope) &&
+  (n.type === "class" || n.type === "module" || n.type === "method" ||
+    n.type === "singleton_method");
+
+const NUMBERED_PARAM = /^_[1-9]$/;
+
+const parametersOf = (n: Node): Node | null => {
+  const field = n.childForFieldName("parameters");
+  if (field) return field;
+  for (let i = 0; i < n.namedChildCount; i++) {
+    const child = n.namedChild(i)!;
+    if (
+      child.type === "lambda_parameters" ||
+      child.type === "block_parameters" ||
+      child.type === "method_parameters"
+    ) return child;
+  }
+  return null;
+};
+
 /** Names a parameter list binds. Defaults are not bindings. */
 const paramIdents = (params: Node): Node[] => {
   const out: Node[] = [];
@@ -156,9 +194,43 @@ const assignedIdents = (left: Node): Node[] => {
   return out;
 };
 
-const blockBinds = (block: Node, name: string): boolean => {
-  const params = block.childForFieldName("parameters");
+/** `_1`..`_9` written directly in this block, not in a nested block or lambda. */
+const numberedNode = (block: Node, name: string): Node | null => {
+  if (!NUMBERED_PARAM.test(name)) return null;
+  let found: Node | null = null;
+  const walk = (n: Node) => {
+    if (found || (n !== block && (isBlockNode(n) || n.type === "lambda"))) {
+      return;
+    }
+    if (n.type === "identifier" && n.text === name) {
+      found = n;
+      return;
+    }
+    for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i)!);
+  };
+  walk(block);
+  return found;
+};
+
+const lambdaBinds = (lambda: Node, name: string): boolean => {
+  const params = parametersOf(lambda);
   return !!params && paramIdents(params).some((id) => id.text === name);
+};
+
+const blockBinds = (block: Node, name: string): boolean => {
+  const params = parametersOf(block);
+  if (params && paramIdents(params).some((id) => id.text === name)) return true;
+  if (numberedNode(block, name)) return true;
+  // `->(x) { }` stores `x` on the lambda, not on the block.
+  const parent = block.parent;
+  return parent?.type === "lambda" && lambdaBinds(parent, name);
+};
+
+const containsNode = (container: Node, cursor: Node): boolean => {
+  for (let p: Node | null = cursor; p; p = p.parent) {
+    if (p.id === container.id) return true;
+  }
+  return false;
 };
 
 /** The identifier `n` writes, when `n` assigns the local `name`. */
@@ -181,20 +253,39 @@ const elementMutates = (n: Node, name: string): boolean => {
   return obj?.type === "identifier" && obj.text === name;
 };
 
-/** Nearest block whose parameters bind `name`, else the enclosing method.
- * A block that does not bind `name` is transparent: assignments there write
- * the outer local. */
+/** Nearest block or lambda whose parameters bind `name`, else the enclosing
+ * method, else the class/module/program body. A block that does not bind
+ * `name` is transparent. `then` / `else` are not scopes when a real body
+ * encloses them; they are only the fallback for a dangling-dot ERROR tree. */
 const localScope = (node: Node, name: string): Node | null => {
   let fallback: Node | null = null;
   for (let p = node.parent; p; p = p.parent) {
     if (isBlockNode(p) && blockBinds(p, name)) return p;
+    if (p.type === "lambda" && lambdaBinds(p, name)) return p;
     if (p.type === "method" || p.type === "singleton_method") return p;
+    if (isBroadScope(p)) return p;
     if (!fallback && STATEMENT_SCOPES.has(p.type)) fallback = p;
   }
   return fallback;
 };
 
-const unwrapParens = (node: Node | null | undefined): Node | null => {
+/** Method, or the class/module/program that owns locals outside a method.
+ * Broken trees (a dangling dot ate `def`) fall back to the statement scope.
+ * A cursor on the method node itself is that method — `enclosingMethod`
+ * only looks at parents. */
+const bodyScope = (node: Node): Node | null => {
+  const method = node.type === "method" || node.type === "singleton_method"
+    ? node
+    : enclosingMethod(node);
+  if (method) return method;
+  if (isBroadScope(node)) return node;
+  for (let p = node.parent; p; p = p.parent) {
+    if (isBroadScope(p)) return p;
+  }
+  return enclosingStatementScope(node);
+};
+
+export const unwrapParens = (node: Node | null | undefined): Node | null => {
   let cur = node ?? null;
   while (cur?.type === "parenthesized_statements") {
     cur = cur.namedChild(0) ?? null;
@@ -218,16 +309,21 @@ export class Resolver implements ConstResolver {
   wordAt(uri: string, pos: Pos): string | null {
     const text = this.#ws.fileText(uri) ?? "";
     const line = text.split("\n")[pos.line] ?? "";
+    const node = this.#ws.fileTree(uri)?.rootNode.descendantForPosition({
+      row: pos.line,
+      column: pos.character,
+    });
+    // `$!` / `$@` are globals. `[]` `[]=` `+` `<=>` are operator methods.
+    // The `=` of `unit.mp=(1)` is an assignment token and stays on the
+    // identifier path below (`mp`, or `mp=` when the cursor is on the name).
+    const op = this.#operatorAt(node);
+    if (op) return op;
     const before = line.slice(0, pos.character).match(/[\w?!]*$/)?.[0] ?? "";
     const after = line.slice(pos.character).match(/^[\w?!]*/)?.[0] ?? "";
     const word = before + after;
     if (!word) return null;
     // Tree-sitter parses `obj.mp=(1)` as an assignment of the call `obj.mp`,
     // so the setter's name `mp=` is not a single token.
-    const node = this.#ws.fileTree(uri)?.rootNode.descendantForPosition({
-      row: pos.line,
-      column: pos.character,
-    });
     const call = node?.parent?.type === "call" &&
         node.parent.childForFieldName("method")?.id === node.id
       ? node.parent
@@ -237,6 +333,31 @@ export class Resolver implements ConstResolver {
       return `${word}=`;
     }
     return word;
+  }
+
+  /** Global or operator under the cursor, else null. Not assignment `=`. */
+  #operatorAt(node: Node | null | undefined): string | null {
+    if (!node) return null;
+    const global = node.type === "global_variable"
+      ? node
+      : node.parent?.type === "global_variable"
+      ? node.parent
+      : null;
+    if (global) return global.text;
+    const operator = node.type === "operator"
+      ? node
+      : node.parent?.type === "operator"
+      ? node.parent
+      : null;
+    if (operator) return operator.text;
+    if (
+      !node.isNamed &&
+      (node.parent?.type === "binary" || node.parent?.type === "unary") &&
+      node.text !== "=" && /^[^\w\s]+$/.test(node.text)
+    ) {
+      return node.text;
+    }
+    return null;
   }
 
   /** `recv.name = …` is the setter `name=`, including `recv.name=(…)`. */
@@ -253,10 +374,15 @@ export class Resolver implements ConstResolver {
   enclosingNamespace(n: Node): string {
     const parts: string[] = [];
     for (let p = n.parent; p; p = p.parent) {
-      if (p.type === "class" || p.type === "module") {
-        const name = p.childForFieldName("name")?.text;
-        if (name) parts.unshift(name);
-      }
+      if (p.type !== "class" && p.type !== "module") continue;
+      const raw = p.childForFieldName("name")?.text;
+      if (!raw) continue;
+      // `class ::Foo` inside `module Game` is top-level Foo, not `Game::::Foo`.
+      const absolute = raw.startsWith("::");
+      const written = absolute ? raw.replace(/^::+/, "") : raw;
+      if (!written) continue;
+      parts.unshift(written);
+      if (absolute) break;
     }
     return parts.join("::");
   }
@@ -293,13 +419,17 @@ export class Resolver implements ConstResolver {
     const methodLabel = ns ? `${ns}#${methodName}` : methodName;
 
     // Nearest scope that binds the name. A block parameter hides the method
-    // parameter and any outer assignment; the walk stops there.
+    // parameter and any outer assignment; the walk stops there. Lambda
+    // parameters and numbered `_1` are block parameters of that block.
     for (let p = node.parent; p; p = p.parent) {
-      if (isBlockNode(p) && blockBinds(p, word)) {
-        const name = paramIdents(p.childForFieldName("parameters")!).find((
-          id,
-        ) => id.text === word)!;
-        return { role: "block parameter", node: name, method, methodLabel };
+      const bound = this.#boundParam(p, word);
+      if (bound) {
+        return {
+          role: "block parameter",
+          node: bound,
+          method,
+          methodLabel,
+        };
       }
       if (p === method) break;
     }
@@ -313,6 +443,7 @@ export class Resolver implements ConstResolver {
     const scan = (n: Node) => {
       if (local) return;
       if (n !== method && isBlockNode(n) && blockBinds(n, word)) return;
+      if (n !== method && n.type === "lambda" && lambdaBinds(n, word)) return;
       const written = assignmentWrites(n, word);
       if (written) {
         local = written;
@@ -326,8 +457,10 @@ export class Resolver implements ConstResolver {
       : null;
   }
 
-  /** Parameter, block-parameter, and local-variable names of the method
-   * enclosing `pos` — the locals a bare identifier there could refer to. */
+  /** Parameter, block-parameter, and local-variable names visible at `pos`.
+   * Block parameters (including `->` and `_1`) exist only inside that block.
+   * Outside a method, a program or class-body assignment is visible in a
+   * later `if` / `else` / `each`. */
   localsInScope(uri: string, pos: Pos): string[] {
     const tree = this.#ws.fileTree(uri);
     if (!tree) return [];
@@ -335,30 +468,99 @@ export class Resolver implements ConstResolver {
       row: pos.line,
       column: pos.character,
     });
-    const scope = node &&
-      (enclosingMethod(node) ?? enclosingStatementScope(node));
-    if (!scope) return [];
+    const scope = node && bodyScope(node);
+    if (!node || !scope) return [];
 
     const names = new Set<string>();
-    const params = scope.childForFieldName("parameters");
-    if (params) {
+    const params = parametersOf(scope);
+    if (
+      params &&
+      (scope.type === "method" || scope.type === "singleton_method")
+    ) {
       for (const id of paramIdents(params)) names.add(id.text);
     }
+    for (let p: Node | null = node; p && p !== scope.parent; p = p.parent) {
+      for (const id of this.#directBindings(p)) names.add(id);
+      if (p === scope) break;
+    }
     const scan = (n: Node) => {
-      if (n.type === "block_parameters") {
-        for (const id of paramIdents(n)) names.add(id.text);
-      }
+      if (hidesInnerScope(scope, n)) return;
       if (isAssignNode(n)) {
         const left = n.childForFieldName("left");
-        if (left?.type === "identifier") names.add(left.text);
-        else if (left?.type === "left_assignment_list") {
-          for (const id of assignedIdents(left)) names.add(id.text);
+        const ids = left?.type === "identifier"
+          ? [left]
+          : left?.type === "left_assignment_list"
+          ? assignedIdents(left)
+          : [];
+        for (const id of ids) {
+          if (!this.#hiddenBinding(n, id.text, scope, node)) names.add(id.text);
         }
       }
       for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
     scan(scope);
     return [...names];
+  }
+
+  /** Parameter name this block or lambda binds, when `node` is that scope. */
+  #boundParam(node: Node, word: string): Node | null {
+    if (node.type === "lambda" && lambdaBinds(node, word)) {
+      return paramIdents(parametersOf(node)!).find((id) => id.text === word) ??
+        null;
+    }
+    if (!isBlockNode(node) || !blockBinds(node, word)) return null;
+    const params = parametersOf(node);
+    const own = params && paramIdents(params).find((id) => id.text === word);
+    if (own) return own;
+    const parent = node.parent;
+    if (parent?.type === "lambda" && lambdaBinds(parent, word)) {
+      return paramIdents(parametersOf(parent)!).find((id) =>
+        id.text === word
+      ) ?? null;
+    }
+    return numberedNode(node, word);
+  }
+
+  /** Names bound by this block or lambda itself, not by a nested one. */
+  #directBindings(node: Node): string[] {
+    const names: string[] = [];
+    if (node.type === "lambda") {
+      const params = parametersOf(node);
+      if (params) { for (const id of paramIdents(params)) names.push(id.text); }
+      return names;
+    }
+    if (!isBlockNode(node)) return names;
+    const params = parametersOf(node);
+    if (params) { for (const id of paramIdents(params)) names.push(id.text); }
+    const numbered = (n: Node) => {
+      if (n !== node && (isBlockNode(n) || n.type === "lambda")) return;
+      if (n.type === "identifier" && NUMBERED_PARAM.test(n.text)) {
+        names.push(n.text);
+      }
+      for (let i = 0; i < n.namedChildCount; i++) numbered(n.namedChild(i)!);
+    };
+    numbered(node);
+    const parent = node.parent;
+    if (parent?.type === "lambda") {
+      const lp = parametersOf(parent);
+      if (lp) { for (const id of paramIdents(lp)) names.push(id.text); }
+    }
+    return names;
+  }
+
+  /** An assignment inside a block that binds `name` is not an outer local. */
+  #hiddenBinding(
+    assign: Node,
+    name: string,
+    scope: Node,
+    cursor: Node,
+  ): boolean {
+    for (let p = assign.parent; p && p !== scope; p = p.parent) {
+      const binds = (isBlockNode(p) && blockBinds(p, name)) ||
+        (p.type === "lambda" && lambdaBinds(p, name));
+      if (binds && !containsNode(p, cursor)) return true;
+    }
+    return false;
   }
 
   /** Instance (`@x`) or class (`@@x`) variable names reachable at `pos`: every
@@ -416,6 +618,12 @@ export class Resolver implements ConstResolver {
    * namespace first, walking outward, then top-level. */
   resolveConstName(path: string, container: string): string | null {
     const ns = this.namespaceIndex();
+    // A leading `::` is absolute. It must not be concatenated onto the
+    // container (`Z::` + `::Game::Player`).
+    if (path.startsWith("::")) {
+      const abs = path.replace(/^::+/, "");
+      return abs && ns.has(abs) ? abs : null;
+    }
     const parts = container ? container.split("::") : [];
     for (let i = parts.length; i >= 0; i--) {
       const prefix = parts.slice(0, i).join("::");
@@ -436,8 +644,23 @@ export class Resolver implements ConstResolver {
     name: string,
     singleton = false,
   ): Def | undefined {
-    return this.methodsOf(qualified, singleton ? { singleton: true } : {})
-      .find((m) => m.name === name);
+    // methodsOf is nearest class first, and within a class index order.
+    // A later `def` replaces an earlier `attr_reader` of the same name.
+    let nearest: string | undefined;
+    let last: Def | undefined;
+    for (
+      const method of this.methodsOf(
+        qualified,
+        singleton ? { singleton: true } : {},
+      )
+    ) {
+      if (method.name !== name) continue;
+      const container = method.container ?? "";
+      if (nearest === undefined) nearest = container;
+      if (container !== nearest) break;
+      last = method;
+    }
+    return last;
   }
 
   /** `@param` type for `param`, and the namespace of the method that wrote it.
@@ -483,6 +706,8 @@ export class Resolver implements ConstResolver {
       })
     ) {
       if (other === def || other.name !== def.name) continue;
+      // An earlier def in this class is overridden, not an ancestor.
+      if ((other.container ?? "") === (def.container ?? "")) continue;
       const hit = pick(other);
       if (hit) return hit;
     }
@@ -552,11 +777,16 @@ export class Resolver implements ConstResolver {
         for (const m of this.#methodsByContainer.get(ns) ?? []) {
           if (m.singleton) out.push(m);
         }
-        // Last `extend` wins. Copy — the mixin list is cached.
+        // Last `extend` wins. Copy — the mixin list is cached. `extend`
+        // publishes the module's instance methods, including those it
+        // `include`s, as singleton methods.
         for (const mod of this.#mixins(ns).extends.toReversed()) {
           const q = this.resolveConstName(mod, ns);
-          for (const m of this.#methodsByContainer.get(q ?? "") ?? []) {
-            if (!m.singleton) out.push(m);
+          if (!q) continue;
+          for (const anc of this.ancestors(q)) {
+            for (const m of this.#methodsByContainer.get(anc) ?? []) {
+              if (!m.singleton) out.push(m);
+            }
           }
         }
       }
@@ -687,17 +917,22 @@ export class Resolver implements ConstResolver {
     const name = receiver.text;
     const scope = localScope(receiver, name);
     if (!scope) return null;
-    const blocked = isBlockNode(scope);
+    const blocked = isBlockNode(scope) || scope.type === "lambda";
 
     let best: Node | null = null;
+    let anyWrite = false;
     const scan = (n: Node) => {
       if (n !== scope && isBlockNode(n) && blockBinds(n, name)) return;
-      if (
-        assignmentWrites(n, name) &&
-        n.startIndex < receiver.startIndex &&
-        (!best || n.startIndex > best.startIndex)
-      ) {
-        best = n;
+      if (n !== scope && n.type === "lambda" && lambdaBinds(n, name)) return;
+      if (hidesInnerScope(scope, n)) return;
+      if (assignmentWrites(n, name)) {
+        anyWrite = true;
+        if (
+          n.startIndex < receiver.startIndex &&
+          (!best || n.startIndex > best.startIndex)
+        ) {
+          best = n;
+        }
       }
       for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
@@ -725,13 +960,18 @@ export class Resolver implements ConstResolver {
 
     const rhs = unwrapParens(assignment?.childForFieldName("right"));
     // A block parameter is not the method's `@param`. An assignment with no
-    // usable RHS still ends the param binding.
+    // usable RHS still ends the param binding. A later assignment of the name
+    // means there is a local, so a paren-less call must not use `@return`.
     if (!rhs) {
+      // `@param` holds until a preceding assignment. A later write still
+      // means the bare name is a local, so it must not use `@return`.
       if (blocked || assignment) return null;
-      return this.#paramGuess(uri, receiver);
+      if (this.#isMethodParam(receiver)) return this.#paramGuess(uri, receiver);
+      if (anyWrite) return null;
+      return this.#bareMethodReturn(receiver.text);
     }
 
-    const core = LITERAL_CLASS[rhs.type];
+    const core = nodeClass(rhs);
     if (core) {
       const keys = rhs.type === "hash" ? hashLiteralKeys(rhs) : undefined;
       return {
@@ -750,6 +990,34 @@ export class Resolver implements ConstResolver {
       if (cls) return { class: cls, source: "new" };
     }
     return null;
+  }
+
+  #isMethodParam(receiver: Node): boolean {
+    const method = enclosingMethod(receiver);
+    const params = method && parametersOf(method);
+    if (!method || !params) return false;
+    return paramIdents(params).some((id) => id.text === receiver.text);
+  }
+
+  /** Paren-less `helper.draw`: no local, so the unique instance method's
+   * `@return` types it. One hop — the caller does not re-feed the result. */
+  #bareMethodReturn(name: string): TypeGuess | null {
+    const candidates = (this.#ws.defs.get(name) ?? []).filter((d) =>
+      d.kind === "method" && !d.singleton
+    );
+    if (new Set(candidates.map((c) => c.container ?? "")).size !== 1) {
+      return null;
+    }
+    return this.#guessReturn(candidates[0]!);
+  }
+
+  #guessReturn(target: Def): TypeGuess | null {
+    const owned = this.returnType(target);
+    if (!owned) return null;
+    const classes = this.#resolveArms(owned.type, owned.container);
+    if (classes.length === 0) return null;
+    if (classes.length === 1) return { class: classes[0]!, source: "return" };
+    return { class: classes[0]!, classes, source: "return" };
   }
 
   #paramGuess(uri: string, receiver: Node): TypeGuess | null {
@@ -773,48 +1041,105 @@ export class Resolver implements ConstResolver {
   // object. A dangling completion dot collapses the enclosing class into an
   // ERROR node (the def survives but its `class` parent doesn't), so fall
   // back to the nearest statement scope where the assignment still parses.
+  // An ivar written only in an included module types the including class.
+  // A cvar written only on a superclass types the subclass.
   #typeIvar(uri: string, receiver: Node): TypeGuess | null {
-    const scope = enclosingClass(receiver) ??
-      enclosingStatementScope(receiver);
-    if (!scope) return null;
-    const name = receiver.text;
+    const cls = enclosingClass(receiver);
+    if (!cls) {
+      const scope = enclosingStatementScope(receiver);
+      if (!scope) return null;
+      return this.#agreeIvar(
+        uri,
+        receiver,
+        this.#ivarInScope(uri, receiver, scope),
+      );
+    }
+    const ns = this.enclosingNamespace(receiver);
+    const visible = new Set(
+      receiver.type === "class_variable"
+        ? this.#classChain(ns)
+        : this.ancestors(ns),
+    );
+    return this.#agreeIvar(uri, receiver, this.#ivarVisible(receiver, visible));
+  }
 
-    const assigned: Node[] = [];
-    let nearest: Node | null = null;
+  #ivarInScope(
+    uri: string,
+    receiver: Node,
+    scope: Node,
+  ): { uri: string; node: Node }[] {
+    const name = receiver.text;
+    const out: { uri: string; node: Node }[] = [];
     const scan = (n: Node) => {
       if (n !== scope && (n.type === "class" || n.type === "module")) return;
       if (isAssignNode(n)) {
         const left = n.childForFieldName("left");
         if (left?.type === receiver.type && left.text === name) {
-          assigned.push(n);
-          if (
-            n.startIndex < receiver.startIndex &&
-            (!nearest || n.startIndex > nearest.startIndex)
-          ) {
-            nearest = n;
-          }
+          out.push({ uri, node: n });
         }
       }
       for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
     scan(scope);
+    return out;
+  }
 
-    const nearestNode = nearest as Node | null;
-    if (nearestNode) {
-      const tag = this.#ws.typeTag(uri, nearestNode.startPosition.row);
+  #ivarVisible(
+    receiver: Node,
+    visible: Set<string>,
+  ): { uri: string; node: Node }[] {
+    const name = receiver.text;
+    const out: { uri: string; node: Node }[] = [];
+    for (const fileUri of this.#ws.fileUris()) {
+      const root = this.#ws.fileTree(fileUri)?.rootNode;
+      if (!root) continue;
+      const scan = (n: Node) => {
+        if (isAssignNode(n)) {
+          const left = n.childForFieldName("left");
+          if (
+            left?.type === receiver.type && left.text === name &&
+            visible.has(this.enclosingNamespace(left))
+          ) {
+            out.push({ uri: fileUri, node: n });
+          }
+        }
+        for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
+      };
+      scan(root);
+    }
+    return out;
+  }
+
+  #agreeIvar(
+    uri: string,
+    receiver: Node,
+    assigned: { uri: string; node: Node }[],
+  ): TypeGuess | null {
+    const name = receiver.text;
+    let nearest: { uri: string; node: Node } | null = null;
+    for (const site of assigned) {
+      if (site.uri !== uri || site.node.startIndex >= receiver.startIndex) {
+        continue;
+      }
+      if (!nearest || site.node.startIndex > nearest.node.startIndex) {
+        nearest = site;
+      }
+    }
+    if (nearest) {
+      const tag = this.#ws.typeTag(nearest.uri, nearest.node.startPosition.row);
       if (tag && (!tag.name || tag.name === name)) {
-        return this.#yardGuess(tag.type, this.enclosingNamespace(nearestNode));
+        return this.#yardGuess(tag.type, this.enclosingNamespace(nearest.node));
       }
       if (tag?.name && tag.name !== name) return { class: "", source: "yard" };
     }
 
     const types: (string | null)[] = [];
     const rhsNodes: Node[] = [];
-    for (const n of assigned) {
-      const tag = this.#ws.typeTag(uri, n.startPosition.row);
+    for (const site of assigned) {
+      const tag = this.#ws.typeTag(site.uri, site.node.startPosition.row);
       if (tag && (!tag.name || tag.name === name)) continue;
-      const rhs = unwrapParens(n.childForFieldName("right"));
-      const left = n.childForFieldName("left")!;
+      const rhs = unwrapParens(site.node.childForFieldName("right"));
+      const left = site.node.childForFieldName("left")!;
       types.push(rhs ? this.#assignedClass(rhs, left) : null);
       if (rhs) rhsNodes.push(rhs);
     }
@@ -837,7 +1162,7 @@ export class Resolver implements ConstResolver {
   #assignedClass(rhs: Node, site: Node): string | null {
     const node = unwrapParens(rhs);
     if (!node) return null;
-    const core = LITERAL_CLASS[node.type];
+    const core = nodeClass(node);
     if (core) return core;
     const path = newTargetPath(node);
     return path
@@ -852,6 +1177,18 @@ export class Resolver implements ConstResolver {
   #typeReturn(uri: string, receiver: Node): TypeGuess | null {
     const nameNode = receiver.childForFieldName("method");
     if (!nameNode) return null;
+    // `Factory.new` is an instance of Factory, including when nothing is
+    // assigned. A custom `@return` on `new` is not consulted.
+    if (nameNode.text === "new") {
+      const built = newTargetPath(receiver);
+      if (built) {
+        const cls = this.resolveConstName(
+          built,
+          this.enclosingNamespace(receiver),
+        );
+        return cls ? { class: cls, source: "new" } : null;
+      }
+    }
     let recv = receiver.childForFieldName("receiver");
     while (recv?.type === "parenthesized_statements") recv = recv.namedChild(0);
     const singletonRecv = recv?.type === "constant" ||
@@ -881,17 +1218,11 @@ export class Resolver implements ConstResolver {
         d.kind === "method" && (singletonRecv ? !!d.singleton : !d.singleton)
       );
       if (new Set(candidates.map((c) => c.container ?? "")).size === 1) {
-        target = candidates[0] ?? null;
+        target = candidates[candidates.length - 1] ?? null;
       }
     }
     if (!target) return null;
-
-    const owned = this.returnType(target);
-    if (!owned) return null;
-    const classes = this.#resolveArms(owned.type, owned.container);
-    if (classes.length === 0) return null;
-    if (classes.length === 1) return { class: classes[0]!, source: "return" };
-    return { class: classes[0]!, classes, source: "return" };
+    return this.#guessReturn(target);
   }
 
   #classChain(qualified: string): string[] {

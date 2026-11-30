@@ -298,6 +298,16 @@ describe("EngineIndex version-independent tables", () => {
     assertEquals(index.literalClass("puts [1, 2]."), "Array");
     assertEquals(index.literalClass("return {a: 1}."), "Hash");
   });
+
+  it("names a quoted symbol receiver as Symbol, not String", () => {
+    assertEquals(index.literalClass(':"sym".'), "Symbol");
+    assertEquals(index.literalClass(":'sym'."), "Symbol");
+    assertEquals(index.literalClass(":sym."), "Symbol");
+    assertEquals(index.literalClass('foo.:"sym".'), "Symbol");
+    assertEquals(index.literalClass('"sym".'), "String");
+    assertEquals(index.literalClass("::ZFactory."), null);
+    assertEquals(index.literalClass("ZNest::ZHero."), null);
+  });
 });
 
 describe("EngineIndex with no engine (null path)", () => {

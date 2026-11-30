@@ -117,6 +117,14 @@ const afterDot = (text: string, needle: string) => {
   };
 };
 
+// Cursor just after the last dot in `exact` (`enemies&.each`, `(Klass).m`).
+const afterExact = (text: string, exact: string) => {
+  const lines = text.split("\n");
+  const line = lines.findIndex((l) => l.includes(exact));
+  const at = lines[line].indexOf(exact);
+  return { line, character: at + exact.lastIndexOf(".") + 1 };
+};
+
 let ruby: Ruby;
 let root: string;
 let ctx: Ctx;
@@ -520,5 +528,321 @@ describe("completion", () => {
     const src = "def go\n  mystery.\nend\n";
     ctx.ws.indexFile(u, src);
     assertEquals(completion(ctx, u, afterDot(src, "mystery")), []);
+  });
+});
+
+describe("completion — proved receiver bugs", () => {
+  const at = (src: string, exact: string) => {
+    const lines = src.split("\n");
+    const line = lines.findIndex((l) => l.includes(exact));
+    return { line, character: lines[line].indexOf(exact) + 1 };
+  };
+
+  it("keeps the receiver when the partial has ? ! or a non-ASCII letter", () => {
+    const u = "file:///test/partial.rb";
+    const src = [
+      "def tick_partial",
+      "  enemies = []",
+      "  enemies.dr?",
+      "  enemies.dr!",
+      "  enemies.描",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    const end = (exact: string) => {
+      const lines = src.split("\n");
+      const line = lines.findIndex((l) => l.includes(exact));
+      return { line, character: lines[line].indexOf(exact) + exact.length };
+    };
+    const base = labelsOf(
+      completion(ctx, u, afterExact(src, "enemies.dr?")),
+    ).sort();
+    assert(base.includes("each"));
+    assertEquals(labelsOf(completion(ctx, u, end("enemies.dr?"))).sort(), base);
+    assertEquals(labelsOf(completion(ctx, u, end("enemies.dr!"))).sort(), base);
+    assertEquals(labelsOf(completion(ctx, u, end("enemies.描"))).sort(), base);
+  });
+
+  it("completes enemies&. like enemies. on an Array", () => {
+    const u = "file:///test/safe-nav.rb";
+    const src = [
+      "def tick_safe",
+      "  enemies = []",
+      "  enemies&.each",
+      "  enemies.each",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    assertEquals(
+      labelsOf(completion(ctx, u, afterExact(src, "enemies&.each"))).sort(),
+      labelsOf(completion(ctx, u, afterExact(src, "enemies.each"))).sort(),
+    );
+  });
+
+  it("does not complete inside comments or strings, but does in interpolation", () => {
+    const u = "file:///test/literals-skip.rb";
+    const src = [
+      "def tick_lit",
+      "  enemies = []",
+      "  enemies",
+      "  # hello",
+      '  x = "hello"',
+      '  y = "#{enemies.each}"',
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    const lines = src.split("\n");
+    const comment = lines.findIndex((l) => l.includes("# hello"));
+    const string = lines.findIndex((l) => l.includes('"hello"'));
+    assertEquals(
+      completion(ctx, u, {
+        line: comment,
+        character: lines[comment].indexOf("hello"),
+      }),
+      [],
+    );
+    assertEquals(
+      completion(ctx, u, {
+        line: string,
+        character: lines[string].indexOf("hello"),
+      }),
+      [],
+    );
+    assert(
+      labelsOf(completion(ctx, u, at(src, "enemies"))).includes("enemies"),
+    );
+    assert(
+      labelsOf(completion(ctx, u, afterExact(src, "enemies.each"))).includes(
+        "each",
+      ),
+    );
+  });
+
+  it("does not treat the @ in $@ as an ivar", () => {
+    const u = "file:///test/global-at.rb";
+    const src = [
+      "class ZHp",
+      "  def read",
+      "    @hp = 1",
+      "    $@",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    const lines = src.split("\n");
+    const line = lines.findIndex((l) => l.includes("$@"));
+    const labels = labelsOf(completion(ctx, u, {
+      line,
+      character: lines[line].indexOf("$@") + 2,
+    }));
+    assert(!labels.includes("@hp"));
+  });
+
+  it("types percent literals and quoted symbols as receivers", () => {
+    const u = "file:///test/percent.rb";
+    const src = [
+      "def tick_pct",
+      "  %w[a b].wcall",
+      "  %i[a].icall",
+      "  %q{a}.qcall",
+      "  %Q{a}.Qcall",
+      "  %x{ls}.xcall",
+      "  `ls`.bcall",
+      '  :"sym".dcall',
+      "  :'sym'.ecall",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    const has = (exact: string, label: string) =>
+      labelsOf(completion(ctx, u, afterExact(src, exact))).includes(label);
+    assert(has("%w[a b].wcall", "flatten"));
+    assert(has("%i[a].icall", "flatten"));
+    assert(has("%q{a}.qcall", "upcase"));
+    assert(has("%Q{a}.Qcall", "upcase"));
+    assert(has("%x{ls}.xcall", "upcase"));
+    assert(has("`ls`.bcall", "upcase"));
+    assertEquals(
+      labelsOf(completion(ctx, u, afterExact(src, ':"sym".dcall'))),
+      [],
+    );
+    assertEquals(
+      labelsOf(completion(ctx, u, afterExact(src, ":'sym'.ecall"))),
+      [],
+    );
+  });
+
+  it("completes Factory.new, a leading ::, and parenthesized receivers", () => {
+    const u = "file:///test/factory-new.rb";
+    const src = [
+      "class ZBase",
+      "  def shared",
+      "  end",
+      "end",
+      "class ZFactory < ZBase",
+      "  def self.build",
+      "  end",
+      "  def draw",
+      "  end",
+      "end",
+      "module Trap",
+      "  class ZRoot",
+      "    class ZPlayer",
+      "      def self.rel_only",
+      "      end",
+      "    end",
+      "  end",
+      "  def use",
+      "    ::ZRoot::ZPlayer.abs_hit",
+      "    ZRoot::ZPlayer.rel_hit",
+      "  end",
+      "end",
+      "module ZRoot",
+      "  class ZPlayer",
+      "    def self.abs_only",
+      "    end",
+      "  end",
+      "end",
+      "class ZKlass",
+      "  def self.paren_sing",
+      "  end",
+      "  def paren_inst",
+      "  end",
+      "end",
+      "def tick_new",
+      "  ZFactory.new.ndraw",
+      "  ::ZFactory.new.adraw",
+      "  ::ZFactory.abuild",
+      "  (ZFactory).pbuild",
+      "  (ZKlass).kbuild",
+      "  ([1, 2]).arr_hit",
+      '  ("hi").str_hit',
+      "  (42).num_hit",
+      "  ({ a: 1 }).hash_hit",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    const labels = (exact: string) =>
+      labelsOf(completion(ctx, u, afterExact(src, exact)));
+    for (const exact of ["ZFactory.new.ndraw", "::ZFactory.new.adraw"]) {
+      const got = labels(exact);
+      assert(got.includes("draw"), exact);
+      assert(got.includes("shared"), exact);
+      assert(!got.includes("build"), exact);
+    }
+    for (const exact of ["::ZFactory.abuild", "(ZFactory).pbuild"]) {
+      const got = labels(exact);
+      assert(got.includes("build"), exact);
+      assert(!got.includes("draw"), exact);
+    }
+    const paren = labels("(ZKlass).kbuild");
+    assert(paren.includes("paren_sing"));
+    assert(!paren.includes("paren_inst"));
+    assert(labels("::ZRoot::ZPlayer.abs_hit").includes("abs_only"));
+    assert(!labels("::ZRoot::ZPlayer.abs_hit").includes("rel_only"));
+    assert(labels("ZRoot::ZPlayer.rel_hit").includes("rel_only"));
+    assert(!labels("ZRoot::ZPlayer.rel_hit").includes("abs_only"));
+    assert(labels("([1, 2]).arr_hit").includes("flatten"));
+    assert(labels('("hi").str_hit').includes("upcase"));
+    assert(labels("(42).num_hit").includes("times"));
+    const hash = labels("({ a: 1 }).hash_hit");
+    assert(hash.includes("keys"));
+    assert(hash.includes("a"));
+  });
+
+  it("completes self as the instance or the class", () => {
+    const u = "file:///test/self-kind.rb";
+    const src = [
+      "class ZSBase",
+      "  def base_only",
+      "  end",
+      "end",
+      "class ZS < ZSBase",
+      "  def inst_only",
+      "  end",
+      "  def self.sing_only",
+      "  end",
+      "  def self.class_m",
+      "    self.class_hit",
+      "  end",
+      "  class << self",
+      "    def eigen_only",
+      "    end",
+      "    def eigen_m",
+      "      self.eigen_hit",
+      "    end",
+      "    def self.nope_m",
+      "      self.nope_hit",
+      "    end",
+      "  end",
+      "  def inst_m",
+      "    self.inst_hit",
+      "    class << self",
+      "      def hidden_m",
+      "        self.hidden_hit",
+      "      end",
+      "    end",
+      "  end",
+      "  self.body_hit",
+      "  class << other",
+      "    def foreign_m",
+      "      self.foreign_hit",
+      "    end",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    const labels = (exact: string) =>
+      labelsOf(completion(ctx, u, afterExact(src, exact)));
+    const inst = labels("self.inst_hit");
+    assert(inst.includes("inst_only"));
+    assert(inst.includes("base_only"));
+    assert(!inst.includes("sing_only"));
+    assert(!inst.includes("eigen_only"));
+    const sing = labels("self.class_hit");
+    assert(sing.includes("sing_only"));
+    assert(sing.includes("eigen_only"));
+    assert(!sing.includes("inst_only"));
+    const eigen = labels("self.eigen_hit");
+    assert(eigen.includes("eigen_only"));
+    assert(eigen.includes("sing_only"));
+    assert(!eigen.includes("inst_only"));
+    const body = labels("self.body_hit");
+    assert(body.includes("sing_only"));
+    assert(body.includes("eigen_only"));
+    assert(!body.includes("inst_only"));
+    assertEquals(labels("self.nope_hit"), []);
+    assertEquals(labels("self.hidden_hit"), []);
+    assertEquals(labels("self.foreign_hit"), []);
+  });
+
+  it("completes a paren-less call from its @return", () => {
+    const u = "file:///test/paren-less.rb";
+    const src = [
+      "class ZItem",
+      "  def z_draw",
+      "  end",
+      "end",
+      "# @return [ZItem]",
+      "def only_helper",
+      "end",
+      "def use_only",
+      "  only_helper.z_draw",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    assert(
+      labelsOf(completion(ctx, u, afterExact(src, "only_helper.z_draw")))
+        .includes(
+          "z_draw",
+        ),
+    );
   });
 });

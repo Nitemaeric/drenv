@@ -3,7 +3,7 @@ import { assert, assertEquals } from "@std/assert";
 
 import { type Node, Ruby } from "./ruby.ts";
 import { Workspace } from "./workspace.ts";
-import { Resolver } from "./resolve.ts";
+import { literalCoreClass, Resolver } from "./resolve.ts";
 import type { Def } from "./types.ts";
 
 let ruby: Ruby;
@@ -67,6 +67,47 @@ describe("Resolver.wordAt", () => {
     ws.indexFile(u, "  a + b\n");
     const r = new Resolver(ws);
     assertEquals(r.wordAt(u, { line: 0, character: 0 }), null);
+  });
+
+  it("reads globals and operator method names", () => {
+    const ws = new Workspace(ruby);
+    const u = "file:///w/ops.rb";
+    const src = [
+      "def [](i)",
+      "end",
+      "def []=(k, v)",
+      "end",
+      "def +(other)",
+      "end",
+      "def <=>(other)",
+      "end",
+      "a + b",
+      "a <=> b",
+      "$!",
+      "$@",
+      "unit.mp=(1)",
+      "",
+    ].join("\n");
+    ws.indexFile(u, src);
+    const r = new Resolver(ws);
+    const atToken = (exact: string, token: string, shift = 0) => {
+      const lines = src.split("\n");
+      const line = lines.findIndex((l) => l.includes(exact));
+      return { line, character: lines[line].indexOf(token) + shift };
+    };
+    assertEquals(r.wordAt(u, atToken("def [](i)", "[")), "[]");
+    assertEquals(r.wordAt(u, atToken("def []=(k, v)", "[")), "[]=");
+    assertEquals(r.wordAt(u, atToken("def +(other)", "+")), "+");
+    assertEquals(r.wordAt(u, atToken("def <=>(other)", "<=>")), "<=>");
+    assertEquals(r.wordAt(u, atToken("a + b", "+")), "+");
+    assertEquals(r.wordAt(u, atToken("a <=> b", "<=>")), "<=>");
+    assertEquals(r.wordAt(u, atToken("$!", "$")), "$!");
+    assertEquals(r.wordAt(u, atToken("$!", "!")), "$!");
+    assertEquals(r.wordAt(u, atToken("$@", "$")), "$@");
+    assertEquals(r.wordAt(u, atToken("$@", "@")), "$@");
+    // The `=` of `unit.mp=(1)` is the assignment token. The name is `mp=`.
+    assertEquals(r.wordAt(u, atToken("unit.mp=(1)", "mp", 1)), "mp=");
+    assertEquals(r.wordAt(u, atToken("unit.mp=(1)", "=")), "mp");
   });
 });
 
@@ -1238,5 +1279,546 @@ describe("Resolver.sameMethodLiteral", () => {
       new Resolver(ws).sameMethodLiteral(methodNode(ws, uri), "p"),
       null,
     );
+  });
+
+  it("keeps the outer literal when a lambda parameter shadows the name", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      "def m\n  p = { x: 0 }\n  ->(p) { p = []\n    p[:y] = 1 }\nend\n",
+    );
+    assertEquals(
+      new Resolver(ws).sameMethodLiteral(methodNode(ws, uri), "p")?.type,
+      "hash",
+    );
+    ws.indexFile(
+      uri,
+      "def m\n  p = { x: 0 }\n  -> { p = [] }\nend\n",
+    );
+    assertEquals(
+      new Resolver(ws).sameMethodLiteral(methodNode(ws, uri), "p"),
+      null,
+    );
+  });
+});
+
+describe("Resolver locals — blocks, lambdas, and bodies", () => {
+  const rowOf = (src: string, exact: string) =>
+    src.split("\n").findIndex((l) => l.includes(exact));
+
+  it("does not offer a block parameter before or after its block", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "def m",
+      "  list = []",
+      "  marker",
+      "  list.each do |item|",
+      "    item.inside_m",
+      "  end",
+      "  after",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assertEquals(
+      r.localsInScope(uri, at(src, rowOf(src, "marker"), "marker")).sort(),
+      [
+        "list",
+      ],
+    );
+    assertEquals(
+      r.localsInScope(uri, at(src, rowOf(src, "item.inside_m"), "item")).sort(),
+      ["item", "list"],
+    );
+    assertEquals(
+      r.localsInScope(uri, at(src, rowOf(src, "after"), "after")).sort(),
+      [
+        "list",
+      ],
+    );
+  });
+
+  it("keeps a numbered parameter inside its block only", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "def m",
+      "  list.each do",
+      '    _1 = "s"',
+      "    _1.num_in",
+      "  end",
+      "  list.each { _1.num_inner }",
+      "  bare",
+      "  _1.num_out",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assert(
+      r.localsInScope(uri, at(src, rowOf(src, "_1.num_in"), "_1")).includes(
+        "_1",
+      ),
+    );
+    assert(
+      r.localsInScope(uri, at(src, rowOf(src, "_1.num_inner"), "_1")).includes(
+        "_1",
+      ),
+    );
+    assert(
+      !r.localsInScope(uri, at(src, rowOf(src, "bare"), "bare")).includes("_1"),
+    );
+    assertEquals(
+      r.localsInScope(uri, at(src, rowOf(src, "_1.num_out"), "_1")).includes(
+        "_1",
+      ),
+      false,
+    );
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "num_in")), {
+      class: "String",
+      source: "literal",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "num_out")), null);
+    const inside = r.resolveLocal(
+      uri,
+      at(src, rowOf(src, "_1.num_in"), "_1"),
+      "_1",
+    );
+    assertEquals(inside?.role, "block parameter");
+    assertEquals(
+      r.resolveLocal(uri, at(src, rowOf(src, "_1.num_out"), "_1"), "_1"),
+      null,
+    );
+  });
+
+  it("does not let a lambda parameter retype the outer local", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "def m",
+      "  lamx = []",
+      "  ->(lamx) {",
+      '    lamx = "s"',
+      "    lamx.lam_in",
+      "  }",
+      "  lamx.lam_out",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "lam_in")), {
+      class: "String",
+      source: "literal",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "lam_out")), {
+      class: "Array",
+      source: "literal",
+    });
+    const inside = r.resolveLocal(
+      uri,
+      at(src, rowOf(src, "lamx.lam_in"), "lamx"),
+      "lamx",
+    );
+    assertEquals(inside?.role, "block parameter");
+    assertEquals(inside?.node.startPosition.row, rowOf(src, "->(lamx)"));
+    const outside = r.resolveLocal(
+      uri,
+      at(src, rowOf(src, "lamx.lam_out"), "lamx"),
+      "lamx",
+    );
+    assertEquals(outside?.role, "local variable");
+    assertEquals(outside?.node.startPosition.row, rowOf(src, "lamx = []"));
+  });
+
+  it("sees a program or class-body assignment inside a later branch", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "x = []",
+      "y = {}",
+      "if cond",
+      "  x.then_m",
+      "else",
+      "  y.else_m",
+      "end",
+      "marker",
+      "x.each do |item|",
+      "  x.in_each",
+      "end",
+      "class Host",
+      "  y = {}",
+      "  def m",
+      "    y = 1",
+      "  end",
+      "  class Inner",
+      "    y = []",
+      "  end",
+      "  if cond",
+      "    y.use_m",
+      "  end",
+      "  def later",
+      "    y.inside_m",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "then_m")), {
+      class: "Array",
+      source: "literal",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "else_m")), {
+      class: "Hash",
+      source: "literal",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "in_each")), {
+      class: "Array",
+      source: "literal",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "use_m")), {
+      class: "Hash",
+      source: "literal",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "inside_m")), null);
+    assertEquals(
+      r.localsInScope(uri, at(src, rowOf(src, "marker"), "marker")).sort(),
+      ["x", "y"],
+    );
+    assertEquals(
+      r.localsInScope(uri, at(src, rowOf(src, "x.in_each"), "x")).sort(),
+      ["item", "x", "y"],
+    );
+    assertEquals(
+      r.localsInScope(uri, at(src, rowOf(src, "y.use_m"), "y")).sort(),
+      ["y"],
+    );
+  });
+});
+
+describe("Resolver.receiverType — paren-less call", () => {
+  const src = [
+    "class Item",
+    "  def draw",
+    "  end",
+    "end",
+    "# @return [Item]",
+    "def only_helper",
+    "end",
+    "def use_call",
+    "  only_helper.draw_m",
+    "  only_helper().draw_paren",
+    "end",
+    "def use_later",
+    "  only_helper.draw_later",
+    "  only_helper = []",
+    "end",
+    "def use_local",
+    "  only_helper = []",
+    "  only_helper.draw_arr",
+    "end",
+    "def use_param(only_helper)",
+    "  only_helper.draw_param",
+    "end",
+    "",
+  ].join("\n");
+
+  it("uses @return when the name is not a local or parameter", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "draw_m")), {
+      class: "Item",
+      source: "return",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "draw_paren")), {
+      class: "Item",
+      source: "return",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "draw_later")), null);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "draw_arr")), {
+      class: "Array",
+      source: "literal",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "draw_param")), null);
+  });
+});
+
+describe("Resolver — later def and absolute class", () => {
+  it("uses a later def's @return, not an earlier attr_reader", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "class Item",
+      "end",
+      "class Unit",
+      "  # @return [String]",
+      "  attr_reader :hp",
+      "  # @return [Item]",
+      "  def hp",
+      "  end",
+      "  # @return [String]",
+      "  attr_reader :mp",
+      "  def mp",
+      "  end",
+      "end",
+      "def use_unit",
+      "  unit = Unit.new",
+      "  unit.hp.draw_hp",
+      "  unit.mp.draw_mp",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "draw_hp")), {
+      class: "Item",
+      source: "return",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "draw_mp")), null);
+  });
+
+  it("sees class ::Foo inside a module as top-level Foo", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "module Game",
+      "  class ::Foo",
+      "    def ping",
+      "      self.ping_m",
+      "    end",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assertEquals(r.enclosingNamespace(receiverOf(ws, uri, "ping_m")), "Foo");
+    assertEquals(ws.defs.get("ping")![0].container, "Foo");
+  });
+});
+
+describe("Resolver.receiverType — percent, symbol, command, heredoc", () => {
+  it("types the literal, including when it is the receiver", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "def m",
+      "  w = %w[a b]",
+      "  w.wlocal",
+      "  %w[a b].wcall",
+      "  i = %i[a]",
+      "  i.ilocal",
+      "  %i[a].icall",
+      "  r = %r/a/",
+      "  r.rlocal",
+      "  %r/a/.rcall",
+      "  s = %s{a}",
+      "  s.slocal",
+      "  %s{a}.scall",
+      "  x = %x{ls}",
+      "  x.xlocal",
+      "  %x{ls}.xcall",
+      "  b = `ls`",
+      "  b.blocal",
+      "  `ls`.bcall",
+      "  q = %q{a}",
+      "  q.qlocal",
+      "  %q{a}.qcall",
+      "  qq = %Q{a}",
+      "  qq.Qlocal",
+      "  %Q{a}.Qcall",
+      '  d = :"sym"',
+      "  d.dlocal",
+      '  :"sym".dcall',
+      "  e = :'sym'",
+      "  e.elocal",
+      "  :'sym'.ecall",
+      "  h = <<~EOF",
+      "hello",
+      "EOF",
+      "  h.hlocal",
+      '  t = <<"EOF"',
+      "hi",
+      "EOF",
+      "  t.tlocal",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    const expectLit = (method: string, cls: string) => {
+      assertEquals(r.receiverType(uri, receiverOf(ws, uri, method)), {
+        class: cls,
+        source: "literal",
+      });
+      assertEquals(
+        literalCoreClass(receiverOf(ws, uri, method.replace("local", "call"))),
+        cls,
+      );
+    };
+    expectLit("wlocal", "Array");
+    expectLit("ilocal", "Array");
+    expectLit("rlocal", "Regexp");
+    expectLit("slocal", "Symbol");
+    expectLit("xlocal", "String");
+    expectLit("blocal", "String");
+    expectLit("qlocal", "String");
+    expectLit("Qlocal", "String");
+    expectLit("dlocal", "Symbol");
+    expectLit("elocal", "Symbol");
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "hlocal")), {
+      class: "String",
+      source: "literal",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "tlocal")), {
+      class: "String",
+      source: "literal",
+    });
+  });
+});
+
+describe("Resolver — Factory.new and leading ::", () => {
+  it("types Factory.new as an instance, ignoring @return on new", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class ZBase",
+        "  def shared",
+        "  end",
+        "end",
+        "class ZOther",
+        "  def other_m",
+        "  end",
+        "end",
+        "class ZFactory < ZBase",
+        "  # @return [ZOther]",
+        "  def self.new",
+        "  end",
+        "  def draw",
+        "  end",
+        "  def self.build",
+        "  end",
+        "end",
+        "def use",
+        "  ZFactory.new.z_draw",
+        "  x = ZFactory.new",
+        "  x.z_play",
+        "  Nope.new.z_missing",
+        "  ::ZFactory.new.z_abs",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "z_draw")), {
+      class: "ZFactory",
+      source: "new",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "z_play")), {
+      class: "ZFactory",
+      source: "new",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "z_missing")), null);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "z_abs")), {
+      class: "ZFactory",
+      source: "new",
+    });
+  });
+
+  it("resolves a leading :: only from the root", () => {
+    const { resolver } = setup();
+    assertEquals(
+      resolver.resolveConstName("::Game::Player", "Z"),
+      "Game::Player",
+    );
+    assertEquals(
+      resolver.resolveConstName("::Game::Player", "Game"),
+      "Game::Player",
+    );
+    assertEquals(resolver.resolveConstName("::Missing", "Game"), null);
+  });
+});
+
+describe("Resolver.receiverType — mixin ivars and superclass cvars", () => {
+  it("reads an included module's ivar and a superclass cvar", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module Mixer",
+        "  def setup",
+        "    @mix = []",
+        "  end",
+        "end",
+        "class Host",
+        "  include Mixer",
+        "  def use",
+        "    @mix.mix_each",
+        "  end",
+        "  class Inner",
+        "    def hide",
+        "      @mix = {}",
+        "    end",
+        "  end",
+        "end",
+        "class Parent",
+        "  def setup",
+        "    @@count = {}",
+        "  end",
+        "end",
+        "class Child < Parent",
+        "  def use",
+        "    @@count.count_each",
+        "  end",
+        "  class Nested",
+        "    def hide",
+        "      @@count = []",
+        "    end",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "mix_each")), {
+      class: "Array",
+      source: "ivar",
+    });
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "count_each")), {
+      class: "Hash",
+      source: "ivar",
+    });
+  });
+});
+
+describe("Resolver.methodsOf — extend walks included modules", () => {
+  it("publishes an extended module's included instance methods", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module ZA",
+        "  def from_a",
+        "  end",
+        "  def self.not_s",
+        "  end",
+        "end",
+        "module ZB",
+        "  include ZA",
+        "  def from_b",
+        "  end",
+        "end",
+        "class ZC",
+        "  extend ZB",
+        "  def self.own_z",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(
+      r.methodsOf("ZC", { singleton: true }).map((d) => nameOfDef(ws, d)),
+      ["own_z", "from_b", "from_a"],
+    );
+    assertEquals(r.methodsOf("ZC"), []);
   });
 });
