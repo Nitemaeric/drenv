@@ -365,12 +365,28 @@ const advanceMl = (line: string, open: Ml | null): Ml | null => {
   return state;
 };
 
+/** A later key or table header, not the continuation of a value. */
+const nextStatement = (line: string): boolean => {
+  if (tableHeaderParts(line)) return true;
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("#")) return false;
+  return /^(?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\s*=/
+    .test(trimmed);
+};
+
 /** Exclusive end line of the value that starts after `eq` on `start`. */
 const valueEnd = (lines: string[], start: number, eq: number): number => {
   let ml: Ml | null = null;
   let depth = 0;
+  // `foo =\n  { ... }` has no value token on the `=` line. Keep scanning.
+  let started = false;
   for (let lineNo = start; lineNo < lines.length; lineNo++) {
     const line = lines[lineNo];
+    if (
+      lineNo > start && !started && !ml && depth === 0 && nextStatement(line)
+    ) {
+      return lineNo;
+    }
     let i = lineNo === start ? eq + 1 : 0;
     while (i < line.length) {
       if (ml) {
@@ -389,6 +405,7 @@ const valueEnd = (lines: string[], start: number, eq: number): number => {
       // A `#` comment hides the rest of the line at any brace depth. A `}`
       // written in that comment is not the end of an inline table.
       if (c === "#") break;
+      started = true;
       if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
         ml = line.startsWith('"""', i) ? '"' : "'";
         i += 3;
@@ -429,7 +446,10 @@ const valueEnd = (lines: string[], start: number, eq: number): number => {
       i++;
       if (depth === 0) return lineNo + 1;
     }
-    if (!ml && depth === 0) return lineNo + 1;
+    if (!ml && depth === 0) {
+      if (started) return lineNo + 1;
+      continue;
+    }
   }
   return lines.length;
 };

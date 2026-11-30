@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, it } from "@std/testing/bdd";
 import {
+  assert,
   assertEquals,
   assertRejects,
   assertStringIncludes,
@@ -610,5 +611,24 @@ describe("manifest add/remove", () => {
       ) => dep.name),
       ["bar"],
     );
+  });
+
+  it("removes an inline table that starts on the line after equals", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies]",
+        "foo =",
+        '  { path = "../foo" }',
+        'bar = { path = "../bar" }',
+        "",
+      ].join("\n"),
+    );
+    await removeDependencyFromManifest(path, "foo");
+    const text = await Deno.readTextFile(path);
+    assert(!text.includes("../foo"), text);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
   });
 });
