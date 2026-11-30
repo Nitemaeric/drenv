@@ -331,6 +331,11 @@ const detachInteriorSymlinks = async (
   }
 };
 
+/** `./sprites/` and `sprites/` are the sprites directory. The vendored path
+ * and the shape key both use this form. */
+const includeDest = (rel: string): string =>
+  normalize(rel).replaceAll("\\", "/").replace(/\/+$/, "");
+
 /**
  * Mirrors a fetched library's package root into its vendor directory and
  * returns the require path. `staging` is the fetched tree — a temp checkout for
@@ -408,7 +413,10 @@ export const stageIntoVendor = async (
   // the layout below so the source and its vendored copy hash identically.
   const parts: FilesetPart[] = [
     { path: source, prefix: "" },
-    ...include.map((rel) => ({ path: join(staging, rel), prefix: rel })),
+    ...include.map((rel) => ({
+      path: join(staging, rel),
+      prefix: includeDest(rel),
+    })),
   ];
 
   // Re-vendoring rewrites every file's mtime, which makes DragonRuby's hot
@@ -448,9 +456,11 @@ export const stageIntoVendor = async (
   for (const rel of include) {
     // The package root may have staged `hole` as a symlink. Writing the
     // include through that link would change the directory outside vendor.
-    // Ancestors of `dest` stay as they are.
-    await detachInteriorSymlinks(dest, rel);
-    await copyTree(join(staging, rel), join(dest, rel));
+    // Ancestors of `dest` stay as they are. `./sprites` lands at `sprites`,
+    // which is also the shape key, so an unchanged tree is not copied again.
+    const destRel = includeDest(rel);
+    await detachInteriorSymlinks(dest, destRel);
+    await copyTree(join(staging, rel), join(dest, destRel));
   }
 
   return { require, staged: true };

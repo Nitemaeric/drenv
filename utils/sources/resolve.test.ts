@@ -1146,4 +1146,27 @@ describe("stageIntoVendor escapes", () => {
       "GLYPH\n",
     );
   });
+
+  it("skips the copy when an unchanged include is written as ./sprites", async () => {
+    const staging = join(tmp, "staging-dot-cache");
+    await ensureDir(join(staging, "lib"));
+    await ensureDir(join(staging, "sprites"));
+    await Deno.writeTextFile(join(staging, "lib", "lib.rb"), "# lib\n");
+    await Deno.writeTextFile(join(staging, "sprites", "a.png"), "PNG");
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "lib.rb"\ninclude = ["./sprites"]\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(mygame);
+    const stage = () =>
+      stageIntoVendor(staging, ctx(mygame), "pkg", undefined, { cache: true });
+
+    assertEquals((await stage()).staged, true);
+    const file = join(mygame, "vendor", "pkg", "lib.rb");
+    const mtime = (await Deno.stat(file)).mtime;
+    const again = await stage();
+    assertEquals(again.staged, false);
+    assertEquals((await Deno.stat(file)).mtime, mtime);
+  });
 });
