@@ -698,4 +698,65 @@ describe("manifest add/remove", () => {
       "bar",
     ]);
   });
+
+  it("keeps a dependency written on the same line as the one removed", async () => {
+    const textIn = [
+      "[dependencies]",
+      'foo = { path = "../foo" } bar = { path = "../bar" }',
+      "",
+    ].join("\n");
+    await Deno.writeTextFile(path, textIn);
+    assertEquals(parseManifest(textIn).dependencies.map((dep) => dep.name), [
+      "foo",
+      "bar",
+    ]);
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+    assertStringIncludes(text, 'bar = { path = "../bar" }');
+
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "bar");
+    const kept = await Deno.readTextFile(path);
+    assertEquals(parseManifest(kept).dependencies.map((dep) => dep.name), [
+      "foo",
+    ]);
+    assertStringIncludes(kept, 'foo = { path = "../foo" }');
+  });
+
+  it("keeps a dependency whose header shares a line with its first key", async () => {
+    const textIn = [
+      "[dependencies.foo]",
+      'path = "../foo"',
+      '[dependencies.bar] path = "../bar"',
+      "",
+    ].join("\n");
+    await Deno.writeTextFile(path, textIn);
+    assertEquals(parseManifest(textIn).dependencies.map((dep) => dep.name), [
+      "foo",
+      "bar",
+    ]);
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+    assertStringIncludes(text, "[dependencies.bar]");
+    assertStringIncludes(text, "../bar");
+
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "bar");
+    const kept = await Deno.readTextFile(path);
+    assertEquals(parseManifest(kept).dependencies.map((dep) => dep.name), [
+      "foo",
+    ]);
+    assertStringIncludes(kept, "../foo");
+    assert(!kept.includes("../bar"), kept);
+  });
 });

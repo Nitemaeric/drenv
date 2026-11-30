@@ -256,7 +256,11 @@ const tableHeaderParts = (line: string): string[] | null => {
         i++;
       }
       while (isSpace(line[i])) i++;
-      if (i < line.length && line[i] !== "#") return null;
+      if (i < line.length && line[i] !== "#") {
+        // `[dependencies.bar] path = "../bar"` is still that header.
+        const rest = line.slice(i);
+        if (!readAssignment(rest) && !tableHeaderParts(rest)) return null;
+      }
       return parts.length > 0 ? parts : null;
     }
 
@@ -277,9 +281,10 @@ const tableHeaderParts = (line: string): string[] | null => {
 
 type Assign = { parts: string[]; eq: number };
 
-/** Dotted key of a `name = ...` assignment, or null. `"foo.bar"` is one part. */
-const readAssignment = (line: string): Assign | null => {
-  let i = 0;
+/** Dotted key of a `name = ...` assignment, or null. `"foo.bar"` is one part.
+ * `from` selects a later assignment on the same line. */
+const readAssignment = (line: string, from = 0): Assign | null => {
+  let i = from;
   while (isSpace(line[i])) i++;
   if (line[i] === undefined || line[i] === "#") return null;
 
@@ -379,14 +384,34 @@ const advanceMl = (line: string, open: Ml | null): Ml | null => {
   return state;
 };
 
+/** Column where the next key or header starts, or -1 when the rest is
+ * whitespace or a comment. A second dependency may share the line. */
+const statementAt = (line: string, from: number): number => {
+  let i = from;
+  while (isSpace(line[i])) i++;
+  if (i >= line.length || line[i] === "#") return -1;
+  const rest = line.slice(i);
+  if (readAssignment(rest) || tableHeaderParts(rest)) return i;
+  return -1;
+};
+
 /** A later key or table header, not the continuation of a value.
  * `bar . path =` is an assignment. Spaces around the dot do not make it
  * part of the previous value. */
-const nextStatement = (line: string): boolean =>
-  tableHeaderParts(line) !== null || readAssignment(line) !== null;
+const nextStatement = (line: string): boolean => statementAt(line, 0) >= 0;
 
-/** Exclusive end line of the value that starts after `eq` on `start`. */
-const valueEnd = (lines: string[], start: number, eq: number): number => {
+type Pos = { line: number; col: number };
+
+/** End of a finished value. A key that follows on this line stays put. */
+const finishValue = (line: string, lineNo: number, i: number): Pos => {
+  const at = statementAt(line, i);
+  if (at >= 0) return { line: lineNo, col: at };
+  return { line: lineNo + 1, col: 0 };
+};
+
+/** Position just after the value that starts after `eq` on `start`.
+ * `col === 0` means the value consumed through the line before `line`. */
+const valueEnd = (lines: string[], start: number, eq: number): Pos => {
   let ml: Ml | null = null;
   let depth = 0;
   // `foo =\n  { ... }` has no value token on the `=` line. Keep scanning.
@@ -396,7 +421,7 @@ const valueEnd = (lines: string[], start: number, eq: number): number => {
     if (
       lineNo > start && !started && !ml && depth === 0 && nextStatement(line)
     ) {
-      return lineNo;
+      return { line: lineNo, col: 0 };
     }
     let i = lineNo === start ? eq + 1 : 0;
     while (i < line.length) {
@@ -405,7 +430,7 @@ const valueEnd = (lines: string[], start: number, eq: number): number => {
         if (idx < 0) break;
         i = idx + 3;
         ml = null;
-        if (depth === 0) return lineNo + 1;
+        if (depth === 0) return finishValue(line, lineNo, i);
         continue;
       }
       const c = line[i];
@@ -440,7 +465,7 @@ const valueEnd = (lines: string[], start: number, eq: number): number => {
             i++;
           }
         }
-        if (depth === 0) return lineNo + 1;
+        if (depth === 0) return finishValue(line, lineNo, i);
         continue;
       }
       if (c === "{" || c === "[") {
@@ -451,18 +476,21 @@ const valueEnd = (lines: string[], start: number, eq: number): number => {
       if (c === "}" || c === "]") {
         if (depth > 0) depth--;
         i++;
-        if (depth === 0) return lineNo + 1;
+        if (depth === 0) return finishValue(line, lineNo, i);
         continue;
       }
       i++;
-      if (depth === 0) return lineNo + 1;
+      if (depth === 0) {
+        while (i < line.length && !isSpace(line[i]) && line[i] !== "#") i++;
+        return finishValue(line, lineNo, i);
+      }
     }
     if (!ml && depth === 0) {
-      if (started) return lineNo + 1;
+      if (started) return { line: lineNo + 1, col: 0 };
       continue;
     }
   }
-  return lines.length;
+  return { line: lines.length, col: 0 };
 };
 
 /**
@@ -470,11 +498,15 @@ const valueEnd = (lines: string[], start: number, eq: number): number => {
  * subtables, plus dotted keys and inline tables under a bare `[dependencies]`.
  * A quoted key `"foo.bar"` matches only that exact name.
  */
-const dependencyRanges = (
-  lines: string[],
-  name: string,
-): { start: number; end: number }[] => {
-  const ranges: { start: number; end: number }[] = [];
+type Range = {
+  startLine: number;
+  startCol: number;
+  endLine: number;
+  endCol: number;
+};
+
+const dependencyRanges = (lines: string[], name: string): Range[] => {
+  const ranges: Range[] = [];
   let ml: Ml | null = null;
   let inTable = false;
   let inDependencies = false;
@@ -482,7 +514,12 @@ const dependencyRanges = (
 
   const closeBlock = (end: number) => {
     if (blockStart === null) return;
-    ranges.push({ start: blockStart, end });
+    ranges.push({
+      startLine: blockStart,
+      startCol: 0,
+      endLine: end,
+      endCol: 0,
+    });
     blockStart = null;
   };
 
@@ -499,7 +536,7 @@ const dependencyRanges = (
       const assign = readAssignment(line);
       if (assign) {
         const end = valueEnd(lines, i, assign.eq);
-        i = end - 1;
+        if (end.line > i) i = end.line - 1;
         continue;
       }
     }
@@ -521,29 +558,50 @@ const dependencyRanges = (
       continue;
     }
 
-    if (inDependencies) {
-      const assign = readAssignment(line);
-      if (assign && assign.parts[0] === name) {
+    // `foo = { ... } bar = { ... }` is two dependencies. A match records only
+    // its own span so the other key stays on the line.
+    const pushAssignments = (
+      matches: (parts: string[]) => boolean,
+    ): boolean => {
+      let col = 0;
+      let consumedTo = i;
+      let saw = false;
+      while (col < line.length) {
+        const assign = readAssignment(line, col);
+        if (!assign) break;
+        saw = true;
         const end = valueEnd(lines, i, assign.eq);
-        ranges.push({ start: i, end });
-        i = end - 1;
-        continue;
+        if (matches(assign.parts)) {
+          ranges.push({
+            startLine: i,
+            startCol: col,
+            endLine: end.line,
+            endCol: end.col,
+          });
+        }
+        if (end.line > i) {
+          consumedTo = end.line - 1;
+          break;
+        }
+        if (end.col <= col) break;
+        col = end.col;
       }
+      if (consumedTo > i) i = consumedTo;
+      return saw;
+    };
+
+    if (inDependencies) {
+      if (pushAssignments((parts) => parts[0] === name)) continue;
     }
 
     // `dependencies.foo.path = ".."` is a root key. @std/toml accepts it, and
     // it is not under a `[dependencies]` header.
     if (!inTable) {
-      const assign = readAssignment(line);
       if (
-        assign && assign.parts[0] === "dependencies" &&
-        assign.parts[1] === name
-      ) {
-        const end = valueEnd(lines, i, assign.eq);
-        ranges.push({ start: i, end });
-        i = end - 1;
-        continue;
-      }
+        pushAssignments((parts) =>
+          parts[0] === "dependencies" && parts[1] === name
+        )
+      ) continue;
     }
 
     ml = advanceMl(line, ml);
@@ -570,6 +628,35 @@ const collapseRemovalGap = (lines: string[], index: number): void => {
   if (blanks > 1) lines.splice(start + 1, blanks - 1);
 };
 
+/** Deletes one recorded span. A key that shares a line keeps the other key. */
+const applyRange = (lines: string[], range: Range): void => {
+  const { startLine, startCol, endLine, endCol } = range;
+  if (startLine === endLine) {
+    const line = lines[startLine] ?? "";
+    const kept = line.slice(0, startCol) + line.slice(endCol);
+    if (kept.trim() === "") {
+      lines.splice(startLine, 1);
+      collapseRemovalGap(lines, startLine);
+    } else {
+      lines[startLine] = kept;
+    }
+    return;
+  }
+
+  if (endCol > 0) lines[endLine] = lines[endLine].slice(endCol);
+  if (startCol > 0) {
+    lines[startLine] = lines[startLine].slice(0, startCol).trimEnd();
+  }
+  const dropFrom = startCol > 0 ? startLine + 1 : startLine;
+  if (endLine > dropFrom) lines.splice(dropFrom, endLine - dropFrom);
+  if (startCol > 0 && (lines[startLine] ?? "").trim() === "") {
+    lines.splice(startLine, 1);
+    collapseRemovalGap(lines, startLine);
+  } else if (startCol === 0) {
+    collapseRemovalGap(lines, startLine);
+  }
+};
+
 /** Removes a dependency's block from the manifest text. */
 export const removeDependencyFromManifest = async (
   path: string,
@@ -582,9 +669,7 @@ export const removeDependencyFromManifest = async (
   }
 
   for (let i = ranges.length - 1; i >= 0; i--) {
-    const range = ranges[i];
-    lines.splice(range.start, range.end - range.start);
-    collapseRemovalGap(lines, range.start);
+    applyRange(lines, ranges[i]!);
   }
 
   await Deno.writeTextFile(path, `${lines.join("\n").trimEnd()}\n`);
