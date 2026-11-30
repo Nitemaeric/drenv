@@ -367,4 +367,72 @@ describe("manifest add/remove", () => {
     assertEquals(text.includes("[note]"), false);
     assertStringIncludes(text, "../bar");
   });
+
+  it("removes a multiline inline table whose comment contains a brace", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies]",
+        "foo = {",
+        "  # closing } is below",
+        '  path = "../foo"',
+        "}",
+        'bar = { path = "../bar" }',
+        "",
+      ].join("\n"),
+    );
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+    assertEquals(text.includes("../foo"), false);
+    assertStringIncludes(text, "../bar");
+  });
+
+  it("does not treat a literal string's quotes as a multiline string", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies.foo]",
+        'path = \'say """\'',
+        "",
+        "[dependencies.bar]",
+        'path = "../bar"',
+        "",
+      ].join("\n"),
+    );
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+    assertStringIncludes(text, "../bar");
+  });
+
+  it("does not let a comment's quotes hide an inline dependency", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies]",
+        '# example uses """',
+        'foo = { path = "../foo" }',
+        'bar = { path = "../bar" }',
+        "",
+      ].join("\n"),
+    );
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+    assertEquals(text.includes("../foo"), false);
+    assertStringIncludes(text, "../bar");
+  });
 });

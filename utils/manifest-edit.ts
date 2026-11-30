@@ -296,7 +296,8 @@ const readAssignment = (line: string): Assign | null => {
 
 type Ml = '"' | "'";
 
-/** Tracks a `"""` or `'''` that opens or closes on this line. */
+/** Tracks a `"""` or `'''` that opens or closes on this line. A triple quote
+ * inside a basic string or a comment is not a multiline string. */
 const advanceMl = (line: string, open: Ml | null): Ml | null => {
   let i = 0;
   let state = open;
@@ -309,16 +310,36 @@ const advanceMl = (line: string, open: Ml | null): Ml | null => {
       state = null;
       continue;
     }
-    const basic = line.indexOf('"""', i);
-    const literal = line.indexOf("'''", i);
-    if (basic < 0 && literal < 0) return null;
-    if (literal < 0 || (basic >= 0 && basic < literal)) {
-      i = basic + 3;
-      state = '"';
-    } else {
-      i = literal + 3;
-      state = "'";
+    const c = line[i];
+    if (c === "#") return state;
+    if (c === '"' || c === "'") {
+      const delim = c === '"' ? '"""' : "'''";
+      if (line.startsWith(delim, i)) {
+        const close = line.indexOf(delim, i + 3);
+        if (close < 0) return c;
+        i = close + 3;
+        continue;
+      }
+      i++;
+      if (c === "'") {
+        while (i < line.length && line[i] !== "'") i++;
+        if (i < line.length) i++;
+      } else {
+        while (i < line.length) {
+          if (line[i] === "\\") {
+            i += 2;
+            continue;
+          }
+          if (line[i] === '"') {
+            i++;
+            break;
+          }
+          i++;
+        }
+      }
+      continue;
     }
+    i++;
   }
   return state;
 };
@@ -345,7 +366,9 @@ const valueEnd = (lines: string[], start: number, eq: number): number => {
         i++;
         continue;
       }
-      if (c === "#" && depth === 0) return lineNo + 1;
+      // A `#` comment hides the rest of the line at any brace depth. A `}`
+      // written in that comment is not the end of an inline table.
+      if (c === "#") break;
       if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
         ml = line.startsWith('"""', i) ? '"' : "'";
         i += 3;
