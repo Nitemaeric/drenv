@@ -10,7 +10,12 @@ import {
 
 import { readLock } from "../../utils/lockfile.ts";
 import { extractParams, nodeRange } from "./analyze.ts";
-import { constantPath, openedPath } from "./resolve.ts";
+import {
+  constantPath,
+  joinSpaced,
+  openedPath,
+  superclassPath,
+} from "./resolve.ts";
 import { type Node, Ruby, type Tree } from "./ruby.ts";
 import type { Def, Pos } from "./types.ts";
 import { parseSignature, parseTypeTag, tagsOf } from "./yard.ts";
@@ -200,9 +205,7 @@ export class Workspace {
           container: absolute ? undefined : container || undefined,
           doc: docAbove(node.startPosition.row),
           superclass: node.type === "class"
-            ? constantPath(
-              node.childForFieldName("superclass")?.namedChild(0) ?? null,
-            ) ?? undefined
+            ? superclassPath(node) ?? undefined
             : undefined,
         };
         addDef(written, def);
@@ -280,9 +283,29 @@ export class Workspace {
             ? "extend"
             : null;
           const argsNode = node.childForFieldName("arguments");
-          for (let i = 0; record && i < (argsNode?.namedChildCount ?? 0); i++) {
+          const args: Node[] = [];
+          for (let n = 0; n < (argsNode?.namedChildCount ?? 0); n++) {
+            args.push(argsNode!.namedChild(n)!);
+          }
+          const lead = argsNode?.previousNamedSibling;
+          for (let i = 0; record && i < args.length; i++) {
             // `extend (self)` and `include (Shown)` are the same calls.
-            const argNode = argsNode!.namedChild(i)!;
+            const argNode = args[i]!;
+            // `include (Bar) ::Baz` is one path. The comma in
+            // `include (Bar), ::Baz` keeps the two constants apart.
+            const leadJoin = i === 0 && lead?.type === "ERROR"
+              ? joinSpaced(lead, argNode)
+              : null;
+            const nextJoin = joinSpaced(argNode, args[i + 1]);
+            const joined = leadJoin ?? nextJoin;
+            if (joined) {
+              if (nextJoin) i++;
+              const bag = record === "include"
+                ? (owner.includes ??= [])
+                : (owner.extends ??= []);
+              bag.push(joined);
+              continue;
+            }
             const arg = unwrapParens(argNode) ?? argNode;
             if (arg.type === "self" && record === "extend") {
               // The module itself, not a constant lookup of its short name.

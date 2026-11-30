@@ -357,6 +357,44 @@ export const constantPath = (node: Node | null | undefined): string | null => {
   return `${left}::${name.text}`;
 };
 
+/** Source between two nodes on one line, or null when a newline separates them.
+ * Columns are UTF-16, matching `node.text`. */
+const sameLineGap = (left: Node, right: Node): string | null => {
+  if (left.endPosition.row !== right.startPosition.row) return null;
+  let parent: Node | null = left.parent;
+  while (
+    parent &&
+    (right.startIndex < parent.startIndex || right.endIndex > parent.endIndex)
+  ) {
+    parent = parent.parent;
+  }
+  if (!parent) return null;
+  const lineIndex = left.endPosition.row - parent.startPosition.row;
+  const line = parent.text.split("\n")[lineIndex] ?? "";
+  const origin = lineIndex === 0 ? parent.startPosition.column : 0;
+  return line.slice(
+    left.endPosition.column - origin,
+    right.startPosition.column - origin,
+  );
+};
+
+/** `(Bar) ::Baz` on one line is `Bar::Baz`. A semicolon, comma, or newline
+ * is a separate constant, so those stay apart. */
+export const joinSpaced = (
+  left: Node | null | undefined,
+  right: Node | null | undefined,
+): string | null => {
+  if (!left || !right) return null;
+  const gap = sameLineGap(left, right);
+  if (!gap || !/^\s+$/.test(gap)) return null;
+  const rightPath = constantPath(right);
+  if (!rightPath?.startsWith("::")) return null;
+  const leftPath = constantPath(left) ??
+    (left.type === "ERROR" ? constantPath(left.namedChild(0)) : null);
+  if (!leftPath) return null;
+  return `${leftPath}::${rightPath.slice(2)}`;
+};
+
 /** Class or module path a `class` / `module` opens.
  * A space before `::` makes tree-sitter keep the left constant in an ERROR
  * and parse the name as absolute: `((Bar)) ::Baz` is name `::Baz`. Ruby
@@ -368,9 +406,22 @@ export const openedPath = (owner: Node): string | null => {
   const direct = constantPath(name);
   const prev = name.previousNamedSibling;
   if (prev?.type !== "ERROR" || !direct?.startsWith("::")) return direct;
-  const left = constantPath(prev.namedChild(0) ?? prev);
-  if (!left) return direct;
-  return `${left}::${direct.slice(2)}`;
+  return joinSpaced(prev, name) ?? direct;
+};
+
+/** Superclass expression. `(Bar) ::Baz` and `((Bar)) ::Baz` are `Bar::Baz`.
+ * `(Bar); ::Baz` keeps the superclass `Bar`. */
+export const superclassPath = (classNode: Node): string | null => {
+  const superNode = classNode.childForFieldName("superclass");
+  const left = superNode?.namedChild(0);
+  if (!superNode || !left) return null;
+  const inside = joinSpaced(left, superNode.namedChild(1));
+  if (inside) return inside;
+  const direct = constantPath(left);
+  if (!direct || superNode.text.includes("::")) return direct;
+  const body = classNode.childForFieldName("body")?.namedChild(0);
+  const right = body?.type === "scope_resolution" ? body : null;
+  return joinSpaced(left, right) ?? direct;
 };
 
 export class Resolver implements ConstResolver {

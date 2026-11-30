@@ -459,6 +459,39 @@ describe("Resolver.methodsOf", () => {
     ]);
   });
 
+  it("inherits through a superclass written with a space before ::", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Bar",
+        "  class Baz",
+        "    def from_baz",
+        "    end",
+        "  end",
+        "end",
+        "class Foo < (Bar) ::Baz",
+        "  def own",
+        "  end",
+        "end",
+        "class Qux < ((Bar)) ::Baz",
+        "  def own_q",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.methodsOf("Foo").map((d) => nameOfDef(ws, d)), [
+      "own",
+      "from_baz",
+    ]);
+    assertEquals(r.methodsOf("Qux").map((d) => nameOfDef(ws, d)), [
+      "own_q",
+      "from_baz",
+    ]);
+  });
+
   it("mixes in an included module's instance methods (include)", () => {
     const ws = new Workspace(ruby);
     ws.indexFile(

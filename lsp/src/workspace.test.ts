@@ -95,6 +95,36 @@ describe("Workspace.indexFile", () => {
     assertEquals(ws.defs.get("PCall")![0].superclass, undefined);
   });
 
+  it("joins a superclass constant written before a spaced ::", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class PBar",
+        "  class Baz",
+        "  end",
+        "end",
+        "class PSpace < (PBar) ::Baz",
+        "end",
+        "class PDbl < ((PBar)) ::Baz",
+        "end",
+        "class PSemi < (PBar); ::Baz",
+        "end",
+        "class PLine < (PBar)",
+        "  ::Baz",
+        "end",
+        "class PTight < (PBar)::Baz",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("PSpace")![0].superclass, "PBar::Baz");
+    assertEquals(ws.defs.get("PDbl")![0].superclass, "PBar::Baz");
+    assertEquals(ws.defs.get("PSemi")![0].superclass, "PBar");
+    assertEquals(ws.defs.get("PLine")![0].superclass, "PBar");
+    assertEquals(ws.defs.get("PTight")![0].superclass, "PBar::Baz");
+  });
+
   it("defines methods for attr_reader/writer/accessor symbols with docs", () => {
     const ws = new Workspace(ruby);
     ws.indexFile(
@@ -870,6 +900,50 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
       r.methodsOf("HostPath", { singleton: true }).map((d) => d.name),
       ["from_baz"],
     );
+  });
+
+  it("joins an include constant written before a spaced ::", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module A",
+        "  module B",
+        "    def from_b",
+        "    end",
+        "  end",
+        "end",
+        "module C",
+        "  module D",
+        "    def from_d",
+        "    end",
+        "  end",
+        "end",
+        "module Shown",
+        "  def shown",
+        "  end",
+        "end",
+        "class HostSpace",
+        "  include (A) ::B",
+        "  extend ((C)) ::D",
+        "end",
+        "class HostPair",
+        "  include (A)::B, (C) ::D",
+        "end",
+        "class HostComma",
+        "  include (Shown), ::A",
+        "end",
+        "class HostSemi",
+        "  include (Shown); ::A",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("HostSpace")![0].includes, ["A::B"]);
+    assertEquals(ws.defs.get("HostSpace")![0].extends, ["C::D"]);
+    assertEquals(ws.defs.get("HostPair")![0].includes, ["A::B", "C::D"]);
+    assertEquals(ws.defs.get("HostComma")![0].includes, ["Shown", "::A"]);
+    assertEquals(ws.defs.get("HostSemi")![0].includes, ["Shown"]);
   });
 
   it("records (self).include and (self).extend (self)", () => {
