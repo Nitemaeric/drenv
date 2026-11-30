@@ -521,6 +521,35 @@ describe("Resolver.methodsOf", () => {
     ]);
   });
 
+  it("inherits through (((Foo::Bar)) ::Baz)", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module Foo",
+        "  class Bar",
+        "    def from_bar",
+        "    end",
+        "    class Baz",
+        "      def from_baz",
+        "      end",
+        "    end",
+        "  end",
+        "end",
+        "class Host < (((Foo::Bar)) ::Baz)",
+        "end",
+        "class Host2 < ((Foo::Bar) ::Baz)",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(ws.defs.get("Host")![0].superclass, "Foo::Bar::Baz");
+    assertEquals(r.methodsOf("Host").map((d) => d.name), ["from_baz"]);
+    assertEquals(ws.defs.get("Host2")![0].superclass, "Foo::Bar::Baz");
+    assertEquals(r.methodsOf("Host2").map((d) => d.name), ["from_baz"]);
+  });
+
   it("mixes in an included module's instance methods (include)", () => {
     const ws = new Workspace(ruby);
     ws.indexFile(

@@ -964,6 +964,9 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
         "class HostNest",
         "  include (A::B) ::B",
         "end",
+        "class HostWrap",
+        "  include (((A)) ::B)",
+        "end",
         "",
       ].join("\n"),
     );
@@ -973,6 +976,7 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
     assertEquals(ws.defs.get("HostComma")![0].includes, ["Shown", "::A"]);
     assertEquals(ws.defs.get("HostSemi")![0].includes, ["Shown"]);
     assertEquals(ws.defs.get("HostNest")![0].includes, ["A::B::B"]);
+    assertEquals(ws.defs.get("HostWrap")![0].includes, ["A::B"]);
   });
 
   it("records (self).include and (self).extend (self)", () => {

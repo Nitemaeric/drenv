@@ -342,8 +342,13 @@ export const unwrapParens = (node: Node | null | undefined): Node | null => {
 };
 
 /** Constant path text, or null when a segment is a call.
- * `(Game)::Host` is `Game::Host`. `Game::(Host)` is a call, not that path. */
+ * `(Game)::Host` is `Game::Host`. `Game::(Host)` is a call, not that path.
+ * `(((Foo::Bar)) ::Baz)` keeps the `::Baz` that shares those parentheses. */
 export const constantPath = (node: Node | null | undefined): string | null => {
+  if (node?.type === "parenthesized_statements" && node.namedChildCount > 1) {
+    const joined = joinSpaced(node.namedChild(0), node.namedChild(1));
+    if (joined) return joined;
+  }
   const cur = unwrapParens(node);
   if (!cur) return null;
   if (cur.type === "constant") return cur.text;
