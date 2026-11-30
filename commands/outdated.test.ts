@@ -143,9 +143,9 @@ describe("outdated", () => {
     const upstream = await gitRef({ name: "timer", git: url, ref: "v1" });
     assertEquals(locked, upstream);
     assertEquals(
-      await Deno.readTextFile(
+      (await Deno.readTextFile(
         join(project.mygame, "vendor", "timer", "timer.rb"),
-      ),
+      )).replaceAll("\r\n", "\n"),
       "# branched\n",
     );
     assertEquals(await outdated(), "drenv: all dependencies up to date");
@@ -176,9 +176,9 @@ describe("outdated", () => {
     const upstream = await gitRef({ name: "timer", git: url, ref: "main" });
     assertEquals(locked, upstream);
     assertEquals(
-      await Deno.readTextFile(
+      (await Deno.readTextFile(
         join(project.mygame, "vendor", "timer", "timer.rb"),
-      ),
+      )).replaceAll("\r\n", "\n"),
       "# branched\n",
     );
     assertEquals(await outdated(), "drenv: all dependencies up to date");

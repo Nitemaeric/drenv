@@ -878,8 +878,10 @@ describe("bundler (nested dependencies)", () => {
 
     const project = await makeGame(
       tmp,
-      `[dependencies.alpha]\ngit = "${alpha}"\n\n` +
-        `[dependencies.beta]\ngit = "${beta}"\ntag = "v1"\nref = "${betaSha}"\n`,
+      `[dependencies.alpha]\ngit = "${alpha.replaceAll("\\", "/")}"\n\n` +
+        `[dependencies.beta]\ngit = "${
+          beta.replaceAll("\\", "/")
+        }"\ntag = "v1"\nref = "${betaSha}"\n`,
     );
     await bundle(project);
 
@@ -914,7 +916,9 @@ describe("bundler (nested dependencies)", () => {
 
     const project = await makeGame(
       tmp,
-      `[dependencies.timer]\ngit = "${repo}"\ntag = "v1"\n`,
+      `[dependencies.timer]\ngit = "${
+        repo.replaceAll("\\", "/")
+      }"\ntag = "v1"\n`,
     );
     await bundle(project);
 
@@ -950,7 +954,9 @@ describe("bundler (nested dependencies)", () => {
       tmp,
       "parent",
       '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
-        `[dependencies.timer]\ngit = "${timer}"\ntag = "v1"\nref = "${pinned}"\n`,
+        `[dependencies.timer]\ngit = "${
+          timer.replaceAll("\\", "/")
+        }"\ntag = "v1"\nref = "${pinned}"\n`,
     );
     await git(["init", "-b", "main"], parent);
     await git(["add", "."], parent);
@@ -958,7 +964,7 @@ describe("bundler (nested dependencies)", () => {
 
     const project = await makeGame(
       tmp,
-      `[dependencies.parent]\ngit = "${parent}"\n`,
+      `[dependencies.parent]\ngit = "${parent.replaceAll("\\", "/")}"\n`,
     );
     await bundle(project);
 
@@ -972,7 +978,9 @@ describe("bundler (nested dependencies)", () => {
     await Deno.writeTextFile(
       join(parent, "drenv.toml"),
       '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
-        `[dependencies.timer]\ngit = "${timer}"\ntag = "v1"\n`,
+        `[dependencies.timer]\ngit = "${
+          timer.replaceAll("\\", "/")
+        }"\ntag = "v1"\n`,
     );
     await git(["add", "."], parent);
     await git(["commit", "-m", "drop-ref"], parent);

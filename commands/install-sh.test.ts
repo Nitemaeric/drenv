@@ -54,6 +54,9 @@ exit 0
 };
 
 describe("install.sh PATH hint", () => {
+  // install.sh is the Unix installer. Windows uses install.ps1.
+  if (Deno.build.os === "windows") return;
+
   it("prints a fish command for fish", async () => {
     const out = await runInstall("/usr/bin/fish");
     assertStringIncludes(out, 'fish_add_path "$HOME/.drenv/bin"');

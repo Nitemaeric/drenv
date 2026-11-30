@@ -242,13 +242,17 @@ describe("update", () => {
     await git(["branch", "stable"], repo);
     await Deno.writeTextFile(
       project.manifestPath,
-      `[dependencies.timer]\ngit = "${repo}"\nbranch = "main"\n`,
+      `[dependencies.timer]\ngit = "${
+        repo.replaceAll("\\", "/")
+      }"\nbranch = "main"\n`,
     );
     await bundle(project);
     const before = (await readLock(project.lockPath))?.dependencies[0]?.ref;
     await Deno.writeTextFile(
       project.manifestPath,
-      `[dependencies.timer]\ngit = "${repo}"\nbranch = "stable"\n`,
+      `[dependencies.timer]\ngit = "${
+        repo.replaceAll("\\", "/")
+      }"\nbranch = "stable"\n`,
     );
     const result = await update();
     assertEquals(
@@ -297,12 +301,16 @@ describe("update", () => {
     const sha = await git(["rev-parse", "HEAD"], repo);
     await Deno.writeTextFile(
       project.manifestPath,
-      `[dependencies.timer]\ngit = "${repo}"\nbranch = "main"\n`,
+      `[dependencies.timer]\ngit = "${
+        repo.replaceAll("\\", "/")
+      }"\nbranch = "main"\n`,
     );
     await bundle(project);
     await Deno.writeTextFile(
       project.manifestPath,
-      `[dependencies.timer]\ngit = "${repo}"\nbranch = "main"\nref = "${sha}"\n`,
+      `[dependencies.timer]\ngit = "${
+        repo.replaceAll("\\", "/")
+      }"\nbranch = "main"\nref = "${sha}"\n`,
     );
 
     logs.length = 0;
@@ -407,7 +415,7 @@ describe("update", () => {
     await git(["commit", "-m", "v1"], repo);
     await Deno.writeTextFile(
       project.manifestPath,
-      `[dependencies.timer]\ngit = "${repo}"\n`,
+      `[dependencies.timer]\ngit = "${repo.replaceAll("\\", "/")}"\n`,
     );
 
     await bundle(project);
@@ -452,7 +460,9 @@ describe("update", () => {
     await git(["commit", "-m", "v1"], repo);
     await Deno.writeTextFile(
       project.manifestPath,
-      `[dependencies.timer]\ngit = "${repo}"\nbranch = ""\n`,
+      `[dependencies.timer]\ngit = "${
+        repo.replaceAll("\\", "/")
+      }"\nbranch = ""\n`,
     );
     await bundle(project);
     const before = await Deno.readTextFile(project.lockPath);
@@ -474,7 +484,7 @@ describe("update", () => {
     await git(["commit", "-m", "v1"], repo);
     await Deno.writeTextFile(
       project.manifestPath,
-      `[dependencies.timer]\ngit = "${repo}"\ntag = ""\n`,
+      `[dependencies.timer]\ngit = "${repo.replaceAll("\\", "/")}"\ntag = ""\n`,
     );
     await bundle(project);
     const before = await Deno.readTextFile(project.lockPath);

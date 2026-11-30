@@ -134,6 +134,9 @@ describe("register zip extraction", () => {
   });
 
   it("installs a zip whose first directory is the engine root", async () => {
+    // The fixture binary is a shell script. Windows needs a real PE executable.
+    if (Deno.build.os === "windows") return;
+
     const dir = track(await Deno.makeTempDir({ prefix: "drenv-reg-" }));
     const installed = track(join(versionsPath, "98.85"));
     const path = await zipFile(dir, [

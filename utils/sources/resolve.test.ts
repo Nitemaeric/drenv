@@ -318,8 +318,9 @@ describe("stageIntoVendor path safety", () => {
     await seed(staging);
     const names = ["", ".", "..", "foo/bar", "foo\\bar", "foo..bar", "../x"];
 
-    for (const name of names) {
-      const mygame = join(tmp, `game-${encodeURIComponent(name)}`);
+    for (const [index, name] of names.entries()) {
+      // `..` in the directory name is a parent segment on Windows.
+      const mygame = join(tmp, `game-${index}`);
       await ensureDir(join(mygame, "vendor", "other"));
       await Deno.writeTextFile(join(mygame, "keep.txt"), "game");
       await Deno.writeTextFile(
