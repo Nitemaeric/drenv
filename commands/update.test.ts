@@ -443,6 +443,50 @@ describe("update", () => {
     assertEquals(await Deno.readTextFile(project.lockPath), before);
   });
 
+  it("does not report an update when an empty branch is omitted from the lock", async () => {
+    const repo = join(tmp, "timer");
+    await ensureDir(repo);
+    await Deno.writeTextFile(join(repo, "timer.rb"), "# timer\n");
+    await git(["init", "-b", "main"], repo);
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "v1"], repo);
+    await Deno.writeTextFile(
+      project.manifestPath,
+      `[dependencies.timer]\ngit = "${repo}"\nbranch = ""\n`,
+    );
+    await bundle(project);
+    const before = await Deno.readTextFile(project.lockPath);
+    logs.length = 0;
+
+    const result = await update();
+
+    assertEquals(result, "drenv: already up to date");
+    assertEquals(logs.includes("drenv: updated"), false);
+    assertEquals(await Deno.readTextFile(project.lockPath), before);
+  });
+
+  it("does not report an update when an empty tag is omitted from the lock", async () => {
+    const repo = join(tmp, "timer");
+    await ensureDir(repo);
+    await Deno.writeTextFile(join(repo, "timer.rb"), "# timer\n");
+    await git(["init", "-b", "main"], repo);
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "v1"], repo);
+    await Deno.writeTextFile(
+      project.manifestPath,
+      `[dependencies.timer]\ngit = "${repo}"\ntag = ""\n`,
+    );
+    await bundle(project);
+    const before = await Deno.readTextFile(project.lockPath);
+    logs.length = 0;
+
+    const result = await update();
+
+    assertEquals(result, "drenv: already up to date");
+    assertEquals(logs.includes("drenv: updated"), false);
+    assertEquals(await Deno.readTextFile(project.lockPath), before);
+  });
+
   it("records a ref-only pin at the current commit when a sibling is updated", async () => {
     const alpha = join(tmp, "alpha");
     await ensureDir(join(alpha, "lib"));

@@ -29,9 +29,9 @@ const diff = (before: Lockfile | null, after: Lockfile): string[] => {
       );
     } else if (prev.source !== dep.source) {
       changes.push(`  ${dep.name}  ${prev.source} → ${dep.source}`);
-    } else if (prev.tag !== dep.tag) {
+    } else if ((prev.tag ?? "") !== (dep.tag ?? "")) {
       changes.push(`  ${dep.name}  ${prev.tag ?? ""} → ${dep.tag ?? ""}`);
-    } else if (prev.branch !== dep.branch) {
+    } else if ((prev.branch ?? "") !== (dep.branch ?? "")) {
       changes.push(
         `  ${dep.name}  ${prev.branch ?? ""} → ${dep.branch ?? ""}`,
       );
