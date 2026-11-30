@@ -1644,6 +1644,39 @@ describe("Resolver — later def and absolute class", () => {
     assertEquals(r.enclosingNamespace(receiverOf(ws, uri, "ping_m")), "Foo");
     assertEquals(ws.defs.get("ping")![0].container, "Foo");
   });
+
+  it("names a parenthesized class path and a spaced ::", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "class Bar",
+      "  class Baz",
+      "  end",
+      "end",
+      "class ((Bar))::Baz",
+      "  def tick",
+      "    self.extra",
+      "  end",
+      "end",
+      "module Game",
+      "  class :: Foo",
+      "    def ping",
+      "      self.ping_m",
+      "    end",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assertEquals(
+      r.enclosingNamespace(receiverOf(ws, uri, "extra")),
+      "Bar::Baz",
+    );
+    assertEquals(
+      r.enclosingNamespace(receiverOf(ws, uri, "ping_m")),
+      "Foo",
+    );
+  });
 });
 
 describe("Resolver.receiverType — percent, symbol, command, heredoc", () => {

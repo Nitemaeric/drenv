@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, it } from "@std/testing/bdd";
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { join, toFileUrl } from "@std/path";
 
 import { Ruby } from "../ruby.ts";
@@ -8,6 +8,7 @@ import { Resolver } from "../resolve.ts";
 import { YardRenderer } from "../yard.ts";
 import { EngineIndex } from "../engine.ts";
 import type { Ctx } from "./ctx.ts";
+import { hover } from "./hover.ts";
 import { definition, references } from "./navigation.ts";
 
 let ruby: Ruby;
@@ -402,6 +403,75 @@ describe("definition", () => {
     );
     const out = definition(ctx, uri("call-path.rb"), at(src, "Player", line));
     assertEquals(out, []);
+  });
+
+  it("resolves a bare call inside class ((Bar))::Baz to that class", () => {
+    const src = [
+      "class Other",
+      "  def extra",
+      "  end",
+      "end",
+      "class Bar",
+      "  class Baz",
+      "    def from_baz",
+      "    end",
+      "  end",
+      "end",
+      "class ((Bar))::Baz",
+      "  def extra",
+      "  end",
+      "  def tick",
+      "    extra",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "paren-reopen.rb": src });
+    const lines = src.split("\n");
+    const bazExtra = lines.findIndex((line, i) =>
+      line.trim() === "def extra" &&
+      lines.slice(0, i).some((prev) => prev.includes("((Bar))::Baz"))
+    );
+    const call = lines.findIndex((line) => line.trim() === "extra");
+    const out = definition(
+      ctx,
+      uri("paren-reopen.rb"),
+      at(src, "extra", call),
+    );
+    assertEquals(out.map((loc) => loc.range.start.line), [bazExtra]);
+    const shown = hover(ctx, uri("paren-reopen.rb"), at(src, "extra", call));
+    assertStringIncludes(
+      (shown as { contents?: { value?: string } })?.contents?.value ?? "",
+      "**Bar::Baz#extra**",
+    );
+  });
+
+  it("resolves Bar inside class :: Foo to Foo::Bar", () => {
+    const src = [
+      "module Game",
+      "  class :: Foo",
+      "    class Bar",
+      "    end",
+      "    def tick",
+      "      Bar",
+      "    end",
+      "  end",
+      "end",
+      "class Bar",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "spaced-colon.rb": src });
+    const lines = src.split("\n");
+    const fooBar = lines.findIndex((line) => line.includes("class Bar"));
+    const use = lines.findIndex((line) => line.trim() === "Bar");
+    const out = definition(ctx, uri("spaced-colon.rb"), at(src, "Bar", use));
+    assertEquals(out.map((loc) => loc.range.start.line), [fooBar]);
+    const shown = hover(ctx, uri("spaced-colon.rb"), at(src, "Bar", use));
+    assertStringIncludes(
+      (shown as { contents?: { value?: string } })?.contents?.value ?? "",
+      "**Foo::Bar**",
+    );
   });
 });
 

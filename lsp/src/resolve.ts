@@ -439,9 +439,11 @@ export class Resolver implements ConstResolver {
     const parts: string[] = [];
     for (let p = n.parent; p; p = p.parent) {
       if (p.type !== "class" && p.type !== "module") continue;
-      const raw = p.childForFieldName("name")?.text;
-      if (!raw) continue;
-      // `class ::Foo` inside `module Game` is top-level Foo, not `Game::::Foo`.
+      const name = p.childForFieldName("name");
+      if (!name) continue;
+      // `class ((Bar))::Baz` is Bar::Baz. `class :: Foo` is top-level Foo.
+      // A leading `::` stops the walk, so it is not `Game::::Foo`.
+      const raw = constantPath(name) ?? name.text;
       const absolute = raw.startsWith("::");
       const written = absolute ? raw.replace(/^::+/, "") : raw;
       if (!written) continue;
