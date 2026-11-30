@@ -1,4 +1,9 @@
-import { constantPath, CORE_CLASSES, enclosingMethod } from "../resolve.ts";
+import {
+  constantPath,
+  CORE_CLASSES,
+  enclosingMethod,
+  unwrapParens,
+} from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { ApiEntry, Def, Pos, YardSig } from "../types.ts";
 import { typeArms } from "../yard.ts";
@@ -49,6 +54,17 @@ const onNode = (node: Node, pos: Pos): boolean =>
   pos.character >= node.startPosition.column &&
   pos.character < node.endPosition.column;
 
+/** `Geometry`, `(Geometry)`, and `::Geometry`. `Foo::Geometry` is not. */
+const engineReceiverKey = (receiver: Node): string | null => {
+  const bare = unwrapParens(receiver) ?? receiver;
+  if (bare.type === "constant") return bare.text;
+  if (bare.type === "scope_resolution" && bare.text.startsWith("::")) {
+    const name = bare.text.replace(/^::+/, "");
+    if (/^[A-Z]\w*$/.test(name)) return name;
+  }
+  return null;
+};
+
 const engineSingletonOnly = (
   ctx: Ctx,
   receiver: string,
@@ -94,7 +110,14 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
 
   // Direct engine receiver (Geometry, args.*, …), else one-hop typed variable.
   // An engine entry wins unchanged: no YARD types and no arrow.
-  let entry = entryFor(ctx, receiver, method, true);
+  // `(Geometry)` and `::Geometry` are that engine module. The label keeps
+  // the receiver text the cursor is on.
+  let entry = entryFor(
+    ctx,
+    engineReceiverKey(receiverNode) ?? receiver,
+    method,
+    true,
+  );
   if (!entry && receiverNode) {
     const cls = ctx.resolver.receiverType(uri, receiverNode)?.class;
     if (cls) {
@@ -250,11 +273,12 @@ const userSignature = (
 ): unknown => {
   const { resolver } = ctx;
   let def: Def | undefined;
-  if (recv.type === "constant" || recv.type === "scope_resolution") {
-    // `(Game)::Host` is `Game::Host`. `Game::(Host)` is a call, not that path.
-    const path = constantPath(recv);
+  const bare = unwrapParens(recv) ?? recv;
+  if (bare.type === "constant" || bare.type === "scope_resolution") {
+    // `(Game)::Host` and `(Foo::Bar)` name that class. `Game::(Host)` is a call.
+    const path = constantPath(bare);
     const q = path
-      ? resolver.resolveConstName(path, resolver.enclosingNamespace(recv))
+      ? resolver.resolveConstName(path, resolver.enclosingNamespace(bare))
       : null;
     def = q ? resolver.nearestMethod(q, method, true) : undefined;
   } else {

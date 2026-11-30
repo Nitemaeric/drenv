@@ -355,4 +355,62 @@ describe("signatureHelp", () => {
     assert(lonely);
     assertEquals(lonely.signatures[0].label, "geo.lonely(lonely_arg)");
   });
+
+  it("signs a parenthesized constant and a leading ::", () => {
+    const src = [
+      "class Foo",
+      "  class Bar",
+      "    # @param [Integer] n",
+      "    # @return [Hud]",
+      "    def self.baz n",
+      "    end",
+      "    # @param [String] n",
+      "    # @return [String]",
+      "    def baz n",
+      "    end",
+      "  end",
+      "end",
+      "def tick",
+      "  (Foo::Bar).baz(1)",
+      "  ((Foo::Bar)).baz(1)",
+      "  ::Geometry.distance(1, 2)",
+      "  (Geometry).distance(1, 2)",
+      "end",
+      "",
+    ].join("\n");
+    const uri = "file:///test/paren-sig.rb";
+    const ws = new Workspace(ruby);
+    ws.indexFile(uri, src);
+    const resolver = new Resolver(ws);
+    const local = {
+      ws,
+      resolver,
+      yard: new YardRenderer(resolver),
+      engine: ctx.engine,
+    };
+    const at = (needle: string) => {
+      const line = src.split("\n").findIndex((l) => l.includes(needle));
+      const text = src.split("\n")[line]!;
+      return signatureHelp(local, uri, {
+        line,
+        character: text.indexOf("(1") + 1,
+      }) as Sig;
+    };
+    assertEquals(
+      at("(Foo::Bar).baz").signatures[0].label,
+      "(Foo::Bar).baz(n: Integer) → Hud",
+    );
+    assertEquals(
+      at("((Foo::Bar)).baz").signatures[0].label,
+      "((Foo::Bar)).baz(n: Integer) → Hud",
+    );
+    assertEquals(
+      at("::Geometry.distance").signatures[0].label,
+      "::Geometry.distance(point_one, point_two)",
+    );
+    assertEquals(
+      at("(Geometry).distance").signatures[0].label,
+      "(Geometry).distance(point_one, point_two)",
+    );
+  });
 });
