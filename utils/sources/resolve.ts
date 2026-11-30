@@ -279,13 +279,18 @@ const entrypointStaged = async (
   if (rootName === ".git" || rootName === ".DS_Store") return false;
   // copyTree copies a directory symlink as a link and does not walk it, so
   // an entrypoint that only exists through that link is not in the vendor tree.
+  // The link may sit under an include, outside the package root.
   const segments = normalized.split("/").filter((part) => part && part !== ".");
-  let cursor = source;
-  for (const segment of segments.slice(0, -1)) {
-    cursor = join(cursor, segment);
-    const info = await Deno.lstat(cursor).catch(() => null);
-    if (info?.isSymlink) return false;
-  }
+  const crossesDirectoryLink = async (base: string): Promise<boolean> => {
+    let cursor = base;
+    for (const segment of segments.slice(0, -1)) {
+      cursor = join(cursor, segment);
+      const info = await Deno.lstat(cursor).catch(() => null);
+      if (info?.isSymlink) return true;
+    }
+    return false;
+  };
+  if (await crossesDirectoryLink(source)) return false;
   const inSource = join(source, normalized);
   if (!pathEscapes(source, inSource) && await exists(inSource)) return true;
   for (const rel of include) {
@@ -300,6 +305,7 @@ const entrypointStaged = async (
     if (normalized !== included && !normalized.startsWith(`${included}/`)) {
       continue;
     }
+    if (await crossesDirectoryLink(staging)) return false;
     const inStaging = join(staging, normalized);
     if (!pathEscapes(staging, inStaging) && await exists(inStaging)) {
       return true;

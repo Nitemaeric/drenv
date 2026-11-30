@@ -1077,6 +1077,36 @@ describe("stageIntoVendor escapes", () => {
     );
   });
 
+  it("keeps the previous vendor copy when an include entrypoint crosses a directory symlink", async () => {
+    if (Deno.build.os === "windows") return;
+    const staging = join(tmp, "staging");
+    await ensureDir(join(staging, "lib"));
+    await ensureDir(join(staging, "real"));
+    await ensureDir(join(staging, "sprites"));
+    await Deno.writeTextFile(join(staging, "lib", "lib.rb"), "# lib\n");
+    await Deno.writeTextFile(join(staging, "real", "glyph.rb"), "GLYPH\n");
+    await Deno.symlink("../real", join(staging, "sprites", "linked"));
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "sprites/linked/glyph.rb"\ninclude = ["sprites"]\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    const vendor = join(mygame, "vendor", "pkg");
+    await ensureDir(vendor);
+    await Deno.writeTextFile(join(vendor, "sentinel.txt"), "SENT");
+
+    await assertRejects(
+      () => stageIntoVendor(staging, ctx(mygame), "pkg"),
+      Error,
+      "not found",
+    );
+    assertEquals(await Deno.readTextFile(join(vendor, "sentinel.txt")), "SENT");
+    assertEquals(
+      await exists(join(vendor, "sprites", "linked", "glyph.rb")),
+      false,
+    );
+  });
+
   it("copies a symlink package root as a symlink when nothing is included", async () => {
     if (Deno.build.os === "windows") return;
     const outside = join(tmp, "outside");
