@@ -211,13 +211,14 @@ const readQuoted = (
       continue;
     }
     if (n === "u" || n === "U") {
-      // `@std/toml` reads `\u` as four hex digits and `\U` as six.
-      // `\U01F600` is U+1F600. Eight digits would swallow the next two.
+      // `@std/toml` takes four characters after `\u` and six after `\U`,
+      // then `parseInt` stops at the first non-hex. `\U00041G` is U+0041
+      // and the `G` is consumed. A window that is not a code point is not a key.
       const len = n === "u" ? 4 : 6;
       const hex = line.slice(i + 1, i + 1 + len);
-      if (!new RegExp(`^[0-9A-Fa-f]{${len}}$`).test(hex)) return null;
-      const code = Number.parseInt(hex, 16);
-      if (code > 0x10ffff) return null;
+      if (hex.length < len) return null;
+      const code = Number.parseInt(`0x${hex}`, 16);
+      if (!Number.isInteger(code) || code > 0x10ffff) return null;
       value += String.fromCodePoint(code);
       i += 1 + len;
       continue;

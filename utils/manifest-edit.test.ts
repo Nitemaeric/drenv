@@ -1051,6 +1051,42 @@ describe("manifest add/remove", () => {
     });
   });
 
+  it("keeps a key when a unicode escape window contains a non-hex digit", async () => {
+    // `@std/toml` consumes the whole window. parseInt stops at `G`,
+    // so `\U00041G` is `A` and `\u004G` is U+0004.
+    const textIn = [
+      "[dependencies.foo]",
+      'path = "../foo"',
+      "",
+      '[dependencies."\\U00041G"]',
+      'path = "../A"',
+      "",
+      '[dependencies."\\u004G"]',
+      'path = "../u"',
+      "",
+      "[dependencies.bar]",
+      'path = "../bar"',
+      "",
+    ].join("\n");
+    assertEquals(parse(textIn), {
+      dependencies: {
+        foo: { path: "../foo" },
+        A: { path: "../A" },
+        "\u0004": { path: "../u" },
+        bar: { path: "../bar" },
+      },
+    });
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: {
+        A: { path: "../A" },
+        "\u0004": { path: "../u" },
+        bar: { path: "../bar" },
+      },
+    });
+  });
+
   it("keeps an array-of-tables header jammed against a bare value", async () => {
     const textIn = [
       "[dependencies.foo]",
