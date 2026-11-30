@@ -493,6 +493,17 @@ const dependencyRanges = (
       continue;
     }
 
+    // A value can contain a line that looks like a header. `["sprites"]`
+    // inside `include = [` is an array element, not `[sprites]`.
+    if (blockStart !== null) {
+      const assign = readAssignment(line);
+      if (assign) {
+        const end = valueEnd(lines, i, assign.eq);
+        i = end - 1;
+        continue;
+      }
+    }
+
     const header = tableHeaderParts(line);
     if (header) {
       closeBlock(i);

@@ -671,4 +671,31 @@ describe("manifest add/remove", () => {
     ]);
     assertEquals(text.includes("../bar"), true);
   });
+
+  it("does not end a dependency block at a nested one-element array", async () => {
+    const textIn = [
+      "[dependencies.foo]",
+      'path = "../foo"',
+      "include = [",
+      '  ["sprites"]',
+      "]",
+      'tag = "v1"',
+      "",
+      "[dependencies.bar]",
+      'path = "../bar"',
+      "",
+    ].join("\n");
+    await Deno.writeTextFile(path, textIn);
+    assertEquals(
+      parseManifest(textIn).dependencies.map((dep) => dep.name).sort(),
+      ["bar", "foo"],
+    );
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+  });
 });
