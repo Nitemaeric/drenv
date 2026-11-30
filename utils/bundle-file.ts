@@ -9,6 +9,14 @@ export const BUNDLE_PATH = "app/drenv_bundle.rb";
 /** The require line a project's `main.rb` needs to load the bundle. */
 export const BUNDLE_REQUIRE = "require 'app/drenv_bundle.rb'";
 
+/** Ruby single-quoted literal. `\` and `'` must be escaped or the path changes. */
+const rubySingleQuoted = (value: string): string =>
+  `'${value.replaceAll("\\", "\\\\").replaceAll("'", "\\'")}'`;
+
+/** A raw newline in a comment is a new Ruby statement. Keep the comment one line. */
+const rubyComment = (value: string): string =>
+  value.replaceAll("\r", "\\r").replaceAll("\n", "\\n");
+
 export const writeBundleFile = async (
   mygame: string,
   lock: Lockfile,
@@ -19,9 +27,12 @@ export const writeBundleFile = async (
   ];
 
   for (const dep of lock.dependencies) {
-    lines.push("", `# ${dep.name} (${dep.source})`);
+    lines.push(
+      "",
+      `# ${rubyComment(dep.name)} (${rubyComment(dep.source)})`,
+    );
     for (const path of dep.require) {
-      lines.push(`require '${path}'`);
+      lines.push(`require ${rubySingleQuoted(path)}`);
     }
   }
 

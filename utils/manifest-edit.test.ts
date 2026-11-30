@@ -90,6 +90,32 @@ describe("dependencyBlock", () => {
       '[dependencies.draco]\ngithub = "guitsaru/draco"\ntag = "v0.7.0"\nentrypoint = "draco.rb"\n',
     );
   });
+
+  it("quotes dotted names and escapes basic strings", () => {
+    const path = 'dir/"quoted"\nnext';
+    const text = dependencyBlock({ name: "foo", github: 'acme/foo"bar' }) +
+      "\n" +
+      dependencyBlock({
+        name: "foo.bar",
+        path,
+        tag: 'v"1',
+        branch: "a\nb",
+        ref: "c\\d",
+        entrypoint: "player's.rb",
+      });
+
+    const manifest = parseManifest(text);
+    assertEquals(manifest.dependencies.map((dep) => dep.name), [
+      "foo",
+      "foo.bar",
+    ]);
+    assertEquals(manifest.dependencies[0].github, 'acme/foo"bar');
+    assertEquals(manifest.dependencies[1].path, path);
+    assertEquals(manifest.dependencies[1].tag, 'v"1');
+    assertEquals(manifest.dependencies[1].branch, "a\nb");
+    assertEquals(manifest.dependencies[1].ref, "c\\d");
+    assertEquals(manifest.dependencies[1].entrypoint, "player's.rb");
+  });
 });
 
 describe("manifest add/remove", () => {
@@ -166,5 +192,81 @@ describe("manifest add/remove", () => {
       () => removeDependencyFromManifest(path, "nope"),
       InvalidManifest,
     );
+  });
+
+  it("removes a quoted dotted name and leaves foo", async () => {
+    const textIn = [
+      "[dependencies.foo]",
+      'path = "../foo"',
+      "",
+      "[dependencies.foo ]",
+      'path = "../foo-space"',
+      "",
+      "[dependencies.foo] # pinned",
+      'path = "../foo-pinned"',
+      "",
+      '[dependencies."foo.bar"]',
+      'path = "../foo.bar"',
+      "",
+      "[dependencies.foobar]",
+      'path = "../foobar"',
+      "",
+    ].join("\n");
+    await Deno.writeTextFile(path, textIn);
+
+    await removeDependencyFromManifest(path, "foo.bar");
+
+    const text = await Deno.readTextFile(path);
+    assertStringIncludes(text, "[dependencies.foo]\n");
+    assertStringIncludes(text, "[dependencies.foo ]\n");
+    assertStringIncludes(text, "[dependencies.foo] # pinned\n");
+    assertStringIncludes(text, "[dependencies.foobar]\n");
+    assertEquals(text.includes('[dependencies."foo.bar"]'), false);
+    assertEquals(text.includes("../foo.bar"), false);
+  });
+
+  it("removes one inline dependency without its sibling", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies]",
+        'foo = { path = "../foo" }',
+        'foobar = { path = "../foobar" }',
+        'bar = { path = "../bar" }',
+        "",
+      ].join("\n"),
+    );
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertEquals(
+      parseManifest(text).dependencies.map((dep) => dep.name).sort(),
+      ["bar", "foobar"],
+    );
+    assertStringIncludes(text, 'foobar = { path = "../foobar" }');
+    assertEquals(text.includes('foo = { path = "../foo" }'), false);
+  });
+
+  it("keeps blank lines in another dependency's multiline string", async () => {
+    const kept = [
+      "[dependencies.other]",
+      'path = """',
+      "../lib",
+      "",
+      "",
+      "still here",
+      '"""',
+    ].join("\n");
+    await Deno.writeTextFile(
+      path,
+      `${kept}\n\n[dependencies.foo]\npath = "../foo"\n`,
+    );
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertStringIncludes(text, kept);
+    assertEquals(text.includes("[dependencies.foo]"), false);
   });
 });

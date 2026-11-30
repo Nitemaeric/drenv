@@ -32,4 +32,20 @@ describe("findProject", () => {
   it("rejects when no project is found", async () => {
     await assertRejects(() => findProject(tmp), ProjectNotFound);
   });
+
+  it("does not treat a mygame directory that contains mygame as the root", async () => {
+    await ensureDir(join(tmp, "game", "mygame", "mygame"));
+
+    const fromRoot = await findProject(join(tmp, "game"));
+    assertEquals(fromRoot.root, join(tmp, "game"));
+    assertEquals(fromRoot.mygame, join(tmp, "game", "mygame"));
+
+    const fromMygame = await findProject(join(tmp, "game", "mygame"));
+    assertEquals(fromMygame.root, join(tmp, "game"));
+    assertEquals(fromMygame.mygame, join(tmp, "game", "mygame"));
+
+    const fromApp = await findProject(join(tmp, "game", "mygame", "app"));
+    assertEquals(fromApp.root, join(tmp, "game"));
+    assertEquals(fromApp.mygame, join(tmp, "game", "mygame"));
+  });
 });

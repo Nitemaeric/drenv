@@ -38,9 +38,10 @@ const isDirectory = async (path: string): Promise<boolean> => {
 
 /**
  * Walks up from `start` to find a DragonRuby project — a directory containing a
- * `mygame/` directory. When `start` is inside `mygame` itself, its parent is
- * used. The `drenv.toml` manifest is optional; commands that need it check for
- * it themselves.
+ * `mygame/` directory. A directory named `mygame` is the game folder, not the
+ * project root, even when it contains a nested `mygame` directory. The
+ * `drenv.toml` manifest is optional; commands that need it check for it
+ * themselves.
  */
 export const findProject = async (
   start: string = Deno.cwd(),
@@ -48,11 +49,12 @@ export const findProject = async (
   let dir = resolve(start);
 
   while (true) {
-    if (await isDirectory(join(dir, "mygame"))) {
-      return project(dir);
-    }
+    // Name before contents: `mygame/mygame` must not win over the real root.
     if (basename(dir) === "mygame") {
       return project(dirname(dir));
+    }
+    if (await isDirectory(join(dir, "mygame"))) {
+      return project(dir);
     }
 
     const parent = dirname(dir);
