@@ -294,7 +294,9 @@ const selfKind = (selfNode: Node): SelfKind => {
         ? "body"
         : "skip";
     } else if (n.type === "singleton_method") {
-      const classMethod = n.childForFieldName("object")?.type === "self" &&
+      // `def ((self)).m` is the same class method as `def self.m`.
+      const classMethod =
+        unwrapParens(n.childForFieldName("object"))?.type === "self" &&
         mode === "instance";
       kind = classMethod ? "singleton" : "skip";
     }

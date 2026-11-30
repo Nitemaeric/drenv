@@ -870,6 +870,34 @@ describe("completion — proved receiver bugs", () => {
     assertEquals(labels("self.foreign_hit"), []);
   });
 
+  it("completes self inside def ((self)) as the class", () => {
+    const u = "file:///test/self-paren.rb";
+    const src = [
+      "class ZPBase",
+      "  def base_only",
+      "  end",
+      "end",
+      "class ZP < ZPBase",
+      "  def inst_only",
+      "  end",
+      "  def self.sing_only",
+      "  end",
+      "  def ((self)).class_m",
+      "    self.class_hit",
+      "  end",
+      "  def (((self))).also_m",
+      "    self.also_hit",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    const labels = (exact: string) =>
+      labelsOf(completion(ctx, u, afterExact(src, exact))).sort();
+    assertEquals(labels("self.class_hit"), ["also_m", "class_m", "sing_only"]);
+    assertEquals(labels("self.also_hit"), ["also_m", "class_m", "sing_only"]);
+  });
+
   it("completes a paren-less call from its @return", () => {
     const u = "file:///test/paren-less.rb";
     const src = [
