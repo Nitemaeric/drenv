@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it } from "@std/testing/bdd";
-import { assertEquals, assertNotEquals } from "@std/assert";
+import { assert, assertEquals, assertNotEquals } from "@std/assert";
 import { ensureDir } from "@std/fs";
 import { join } from "@std/path";
 
@@ -49,5 +49,26 @@ describe("treeDigest", () => {
     await Deno.writeTextFile(join(dir, ".DS_Store"), "junk");
 
     assertEquals(await treeDigest(dir), before);
+  });
+
+  it("hashes a directory symlink as the link, not its target", async () => {
+    if (Deno.build.os === "windows") return;
+    const dir = join(tmp, "dir");
+    const outside = join(tmp, "outside");
+    await ensureDir(join(dir, "lib"));
+    await ensureDir(outside);
+    await Deno.writeTextFile(join(dir, "lib", "a.rb"), "A");
+    await Deno.writeTextFile(join(outside, "hidden.txt"), "hidden");
+    await Deno.symlink(outside, join(dir, "lib", "sprites"));
+
+    const before = await treeDigest(dir);
+    assert(before.startsWith("sha256-"));
+
+    await Deno.remove(join(dir, "lib", "sprites"));
+    await Deno.symlink(
+      join(outside, "hidden.txt"),
+      join(dir, "lib", "sprites"),
+    );
+    assertNotEquals(await treeDigest(dir), before);
   });
 });

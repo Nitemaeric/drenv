@@ -28,6 +28,9 @@ const SKIP = [/(^|[\\/])\.DS_Store$/, /(^|[\\/])\.git([\\/]|$)/];
  */
 export type FilesetPart = { path: string; prefix: string };
 
+const linkDigest = async (path: string): Promise<string> =>
+  sha256Hex(new TextEncoder().encode(await Deno.readLink(path)));
+
 const collect = async (
   part: FilesetPart,
   into: Map<string, string>,
@@ -41,10 +44,23 @@ const collect = async (
   }
 
   for await (
-    const entry of walk(part.path, { includeDirs: false, skip: SKIP })
+    const entry of walk(part.path, {
+      includeDirs: false,
+      skip: SKIP,
+      followSymlinks: false,
+    })
   ) {
     const rel = relative(part.path, entry.path).replaceAll("\\", "/");
     const key = part.prefix ? `${part.prefix}/${rel}` : rel;
+    // A directory symlink is not a file. Hash the link text, matching
+    // copyTree, which copies the link and does not walk the target.
+    if (entry.isSymlink) {
+      const followed = await Deno.stat(entry.path).catch(() => null);
+      if (!followed?.isFile) {
+        into.set(key, await linkDigest(entry.path));
+        continue;
+      }
+    }
     into.set(key, await sha256Hex(await Deno.readFile(entry.path)));
   }
 };
