@@ -109,6 +109,12 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
               if (!lit) return;
               hash = lit;
             }
+            // `({ y: 1 })` is the same hash the unparenthesized call checks.
+            while (hash.type === "parenthesized_statements") {
+              const inner = hash.namedChild(0);
+              if (!inner) break;
+              hash = inner;
+            }
             if (hash.type !== "hash") return;
             const keys = new Set<string>();
             let splat = false;

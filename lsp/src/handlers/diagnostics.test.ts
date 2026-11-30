@@ -346,6 +346,19 @@ describe("diagnostics — duck shape", () => {
     );
   });
 
+  it("flags a parenthesized positional hash when the method also takes keywords", () => {
+    const diags = run(
+      engine,
+      "Geometry.anchor_rect(({ y: 1 }), anchor_x: 1)\n",
+    );
+    const text = messages(diags).join(" | ");
+    assert(
+      text.includes("argument 1 (`rect`) is missing `.x`") &&
+        text.includes("Geometry.anchor_rect reads rect.x"),
+      text,
+    );
+  });
+
   it("flags a one-hop positional hash when the method also takes keywords", () => {
     const diags = run(
       engine,
