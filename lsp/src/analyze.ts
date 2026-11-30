@@ -124,24 +124,31 @@ const deriveShapes = (method: Node, params: Param[]) => {
       return;
     }
 
+    // An identifier in a binding position reassigns the parameter. A call
+    // (`rect.x`) is a write or a read, not a new binding of `rect`.
+    const bindsParam = (node: Node | null) => {
+      if (!node) return;
+      if (
+        node.type === "identifier" && byName.has(node.text) &&
+        !hidden.has(node.text)
+      ) {
+        reassigned.add(node.text);
+        return;
+      }
+      if (node.type === "call") return;
+      for (let i = 0; i < node.namedChildCount; i++) {
+        bindsParam(node.namedChild(i)!);
+      }
+    };
+
     // `for` does not open a scope. The pattern reassigns the parameter, so a
-    // read inside the loop is not a read of the argument.
-    if (n.type === "for") {
-      const pattern = n.childForFieldName("pattern");
-      const mark = (node: Node) => {
-        if (
-          node.type === "identifier" && byName.has(node.text) &&
-          !hidden.has(node.text)
-        ) {
-          reassigned.add(node.text);
-          return;
-        }
-        if (node.type === "call") return;
-        for (let i = 0; i < node.namedChildCount; i++) {
-          mark(node.namedChild(i)!);
-        }
-      };
-      if (pattern) mark(pattern);
+    // read inside the loop is not a read of the argument. `rescue => rect`,
+    // `foo => rect`, and `in rect` bind the same way: the name is no longer
+    // the argument.
+    if (n.type === "for") bindsParam(n.childForFieldName("pattern"));
+    if (n.type === "rescue") bindsParam(n.childForFieldName("variable"));
+    if (n.type === "match_pattern" || n.type === "in_clause") {
+      bindsParam(n.childForFieldName("pattern"));
     }
 
     if (n.type === "assignment" || n.type === "operator_assignment") {
@@ -166,16 +173,26 @@ const deriveShapes = (method: Node, params: Param[]) => {
         return;
       }
       if (left?.type === "left_assignment_list") {
-        for (let i = 0; i < left.namedChildCount; i++) {
-          const item = left.namedChild(i)!;
+        // `a, (b, rect) =` and `a, *rect =` reassign `rect`. Only a direct
+        // identifier used to count, so the nested name kept the argument shape.
+        const visitLeft = (item: Node) => {
           if (
             item.type === "identifier" && byName.has(item.text) &&
             !hidden.has(item.text)
           ) {
             reassigned.add(item.text);
+            return;
           }
-          if (item.type === "call") writeCall(item);
-          else scan(item, hidden);
+          if (item.type === "call") {
+            writeCall(item);
+            return;
+          }
+          for (let i = 0; i < item.namedChildCount; i++) {
+            visitLeft(item.namedChild(i)!);
+          }
+        };
+        for (let i = 0; i < left.namedChildCount; i++) {
+          visitLeft(left.namedChild(i)!);
         }
         const right = n.childForFieldName("right");
         if (right) scan(right, hidden);

@@ -68,6 +68,49 @@ const GEOMETRY_RB = `module Geometry
     rect.y
   end
 
+  def nested(rect)
+    a, (b, rect) = xs
+    rect.y
+  end
+
+  def star(rect)
+    a, *rect = xs
+    rect.y
+  end
+
+  def onlystar(rect)
+    *rect = xs
+    rect.x
+  end
+
+  def rescued(rect)
+    begin
+      boom
+    rescue => rect
+      rect.y
+    end
+  end
+
+  def matched(rect)
+    foo => rect
+    rect.y
+  end
+
+  def incased(rect)
+    case foo
+    in rect
+      rect.y
+    end
+  end
+
+  def tail(a, *rest, b)
+    b.x
+  end
+
+  def tail_kw(a, *rest, b, anchor_x:)
+    b.x
+  end
+
   class << self
     def angle_to start_point, end_point
     end
@@ -664,5 +707,130 @@ describe("diagnostics — symbol keys, splats, and shape reads", () => {
 
   it("does not demand attrs read after a mass assignment of the parameter", () => {
     assertEquals(messages(run(engine, "Geometry.mass({ x: 1 })\n")), []);
+  });
+
+  it("does not demand attrs read after a nested destructuring assignment", () => {
+    assertEquals(messages(run(engine, "Geometry.nested({ x: 1 })\n")), []);
+  });
+
+  it("does not demand attrs read after a splatted mass assignment", () => {
+    assertEquals(messages(run(engine, "Geometry.star({ x: 1 })\n")), []);
+  });
+
+  it("does not demand attrs read after a bare rest assignment", () => {
+    assertEquals(messages(run(engine, "Geometry.onlystar({ y: 1 })\n")), []);
+  });
+
+  it("does not demand attrs read off a rescue variable", () => {
+    assertEquals(messages(run(engine, "Geometry.rescued({ x: 1 })\n")), []);
+  });
+
+  it("does not demand attrs read after a pattern assignment", () => {
+    assertEquals(messages(run(engine, "Geometry.matched({ x: 1 })\n")), []);
+  });
+
+  it("does not demand attrs read off a case-in pattern", () => {
+    assertEquals(messages(run(engine, "Geometry.incased({ x: 1 })\n")), []);
+  });
+
+  it("does not treat an identifier rocket as the keyword of the same name", () => {
+    const diags = run(engine, "Geometry.anchor_rect(r, anchor_x => 1)\n");
+    assert(
+      messages(diags).join(" | ").includes(
+        "missing required keyword(s) `anchor_x:`",
+      ),
+      messages(diags).join(" | "),
+    );
+  });
+
+  it("does not report an interpolated symbol as the keyword text", () => {
+    const diags = run(engine, 'Geometry.anchor_rect(r, :"anch#{n}" => 1)\n');
+    const text = messages(diags).join(" | ");
+    assert(!text.includes("anch#{n}"), text);
+    assert(!text.includes("missing required keyword"), text);
+  });
+
+  it("does not report an interpolated label as the keyword text", () => {
+    const diags = run(engine, 'Geometry.anchor_rect(r, "anch#{n}": 1)\n');
+    const text = messages(diags).join(" | ");
+    assert(!text.includes("anch#{n}"), text);
+    assert(!text.includes("missing required keyword"), text);
+  });
+
+  it("does not treat an identifier rocket as the geometric attr of that name", () => {
+    const diags = run(
+      engine,
+      "Geometry.intersect_rect?({ x => 1, :y => 2, :w => 3, :h => 4 }, o)\n",
+    );
+    assert(
+      messages(diags).join(" | ").includes(
+        "argument 1 (`rect_one`) is missing `.x`",
+      ),
+      messages(diags).join(" | "),
+    );
+  });
+
+  it("does not shape-check a hash that follows a positional splat", () => {
+    const diags = run(engine, "Geometry.intersect_rect?(*xs, { x: 1 })\n");
+    assert(
+      !messages(diags).join(" | ").includes("missing"),
+      messages(diags).join(" | "),
+    );
+  });
+
+  it("does not shape-check a hash that follows a splat on a keyword method", () => {
+    const diags = run(
+      engine,
+      "Geometry.anchor_rect(*xs, { y: 1 }, anchor_x: 1)\n",
+    );
+    assert(
+      !messages(diags).join(" | ").includes("missing"),
+      messages(diags).join(" | "),
+    );
+  });
+
+  it("shape-checks the parameter that follows *rest", () => {
+    const diags = run(engine, "Geometry.tail({ y: 1 }, { x: 1 }, { z: 1 })\n");
+    assert(
+      messages(diags).join(" | ").includes("(`b`) is missing `.x`"),
+      messages(diags).join(" | "),
+    );
+  });
+
+  it("shape-checks a post-rest parameter when the call also passes keywords", () => {
+    const diags = run(
+      engine,
+      "Geometry.tail_kw({ y: 1 }, { x: 1 }, { z: 1 }, anchor_x: 1)\n",
+    );
+    assert(
+      messages(diags).join(" | ").includes("(`b`) is missing `.x`"),
+      messages(diags).join(" | "),
+    );
+  });
+
+  it("shape-checks a one-hop parenthesized positional hash", () => {
+    const diags = run(
+      engine,
+      "def go\n  p = ({ y: 1 })\n  Geometry.anchor_rect(p, anchor_x: 1)\nend\n",
+    );
+    assert(
+      messages(diags).join(" | ").includes(
+        "argument 1 (`rect`) is missing `.x`",
+      ),
+      messages(diags).join(" | "),
+    );
+  });
+
+  it("shape-checks a one-hop parenthesized keyword hash", () => {
+    const diags = run(
+      engine,
+      "def go\n  p = ({ x: 1 })\n  Geometry.place(t, at: p)\nend\n",
+    );
+    assert(
+      messages(diags).join(" | ").includes(
+        "keyword `at:` (`at`) is missing `.y`",
+      ),
+      messages(diags).join(" | "),
+    );
   });
 });

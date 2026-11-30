@@ -52,25 +52,60 @@ const delimitedSymbolName = (text: string): string | null => {
   return rest.slice(0, -close.length);
 };
 
-const keywordName = (pair: Node): string | undefined => {
+const hasInterpolation = (node: Node): boolean => {
+  for (let i = 0; i < node.namedChildCount; i++) {
+    const child = node.namedChild(i)!;
+    if (child.type === "interpolation" || hasInterpolation(child)) return true;
+  }
+  return false;
+};
+
+/** A static keyword name, a key whose text is computed, or a rocket that is
+ * not a symbol (`anchor_x =>`, `"anchor_x" =>`). */
+type KeywordRead =
+  | { kind: "name"; name: string }
+  | { kind: "dynamic" }
+  | { kind: "reject"; name: string };
+
+const keywordRead = (pair: Node): KeywordRead | null => {
   const key = pair.childForFieldName("key");
-  if (!key) return undefined;
+  if (!key) return null;
+  // `:"anch#{n}"` might be `anchor_x`. The source text is not the name, and
+  // the call is not missing the keyword just because we cannot see it.
+  if (hasInterpolation(key)) return { kind: "dynamic" };
   // Keep the quotes so `"anchor_y" =>` does not satisfy `anchor_y:`.
-  if (key.type === "string" && hasRocket(pair)) return key.text;
+  if (key.type === "string" && hasRocket(pair)) {
+    return { kind: "reject", name: key.text };
+  }
+  if (key.type === "delimited_symbol") {
+    const named = delimitedSymbolName(key.text);
+    if (named !== null) return { kind: "name", name: named };
+  }
+  // `:anchor_x =>` is a symbol. `anchor_x =>` is a variable.
+  if (
+    hasRocket(pair) && key.type !== "simple_symbol" &&
+    key.type !== "delimited_symbol"
+  ) {
+    return { kind: "reject", name: key.text };
+  }
+  return { kind: "name", name: normKey(key.text) };
+};
+
+/** Symbol and label keys count toward a shape. A string rocket, a variable
+ * rocket, and an interpolated key do not. */
+const shapeKey = (pair: Node): string | null => {
+  const key = pair.childForFieldName("key");
+  if (!key || hasInterpolation(key)) return null;
+  if (key.type === "string" && hasRocket(pair)) return null;
   if (key.type === "delimited_symbol") {
     const named = delimitedSymbolName(key.text);
     if (named !== null) return named;
   }
-  return normKey(key.text);
-};
-
-/** Symbol and label keys count toward a shape. A string rocket does not. */
-const shapeKey = (pair: Node): string | null => {
-  const key = pair.childForFieldName("key");
-  if (!key || (key.type === "string" && hasRocket(pair))) return null;
-  if (key.type === "delimited_symbol") {
-    const named = delimitedSymbolName(key.text);
-    if (named !== null) return named;
+  if (
+    hasRocket(pair) && key.type !== "simple_symbol" &&
+    key.type !== "delimited_symbol"
+  ) {
+    return null;
   }
   return normKey(key.text);
 };
@@ -148,7 +183,12 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
           for (let i = 0; i < (argsNode?.namedChildCount ?? 0); i++) {
             const child = argsNode!.namedChild(i)!;
             if (child.type === "block_argument") continue;
-            if (child.type === "splat_argument") continue;
+            // Keep the splat in the list so a hash after `*xs` is not treated
+            // as argument 1. Arity still ignores it.
+            if (child.type === "splat_argument") {
+              all.push(child);
+              continue;
+            }
             // `**opts` forwards unknown keywords: it is neither positional nor
             // a checkable kwarg, so it suppresses both counts below.
             if (child.type === "hash_splat_argument") {
@@ -220,6 +260,54 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             }
           };
 
+          // Leading parameters bind from the left. Parameters after `*rest`
+          // bind from the right. A splat argument makes every later positional
+          // slot unknown, so those hashes are not checked.
+          const checkPositionals = (nodes: Node[]) => {
+            const seq = nodes.filter((n) => n.type !== "pair");
+            const restAt = positionalParams.findIndex((p) => p.kind === "rest");
+            const take = (list: Param[]) =>
+              list.filter((p) =>
+                p.kind === "required" || p.kind === "optional"
+              );
+            const leading = take(
+              restAt < 0 ? positionalParams : positionalParams.slice(0, restAt),
+            );
+            const trailing = restAt < 0
+              ? []
+              : take(positionalParams.slice(restAt + 1));
+            const splatAt = seq.findIndex((n) => n.type === "splat_argument");
+            if (splatAt >= 0) {
+              const head = seq.slice(0, splatAt);
+              for (let i = 0; i < head.length && i < leading.length; i++) {
+                shapeCheck(head[i]!, leading[i]!, `argument ${i + 1}`);
+              }
+              return;
+            }
+            const concrete = seq.filter((n) => n.type !== "splat_argument");
+            if (trailing.length === 0) {
+              for (let i = 0; i < concrete.length && i < leading.length; i++) {
+                shapeCheck(concrete[i]!, leading[i]!, `argument ${i + 1}`);
+              }
+              return;
+            }
+            const tail = concrete.length - trailing.length;
+            for (let i = 0; i < leading.length && i < tail; i++) {
+              shapeCheck(concrete[i]!, leading[i]!, `argument ${i + 1}`);
+            }
+            for (let i = 0; i < trailing.length; i++) {
+              const argIndex = tail + i;
+              if (argIndex < leading.length || argIndex >= concrete.length) {
+                continue;
+              }
+              shapeCheck(
+                concrete[argIndex]!,
+                trailing[i]!,
+                `argument ${argIndex + 1}`,
+              );
+            }
+          };
+
           const arityError = (count: number) => {
             const required = positionalParams.filter((p) =>
               p.kind === "required"
@@ -245,30 +333,41 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             // Bare pairs are kwargs: validate names, required presence, and
             // hash-literal values against the parameter's derived shape.
             const pairs = all.filter((c) => c.type === "pair");
-            const positionalArgs = all.filter((c) => c.type !== "pair");
+            const positionalArgs = all.filter((c) =>
+              c.type !== "pair" && c.type !== "splat_argument"
+            );
             const given = new Set<string>();
+            let dynamicKw = false;
 
             for (const pair of pairs) {
-              const key = keywordName(pair);
-              if (!key) continue;
-              given.add(key);
-              const param = keywords.find((k) => k.name === key);
+              const read = keywordRead(pair);
+              if (!read) continue;
+              if (read.kind === "dynamic") {
+                dynamicKw = true;
+                continue;
+              }
+              if (read.kind === "name") given.add(read.name);
+              const param = read.kind === "name"
+                ? keywords.find((k) => k.name === read.name)
+                : undefined;
               if (!param) {
                 out.push({
                   range: nodeRange(pair),
                   severity: 2,
                   source: "drenv",
-                  message: `\`${key}:\` is not a keyword of ` +
+                  message: `\`${read.name}:\` is not a keyword of ` +
                     `${engineName}.${method.text} — accepted: ` +
                     keywords.map((k) => `${k.name}:`).join(", "),
                 });
               } else {
                 const value = pair.childForFieldName("value");
-                if (value) shapeCheck(value, param, `keyword \`${key}:\``);
+                if (value) {
+                  shapeCheck(value, param, `keyword \`${read.name}:\``);
+                }
               }
             }
 
-            const missingRequired = hashSplat
+            const missingRequired = hashSplat || dynamicKw
               ? []
               : keywords.filter((k) =>
                 k.kind === "keyword" && !given.has(k.name)
@@ -287,18 +386,13 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
 
             arityError(positionalArgs.length);
             // Keywords do not turn a positional hash into something else.
-            // The body still reads `rect.x` off argument 1.
-            const nonRest = positionalParams.filter((p) => p.kind !== "rest");
-            for (
-              let i = 0;
-              i < positionalArgs.length && i < nonRest.length;
-              i++
-            ) {
-              shapeCheck(positionalArgs[i], nonRest[i], `argument ${i + 1}`);
-            }
+            // The body still reads `rect.x` off argument 1. A parameter after
+            // `*rest` is the last hash, not the argument in the left-hand slot.
+            checkPositionals(all);
           } else {
             // Contiguous trailing pairs collapse into one options hash.
-            const children = [...all];
+            // A splat is not one positional for the count.
+            const children = all.filter((c) => c.type !== "splat_argument");
             while (
               children.length > 1 &&
               children[children.length - 1].type === "pair" &&
@@ -306,10 +400,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             ) {
               children.pop();
             }
-            const nonRest = positionalParams.filter((p) => p.kind !== "rest");
-            for (let i = 0; i < children.length && i < nonRest.length; i++) {
-              shapeCheck(children[i], nonRest[i], `argument ${i + 1}`);
-            }
+            checkPositionals(all);
             arityError(children.length);
           }
         }
