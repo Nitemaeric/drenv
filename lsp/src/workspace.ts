@@ -181,7 +181,11 @@ export class Workspace {
         node.childForFieldName("name")
       ) {
         const name = node.childForFieldName("name")!;
-        const { absolute, written } = splitAbsolute(name.text);
+        // `class ((Bar))::Baz` reopens Bar::Baz. `class ((::Out))::Item` is
+        // absolute. A call in the path is not a constant, so the raw text stays.
+        const { absolute, written } = splitAbsolute(
+          constantPath(name) ?? name.text,
+        );
         if (!written) {
           for (let i = 0; i < node.namedChildCount; i++) {
             visit(node.namedChild(i)!, container, owner, mode);
@@ -265,7 +269,8 @@ export class Workspace {
         (node.childForFieldName("method")?.text === "include" ||
           node.childForFieldName("method")?.text === "extend")
       ) {
-        const recv = node.childForFieldName("receiver");
+        // `(self).include` is `self.include`. A different receiver is not.
+        const recv = unwrapParens(node.childForFieldName("receiver"));
         if (!recv || recv.type === "self") {
           const kind = node.childForFieldName("method")!.text;
           const record = mode === "instance"

@@ -375,6 +375,7 @@ describe("signatureHelp", () => {
       "  ((Foo::Bar)).baz(1)",
       "  ::Geometry.distance(1, 2)",
       "  (Geometry).distance(1, 2)",
+      "  (:: Geometry).distance(1, 2)",
       "end",
       "",
     ].join("\n");
@@ -411,6 +412,10 @@ describe("signatureHelp", () => {
     assertEquals(
       at("(Geometry).distance").signatures[0].label,
       "(Geometry).distance(point_one, point_two)",
+    );
+    assertEquals(
+      at("(:: Geometry).distance").signatures[0].label,
+      "(:: Geometry).distance(point_one, point_two)",
     );
   });
 });

@@ -872,6 +872,55 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
     );
   });
 
+  it("records (self).include and (self).extend (self)", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module PathMod",
+        "  module Baz",
+        "    def from_baz",
+        "    end",
+        "  end",
+        "end",
+        "class Host",
+        "  (self).include ((PathMod)::Baz)",
+        "end",
+        "module Talk",
+        "  def hi",
+        "  end",
+        "  (self).extend (self)",
+        "end",
+        "module M",
+        "  def from_m",
+        "  end",
+        "end",
+        "class HostEigen",
+        "  class << (self)",
+        "    (self).include ((M))",
+        "  end",
+        "  def self.keep",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(ws.defs.get("Host")![0].includes, ["PathMod::Baz"]);
+    assertEquals(r.methodsOf("Host").map((d) => d.name), ["from_baz"]);
+    assertEquals(ws.defs.get("Talk")![0].extends, ["Talk"]);
+    assertEquals(
+      r.methodsOf("Talk", { singleton: true }).map((d) => d.name),
+      ["hi"],
+    );
+    assertEquals(ws.defs.get("HostEigen")![0].extends, ["M"]);
+    assertEquals(
+      r.methodsOf("HostEigen", { singleton: true }).map((d) => d.name),
+      ["keep", "from_m"],
+    );
+    assertEquals(r.methodsOf("HostEigen"), []);
+  });
+
   it("treats class << (self) as class << self and skips class << Other", () => {
     const ws = new Workspace(ruby);
     ws.indexFile(
@@ -936,6 +985,56 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
     assertEquals(ws.defs.get("A::B")![0].container, undefined);
     assertEquals(ws.defs.get("Foo::Baz")![0].container, "Game");
     assertEquals(ws.defs.get("::Foo"), undefined);
+  });
+
+  it("reopens a class through a parenthesized path", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Bar",
+        "  class Baz",
+        "    def from_baz",
+        "    end",
+        "  end",
+        "end",
+        "class ((Bar))::Baz",
+        "  def extra",
+        "  end",
+        "end",
+        "class Out",
+        "  class Item",
+        "    def from_out",
+        "    end",
+        "  end",
+        "end",
+        "module Game",
+        "  class Out",
+        "    class Item",
+        "      def inner",
+        "      end",
+        "    end",
+        "  end",
+        "  class ((::Out))::Item",
+        "    def hi",
+        "    end",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.methodsOf("Bar::Baz").map((d) => d.name), [
+      "from_baz",
+      "extra",
+    ]);
+    assertEquals(r.methodsOf("Out::Item").map((d) => d.name), [
+      "from_out",
+      "hi",
+    ]);
+    assertEquals(r.methodsOf("Game::Out::Item").map((d) => d.name), ["inner"]);
+    assertEquals(ws.defs.get("((Bar))::Baz"), undefined);
+    assertEquals(ws.defs.get("((::Out))::Item"), undefined);
   });
 
   it("indexes attr, attr_writer, and attr_accessor writers as name=", () => {

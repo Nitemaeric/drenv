@@ -54,13 +54,17 @@ const onNode = (node: Node, pos: Pos): boolean =>
   pos.character >= node.startPosition.column &&
   pos.character < node.endPosition.column;
 
-/** `Geometry`, `(Geometry)`, and `::Geometry`. `Foo::Geometry` is not. */
+/** `Geometry`, `(Geometry)`, and `::Geometry`. `Foo::Geometry` is not.
+ * `:: Geometry` is still Geometry. The label keeps the source text. */
 const engineReceiverKey = (receiver: Node): string | null => {
   const bare = unwrapParens(receiver) ?? receiver;
   if (bare.type === "constant") return bare.text;
-  if (bare.type === "scope_resolution" && bare.text.startsWith("::")) {
-    const name = bare.text.replace(/^::+/, "");
-    if (/^[A-Z]\w*$/.test(name)) return name;
+  if (bare.type === "scope_resolution" && !bare.childForFieldName("scope")) {
+    const name = bare.childForFieldName("name");
+    if (
+      name?.type === "constant" && /^[A-Z]\w*$/.test(name.text) &&
+      bare.text.trimStart().startsWith("::")
+    ) return name.text;
   }
   return null;
 };
