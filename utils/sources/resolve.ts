@@ -1,5 +1,5 @@
 import { ensureDir, exists, walk } from "@std/fs";
-import { isAbsolute, join, relative } from "@std/path";
+import { isAbsolute, join, normalize, relative } from "@std/path";
 import { parse } from "@std/toml";
 
 import {
@@ -265,10 +265,21 @@ const entrypointStaged = async (
   entrypoint: string,
   include: string[],
 ): Promise<boolean> => {
-  if (await exists(join(source, entrypoint))) return true;
+  // `sprites/../secret.rb` starts with the include prefix and `exists`
+  // collapses `..`. The normalized path has to land inside the root or the
+  // include, or the previous vendor copy is removed for a file we never copy.
+  const normalized = normalize(entrypoint).replaceAll("\\", "/");
+  if (isAbsolute(normalized) || normalized.split("/").includes("..")) {
+    return false;
+  }
+  const inSource = join(source, normalized);
+  if (!pathEscapes(source, inSource) && await exists(inSource)) return true;
   for (const rel of include) {
-    if (entrypoint !== rel && !entrypoint.startsWith(`${rel}/`)) continue;
-    if (await exists(join(staging, entrypoint))) return true;
+    if (normalized !== rel && !normalized.startsWith(`${rel}/`)) continue;
+    const inStaging = join(staging, normalized);
+    if (!pathEscapes(staging, inStaging) && await exists(inStaging)) {
+      return true;
+    }
   }
   return false;
 };
@@ -393,6 +404,20 @@ export const stageIntoVendor = async (
 
   await Deno.remove(dest, { recursive: true }).catch(() => {});
   await copyTree(source, dest);
+
+  // A package root that is itself a symlink is copied onto `dest`. Includes
+  // written through that link change the directory outside vendor. Replace
+  // the link, not its target. A root with no includes stays a symlink.
+  if (include.length > 0) {
+    try {
+      if ((await Deno.lstat(dest)).isSymlink) {
+        await Deno.remove(dest);
+        await ensureDir(dest);
+      }
+    } catch {
+      // copyTree did not leave a dest.
+    }
+  }
 
   // Vendor any declared asset paths (repo-root-relative) alongside the code, so
   // libraries can ship sprites/sounds/data that live outside `root`.

@@ -818,4 +818,114 @@ describe("stageIntoVendor escapes", () => {
       "HIDDEN",
     );
   });
+
+  it("does not write includes through a package root that is a symlink", async () => {
+    if (Deno.build.os === "windows") return;
+    const outside = join(tmp, "outside");
+    await ensureDir(outside);
+    await Deno.writeTextFile(join(outside, "keep.txt"), "KEEP");
+    await Deno.writeTextFile(join(outside, "lib.rb"), "LIB");
+
+    const staging = join(tmp, "staging");
+    await ensureDir(join(staging, "sprites"));
+    await Deno.symlink(outside, join(staging, "lib"));
+    await Deno.writeTextFile(join(staging, "keep.txt"), "PWNED");
+    await Deno.writeTextFile(join(staging, "payload.txt"), "PWNED");
+    await Deno.writeTextFile(join(staging, "sprites", "a.png"), "PWNED");
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "lib.rb"\ninclude = ["keep.txt", "payload.txt", "sprites"]\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(mygame);
+
+    await stageIntoVendor(staging, ctx(mygame), "pkg");
+
+    assertEquals(await Deno.readTextFile(join(outside, "keep.txt")), "KEEP");
+    assertEquals(await exists(join(outside, "payload.txt")), false);
+    assertEquals(await exists(join(outside, "sprites", "a.png")), false);
+  });
+
+  it("does not delete an outside directory when an include symlink is copied through a symlinked package root", async () => {
+    if (Deno.build.os === "windows") return;
+    const outside = join(tmp, "outside");
+    await ensureDir(join(outside, "nested"));
+    await Deno.writeTextFile(
+      join(outside, "nested", "precious.txt"),
+      "PRECIOUS",
+    );
+    await Deno.writeTextFile(join(outside, "keep.txt"), "KEEP");
+    await Deno.writeTextFile(join(outside, "lib.rb"), "LIB");
+    const elsewhere = join(tmp, "elsewhere");
+    await ensureDir(elsewhere);
+
+    const staging = join(tmp, "staging");
+    await ensureDir(staging);
+    await Deno.symlink(outside, join(staging, "lib"));
+    await Deno.symlink(elsewhere, join(staging, "nested"));
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "lib.rb"\ninclude = ["nested"]\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(mygame);
+
+    await stageIntoVendor(staging, ctx(mygame), "pkg");
+
+    assertEquals(
+      await Deno.readTextFile(join(outside, "nested", "precious.txt")),
+      "PRECIOUS",
+    );
+    assertEquals(await Deno.readTextFile(join(outside, "keep.txt")), "KEEP");
+    assertEquals((await Deno.lstat(join(outside, "nested"))).isSymlink, false);
+  });
+
+  it("keeps the previous vendor copy when an entrypoint climbs out of an include", async () => {
+    const staging = join(tmp, "staging");
+    await ensureDir(join(staging, "lib"));
+    await ensureDir(join(staging, "sprites"));
+    await Deno.writeTextFile(join(staging, "lib", "lib.rb"), "# real\n");
+    await Deno.writeTextFile(join(staging, "secret.rb"), "SECRET");
+    await Deno.writeTextFile(join(staging, "sprites", "a.png"), "PNG");
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "sprites/../secret.rb"\ninclude = ["sprites"]\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    const vendor = join(mygame, "vendor", "pkg");
+    await ensureDir(vendor);
+    await Deno.writeTextFile(join(vendor, "sentinel.txt"), "SENT");
+
+    await assertRejects(
+      () => stageIntoVendor(staging, ctx(mygame), "pkg"),
+      Error,
+      "not found",
+    );
+    assertEquals(await Deno.readTextFile(join(vendor, "sentinel.txt")), "SENT");
+    assertEquals(await exists(join(vendor, "secret.rb")), false);
+  });
+
+  it("copies a symlink package root as a symlink when nothing is included", async () => {
+    if (Deno.build.os === "windows") return;
+    const outside = join(tmp, "outside");
+    await ensureDir(outside);
+    await Deno.writeTextFile(join(outside, "lib.rb"), "LIB");
+    await Deno.writeTextFile(join(outside, "keep.txt"), "KEEP");
+
+    const staging = join(tmp, "staging");
+    await ensureDir(staging);
+    await Deno.symlink(outside, join(staging, "lib"));
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "lib.rb"\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(mygame);
+
+    await stageIntoVendor(staging, ctx(mygame), "pkg");
+
+    const dest = join(mygame, "vendor", "pkg");
+    assertEquals((await Deno.lstat(dest)).isSymlink, true);
+    assertEquals(await Deno.readTextFile(join(outside, "keep.txt")), "KEEP");
+  });
 });
