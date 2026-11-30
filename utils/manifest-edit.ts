@@ -485,8 +485,20 @@ const valueEnd = (lines: string[], start: number, eq: number): Pos => {
       }
       i++;
       if (depth === 0) {
-        while (i < line.length && !isSpace(line[i]) && line[i] !== "#") i++;
-        return finishValue(line, lineNo, i);
+        // A bare value ends at whitespace, a comment, or the next key or
+        // header. `1[dependencies.bar]` is `1` and then that header.
+        // `1979-05-27 07:32:00` keeps the time, which is not a statement.
+        while (
+          i < line.length &&
+          !isSpace(line[i]) &&
+          line[i] !== "#" &&
+          line[i] !== "[" &&
+          line[i] !== '"' &&
+          line[i] !== "'"
+        ) i++;
+        const at = statementAt(line, i);
+        if (at >= 0) return { line: lineNo, col: at };
+        continue;
       }
     }
     if (!ml && depth === 0) {

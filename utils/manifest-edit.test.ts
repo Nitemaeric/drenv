@@ -833,4 +833,208 @@ describe("manifest add/remove", () => {
       dependencies: { bar: { path: "../bar" } },
     });
   });
+
+  it("keeps the next header when a bare value has no space before it", async () => {
+    const textIn = [
+      "[dependencies.foo]",
+      "x = 1[dependencies.bar]",
+      'path = "../bar"',
+      "",
+    ].join("\n");
+    assertEquals(parse(textIn), {
+      dependencies: { foo: { x: 1 }, bar: { path: "../bar" } },
+    });
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: { bar: { path: "../bar" } },
+    });
+  });
+
+  it("removes the second same-line dependency without the next header", async () => {
+    const textIn = [
+      '[dependencies.foo] path = "../foo" [dependencies.bar] x = 1[dependencies.baz] path = "../baz"',
+      "",
+    ].join("\n");
+    assertEquals(parse(textIn), {
+      dependencies: {
+        foo: { path: "../foo" },
+        bar: { x: 1 },
+        baz: { path: "../baz" },
+      },
+    });
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "bar");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: {
+        foo: { path: "../foo" },
+        baz: { path: "../baz" },
+      },
+    });
+  });
+
+  it("removes a dependency whose header is jammed onto a bare value", async () => {
+    const textIn = [
+      '[dependencies.foo] x = 1[dependencies.bar] path = "../bar"',
+      "",
+    ].join("\n");
+    assertEquals(parse(textIn), {
+      dependencies: { foo: { x: 1 }, bar: { path: "../bar" } },
+    });
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "bar");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: { foo: { x: 1 } },
+    });
+  });
+
+  it("keeps the dependency after a subtable whose value has no space before the next header", async () => {
+    const textIn = [
+      "[dependencies.foo]",
+      'path = "../foo"',
+      "[dependencies.foo.extra] x = 1[dependencies.bar]",
+      'path = "../bar"',
+      "",
+    ].join("\n");
+    assertEquals(parse(textIn), {
+      dependencies: {
+        foo: { path: "../foo", extra: { x: 1 } },
+        bar: { path: "../bar" },
+      },
+    });
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: { bar: { path: "../bar" } },
+    });
+  });
+
+  it("keeps the next header when a quoted name's value has no space before it", async () => {
+    const textIn = [
+      '[dependencies."a.b"] n = 1[dependencies.bar] path = "../bar"',
+      "",
+    ].join("\n");
+    assertEquals(parse(textIn), {
+      dependencies: { "a.b": { n: 1 }, bar: { path: "../bar" } },
+    });
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "a.b");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: { bar: { path: "../bar" } },
+    });
+  });
+
+  it("keeps the next header when a bare value has no space before it in a CRLF file", async () => {
+    const textIn = [
+      "[dependencies.foo]",
+      "x = 1[dependencies.bar]",
+      'path = "../bar"',
+      "",
+    ].join("\r\n");
+    assertEquals(parse(textIn), {
+      dependencies: { foo: { x: 1 }, bar: { path: "../bar" } },
+    });
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: { bar: { path: "../bar" } },
+    });
+  });
+
+  it("keeps package fields when a bare value has no space before a dependency header", async () => {
+    const textIn = [
+      "[package]",
+      'name = "game"',
+      "count = 1[dependencies.foo]",
+      'path = "../foo"',
+      "[dependencies.bar]",
+      'path = "../bar"',
+      "",
+    ].join("\n");
+    assertEquals(parse(textIn), {
+      package: { name: "game", count: 1 },
+      dependencies: { foo: { path: "../foo" }, bar: { path: "../bar" } },
+    });
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      package: { name: "game", count: 1 },
+      dependencies: { bar: { path: "../bar" } },
+    });
+  });
+
+  it("keeps a quoted key that follows a bare value on the same line", async () => {
+    const textIn = [
+      "[dependencies]",
+      'foo = 1"bar".path = "../bar" baz = { path = "../baz" }',
+      "",
+    ].join("\n");
+    assertEquals(parse(textIn), {
+      dependencies: {
+        foo: 1,
+        bar: { path: "../bar" },
+        baz: { path: "../baz" },
+      },
+    });
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: {
+        bar: { path: "../bar" },
+        baz: { path: "../baz" },
+      },
+    });
+  });
+
+  it("keeps a literal key that follows a bare value on the same line", async () => {
+    const textIn = [
+      "[dependencies]",
+      "foo = 1'bar'.path = \"../bar\"",
+      "",
+    ].join("\n");
+    assertEquals(parse(textIn), {
+      dependencies: { foo: 1, bar: { path: "../bar" } },
+    });
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: { bar: { path: "../bar" } },
+    });
+  });
+
+  it("keeps the header after a datetime that shares the line", async () => {
+    const textIn = [
+      "[dependencies.foo]",
+      "n = 1979-05-27 07:32:00[dependencies.bar]",
+      'path = "../bar"',
+      "",
+    ].join("\n");
+    parse(textIn);
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: { bar: { path: "../bar" } },
+    });
+  });
+
+  it("keeps an array-of-tables header jammed against a bare value", async () => {
+    const textIn = [
+      "[dependencies.foo]",
+      "n = 1[[bin]]",
+      'name = "x"',
+      "[dependencies.bar]",
+      'path = "../bar"',
+      "",
+    ].join("\n");
+    assertEquals(parse(textIn), {
+      dependencies: { foo: { n: 1 }, bar: { path: "../bar" } },
+      bin: [{ name: "x" }],
+    });
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      bin: [{ name: "x" }],
+      dependencies: { bar: { path: "../bar" } },
+    });
+  });
 });
