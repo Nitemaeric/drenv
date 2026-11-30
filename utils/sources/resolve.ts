@@ -145,6 +145,11 @@ const fileShape = async (path: string): Promise<string> => {
   return `f ${mode} ${hash}`;
 };
 
+/** Link text, not the target's bytes. A retarget with the same contents is
+ * still a different file, and a symlink to a directory is not a file to hash. */
+const symlinkShape = async (path: string): Promise<string> =>
+  `l ${await Deno.readLink(path)}`;
+
 /**
  * Vendored layout of `parts`: empty directories, file bytes, and permission
  * bits. A missing part is recorded — a content digest ignores it, which let a
@@ -156,9 +161,14 @@ const filesetShape = async (
   const records = new Map<string, string>();
 
   for (const part of parts) {
-    const info = await Deno.stat(part.path).catch(() => null);
+    const info = await Deno.lstat(part.path).catch(() => null);
     if (!info) {
       records.set(part.prefix, "missing");
+      continue;
+    }
+
+    if (info.isSymlink) {
+      records.set(part.prefix, await symlinkShape(part.path));
       continue;
     }
 
@@ -169,10 +179,19 @@ const filesetShape = async (
 
     if (part.prefix) records.set(part.prefix, "d");
 
-    for await (const entry of walk(part.path, { skip: SHAPE_SKIP })) {
+    for await (
+      const entry of walk(part.path, {
+        skip: SHAPE_SKIP,
+        followSymlinks: false,
+      })
+    ) {
       const rel = relative(part.path, entry.path).replaceAll("\\", "/");
       if (!rel || rel === ".") continue;
       const key = part.prefix ? `${part.prefix}/${rel}` : rel;
+      if (entry.isSymlink) {
+        records.set(key, await symlinkShape(entry.path));
+        continue;
+      }
       records.set(key, entry.isDirectory ? "d" : await fileShape(entry.path));
     }
   }
@@ -210,6 +229,30 @@ const pathEscapes = (parent: string, candidate: string): boolean => {
   const rel = relative(parent, candidate);
   if (isAbsolute(rel)) return true;
   return rel.split(/[\\/]/).includes("..");
+};
+
+/** True when `candidate` is a real directory or file reached by walking out of
+ * `base` through an intermediate symlink. A candidate that is itself a symlink
+ * is copied as a link, so its target is not read. */
+const realpathEscapes = async (
+  base: string,
+  candidate: string,
+): Promise<boolean> => {
+  let info: Deno.FileInfo;
+  try {
+    info = await Deno.lstat(candidate);
+  } catch {
+    return false;
+  }
+  if (info.isSymlink) return false;
+  try {
+    return pathEscapes(
+      await Deno.realPath(base),
+      await Deno.realPath(candidate),
+    );
+  } catch {
+    return false;
+  }
 };
 
 /**
@@ -259,10 +302,22 @@ export const stageIntoVendor = async (
       `drenv: package root '${root}' not found in dependency '${name}'`,
     );
   }
+  if (await realpathEscapes(staging, source)) {
+    throw new Error(
+      `drenv: package root '${root}' escapes the source of dependency '${name}'`,
+    );
+  }
 
   // Reject a bad name before remove. vendorDir is the path that gets deleted.
   const dest = vendorDir(ctx, name);
   const require = vendorRequire(name, entrypoint);
+  // `exists` follows `../` out of the package. The require path is what would
+  // be written, so reject it before the previous vendor directory is removed.
+  if (pathEscapes(dest, join(ctx.mygame, require))) {
+    throw new Error(
+      `drenv: entrypoint '${entrypoint}' escapes the vendor directory for dependency '${name}'`,
+    );
+  }
 
   // Validate before remove so a bad include or a missing entrypoint leaves the
   // previous vendor copy in place.
@@ -275,6 +330,11 @@ export const stageIntoVendor = async (
     if (!await exists(join(staging, rel))) {
       throw new Error(
         `drenv: include path '${rel}' not found in dependency '${name}'`,
+      );
+    }
+    if (await realpathEscapes(staging, join(staging, rel))) {
+      throw new Error(
+        `drenv: include path '${rel}' escapes the source of dependency '${name}'`,
       );
     }
   }

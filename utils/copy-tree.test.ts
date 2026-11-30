@@ -162,4 +162,42 @@ describe("copyTree", () => {
     assert(info.isSymlink, "symlink src was copied as a regular file");
     assertEquals(await Deno.readLink(join(dest, "leak")), "outside.txt");
   });
+
+  it("replaces an existing file with a symlink", async () => {
+    if (Deno.build.os === "windows") return;
+    await ensureDir(dest);
+    await Deno.writeTextFile(join(tmp, "outside.txt"), "secret");
+    await Deno.symlink("../outside.txt", join(src, "leak"));
+    await Deno.writeTextFile(join(dest, "leak"), "old-bytes");
+
+    await copyTree(src, dest);
+
+    const info = await Deno.lstat(join(dest, "leak"));
+    assert(info.isSymlink);
+    assertEquals(await Deno.readLink(join(dest, "leak")), "../outside.txt");
+    assertEquals(await Deno.readTextFile(join(tmp, "outside.txt")), "secret");
+  });
+
+  it("does not follow a destination symlink to a directory", async () => {
+    if (Deno.build.os === "windows") return;
+    const outside = join(tmp, "outside");
+    await ensureDir(join(src, "link"));
+    await ensureDir(outside);
+    await ensureDir(dest);
+    await Deno.writeTextFile(join(src, "link", "payload.txt"), "PWNED");
+    await Deno.writeTextFile(join(outside, "payload.txt"), "ORIGINAL");
+    await Deno.symlink(outside, join(dest, "link"));
+
+    await copyTree(src, dest);
+
+    assertEquals(
+      await Deno.readTextFile(join(outside, "payload.txt")),
+      "ORIGINAL",
+    );
+    assertEquals(
+      await Deno.readTextFile(join(dest, "link", "payload.txt")),
+      "PWNED",
+    );
+    assert(!(await Deno.lstat(join(dest, "link"))).isSymlink);
+  });
 });

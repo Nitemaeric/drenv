@@ -5,9 +5,38 @@ import { dirname, join, relative } from "@std/path";
 // `walk()` yields backslash-separated paths.
 const SKIP = [/(^|[\\/])\.DS_Store$/, /(^|[\\/])\.git([\\/]|$)/];
 
+/** Removes whatever is already at `dest`, without following a symlink. A real
+ * directory is removed so a symlink can replace it. The outside target of a
+ * symlink stays. */
+const removeDest = async (dest: string): Promise<void> => {
+  let info: Deno.FileInfo;
+  try {
+    info = await Deno.lstat(dest);
+  } catch {
+    return;
+  }
+  if (info.isDirectory && !info.isSymlink) {
+    await Deno.remove(dest, { recursive: true });
+    return;
+  }
+  await Deno.remove(dest);
+};
+
+/** Unlinks `dest` only when it is a symlink. A real file or directory stays. */
+const unlinkDestSymlink = async (dest: string): Promise<void> => {
+  try {
+    const info = await Deno.lstat(dest);
+    if (info.isSymlink) await Deno.remove(dest);
+  } catch {
+    // Nothing there yet.
+  }
+};
+
 const copySymlink = async (src: string, dest: string): Promise<void> => {
   const link = await Deno.readLink(src);
   await ensureDir(dirname(dest));
+  // `Deno.symlink` does not replace an existing file.
+  await removeDest(dest);
   await Deno.symlink(link, dest);
 };
 
@@ -46,8 +75,15 @@ export const copyTree = async (src: string, dest: string): Promise<void> => {
   // followSymlinks stays off so a symlinked directory is not entered.
   for await (const entry of walk(src, { skip: SKIP, followSymlinks: false })) {
     const target = join(dest, relative(src, entry.path));
-    if (entry.isSymlink) await copySymlink(entry.path, target);
-    else if (entry.isDirectory) await ensureDir(target);
+    if (entry.isSymlink) {
+      await copySymlink(entry.path, target);
+      continue;
+    }
+    // A symlink already at `target` must not be followed. Writing through it
+    // would change the file outside this tree. A real directory stays so its
+    // children can be filled.
+    await unlinkDestSymlink(target);
+    if (entry.isDirectory) await ensureDir(target);
     else await Deno.copyFile(entry.path, target);
   }
 };
