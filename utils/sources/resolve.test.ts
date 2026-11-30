@@ -936,6 +936,53 @@ describe("stageIntoVendor escapes", () => {
     });
   }
 
+  it("keeps the previous vendor copy when the entrypoint is under a .DS_Store directory", async () => {
+    const staging = join(tmp, "staging-ds-dir");
+    await ensureDir(join(staging, "foo", ".DS_Store"));
+    await Deno.writeTextFile(
+      join(staging, "foo", ".DS_Store", "config"),
+      "DS\n",
+    );
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "."\nentrypoint = "foo/.DS_Store/config"\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    const vendor = join(mygame, "vendor", "pkg");
+    await ensureDir(vendor);
+    await Deno.writeTextFile(join(vendor, "sentinel.txt"), "SENT");
+
+    await assertRejects(
+      () => stageIntoVendor(staging, ctx(mygame), "pkg"),
+      Error,
+      "not found",
+    );
+    assertEquals(await Deno.readTextFile(join(vendor, "sentinel.txt")), "SENT");
+  });
+
+  it("copies an entrypoint under .github", async () => {
+    const staging = join(tmp, "staging-github");
+    await ensureDir(join(staging, ".github", "workflows"));
+    await Deno.writeTextFile(
+      join(staging, ".github", "workflows", "x"),
+      "WORK\n",
+    );
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "."\nentrypoint = ".github/workflows/x"\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(mygame);
+
+    await stageIntoVendor(staging, ctx(mygame), "pkg");
+    assertEquals(
+      await Deno.readTextFile(
+        join(mygame, "vendor", "pkg", ".github", "workflows", "x"),
+      ),
+      "WORK\n",
+    );
+  });
+
   it("copies a symlink package root as a symlink when nothing is included", async () => {
     if (Deno.build.os === "windows") return;
     const outside = join(tmp, "outside");

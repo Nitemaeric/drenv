@@ -8,7 +8,13 @@ const SKIP = [/(^|[\\/])\.DS_Store$/, /(^|[\\/])\.git([\\/]|$)/];
 /** True when `copyTree` will not copy this relative path. */
 export const copySkips = (rel: string): boolean => {
   const slashed = rel.replaceAll("\\", "/");
-  return SKIP.some((pattern) => pattern.test(slashed));
+  if (SKIP.some((pattern) => pattern.test(slashed))) return true;
+  // `.DS_Store` is end-anchored, so `foo/.DS_Store/config` would otherwise
+  // pass. copyTree never visits a child of either directory.
+  const parts = slashed.split("/");
+  return parts.slice(0, -1).some((part) =>
+    part === ".git" || part === ".DS_Store"
+  );
 };
 
 /** Removes whatever is already at `dest`, without following a symlink. A real
