@@ -1,5 +1,7 @@
 import { walk } from "@std/fs";
-import { relative } from "@std/path";
+import { dirname, isAbsolute, join, relative } from "@std/path";
+
+import { copySkips } from "./copy-tree.ts";
 
 /** Lowercase hex SHA-256 of the given bytes. */
 export const sha256Hex = async (bytes: Uint8Array): Promise<string> => {
@@ -16,10 +18,6 @@ export const fileDigest = async (path: string): Promise<string> => {
   return `sha256-${await sha256Hex(await Deno.readFile(path))}`;
 };
 
-// Match either path separator so the skips also work on Windows, where
-// `walk()` yields backslash-separated paths.
-const SKIP = [/(^|[\\/])\.DS_Store$/, /(^|[\\/])\.git([\\/]|$)/];
-
 /**
  * A file or directory contributing to a {@link filesetDigest}. `prefix` is the
  * path each contributed file is keyed under — mirroring where it lands relative
@@ -30,6 +28,37 @@ export type FilesetPart = { path: string; prefix: string };
 
 const linkDigest = async (path: string): Promise<string> =>
   sha256Hex(new TextEncoder().encode(await Deno.readLink(path)));
+
+/** A file symlink whose target path enters a directory symlink. Hashing the
+ * file bytes would follow that directory link. */
+const crossesDirectoryLink = async (linkPath: string): Promise<boolean> => {
+  const target = await Deno.readLink(linkPath);
+  let cur = dirname(linkPath);
+  if (isAbsolute(target)) {
+    cur = /^[A-Za-z]:/.test(target) ? target.slice(0, 2) : "/";
+  }
+  for (const part of target.split(/[\\/]/)) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      cur = dirname(cur);
+      continue;
+    }
+    cur = join(cur, part);
+    const info = await Deno.lstat(cur).catch(() => null);
+    if (!info?.isSymlink) continue;
+    const followed = await Deno.stat(cur).catch(() => null);
+    if (!followed?.isFile) return true;
+  }
+  return false;
+};
+
+const hashListedFile = async (
+  path: string,
+  symlink: boolean,
+): Promise<string> => {
+  if (symlink && await crossesDirectoryLink(path)) return linkDigest(path);
+  return sha256Hex(await Deno.readFile(path));
+};
 
 const collect = async (
   part: FilesetPart,
@@ -44,36 +73,42 @@ const collect = async (
     const followed = await Deno.stat(part.path).catch(() => null);
     // A file symlink still hashes the target bytes. A directory symlink, or
     // a broken link, hashes the link text.
-    if (!followed?.isFile) {
+    if (!followed?.isFile || await crossesDirectoryLink(part.path)) {
       into.set(part.prefix, await linkDigest(part.path));
       return;
     }
   }
 
   if (listed.isFile || listed.isSymlink) {
-    into.set(part.prefix, await sha256Hex(await Deno.readFile(part.path)));
+    into.set(
+      part.prefix,
+      await hashListedFile(part.path, listed.isSymlink),
+    );
     return;
   }
 
   for await (
     const entry of walk(part.path, {
       includeDirs: false,
-      skip: SKIP,
       followSymlinks: false,
     })
   ) {
     const rel = relative(part.path, entry.path).replaceAll("\\", "/");
+    // An ancestor of `part.path` named `.git` is outside this tree.
+    if (!rel || rel === "." || copySkips(rel)) continue;
     const key = part.prefix ? `${part.prefix}/${rel}` : rel;
     // A directory symlink is not a file. Hash the link text, matching
     // copyTree, which copies the link and does not walk the target.
+    // A file symlink that reaches its target through a directory symlink
+    // hashes the link text too, so that directory link is not followed.
     if (entry.isSymlink) {
       const followed = await Deno.stat(entry.path).catch(() => null);
-      if (!followed?.isFile) {
+      if (!followed?.isFile || await crossesDirectoryLink(entry.path)) {
         into.set(key, await linkDigest(entry.path));
         continue;
       }
     }
-    into.set(key, await sha256Hex(await Deno.readFile(entry.path)));
+    into.set(key, await hashListedFile(entry.path, false));
   }
 };
 

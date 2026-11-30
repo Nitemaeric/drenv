@@ -88,8 +88,12 @@ export const copyTree = async (src: string, dest: string): Promise<void> => {
   // Preorder walk: a directory is yielded before its contents, so ensureDir
   // has always run for a file's parent by the time the file copies.
   // followSymlinks stays off so a symlinked directory is not entered.
-  for await (const entry of walk(src, { skip: SKIP, followSymlinks: false })) {
-    const target = join(dest, relative(src, entry.path));
+  // Skip by the path relative to `src`. An ancestor named `.git` (a
+  // submodule checkout lives under `.git/modules`) is not part of the tree.
+  for await (const entry of walk(src, { followSymlinks: false })) {
+    const rel = relative(src, entry.path);
+    if (rel && rel !== "." && copySkips(rel)) continue;
+    const target = join(dest, rel);
     if (entry.isSymlink) {
       await copySymlink(entry.path, target);
       continue;

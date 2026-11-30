@@ -91,4 +91,30 @@ describe("treeDigest", () => {
     await Deno.writeTextFile(join(dirA, "secret.txt"), "CHANGED");
     assertEquals(await treeDigest(linkA), before);
   });
+
+  it("does not follow a directory symlink to hash bytes reached through it", async () => {
+    if (Deno.build.os === "windows") return;
+    const dir = join(tmp, "tree");
+    const outside = join(tmp, "outside");
+    await ensureDir(dir);
+    await ensureDir(outside);
+    await Deno.writeTextFile(join(outside, "secret.txt"), "AAA");
+    await Deno.symlink(outside, join(dir, "dirlink"));
+    await Deno.symlink("dirlink/secret.txt", join(dir, "filelink"));
+
+    const before = await treeDigest(dir);
+    await Deno.writeTextFile(join(outside, "secret.txt"), "BBB");
+    assertEquals(await treeDigest(dir), before);
+  });
+
+  it("hashes a file symlink by the target bytes", async () => {
+    if (Deno.build.os === "windows") return;
+    const dir = join(tmp, "files");
+    await ensureDir(dir);
+    await Deno.writeTextFile(join(dir, "secret.txt"), "AAA");
+    await Deno.symlink("secret.txt", join(dir, "filelink"));
+    const before = await treeDigest(dir);
+    await Deno.writeTextFile(join(dir, "secret.txt"), "BBB");
+    assertNotEquals(await treeDigest(dir), before);
+  });
 });

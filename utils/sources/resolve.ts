@@ -137,7 +137,6 @@ export type StageResult = {
 // Same skips as copyTree: `.git` and `.DS_Store` are not copied, so they must
 // not keep a path dep dirty.
 
-
 const fileShape = async (path: string): Promise<string> => {
   const info = await Deno.stat(path);
   const mode = ((info.mode ?? 0) & 0o777).toString(8);

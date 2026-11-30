@@ -986,7 +986,10 @@ describe("stageIntoVendor escapes", () => {
   it("rejects a package root named .git before removing vendor", async () => {
     const staging = join(tmp, "staging-git-root");
     await ensureDir(join(staging, "nested", ".git"));
-    await Deno.writeTextFile(join(staging, "nested", ".git", "config"), "GIT\n");
+    await Deno.writeTextFile(
+      join(staging, "nested", ".git", "config"),
+      "GIT\n",
+    );
     await Deno.writeTextFile(
       join(staging, "drenv.toml"),
       '[package]\nroot = "nested/.git"\nentrypoint = "config"\n',
@@ -1068,7 +1071,10 @@ describe("stageIntoVendor escapes", () => {
     );
     assertEquals(await Deno.readTextFile(join(vendor, "sentinel.txt")), "SENT");
     assertEquals(await exists(join(vendor, "linked", "secret.rb")), false);
-    assertEquals(await Deno.readTextFile(join(outside, "secret.rb")), "SECRET\n");
+    assertEquals(
+      await Deno.readTextFile(join(outside, "secret.rb")),
+      "SECRET\n",
+    );
   });
 
   it("copies a symlink package root as a symlink when nothing is included", async () => {
