@@ -357,6 +357,22 @@ export const constantPath = (node: Node | null | undefined): string | null => {
   return `${left}::${name.text}`;
 };
 
+/** Class or module path a `class` / `module` opens.
+ * A space before `::` makes tree-sitter keep the left constant in an ERROR
+ * and parse the name as absolute: `((Bar)) ::Baz` is name `::Baz`. Ruby
+ * joins them, so that opens `Bar::Baz`, and `((::Out)) ::Item` stays
+ * `::Out::Item`. A tight path and a real `class ::Baz` are unchanged. */
+export const openedPath = (owner: Node): string | null => {
+  const name = owner.childForFieldName("name");
+  if (!name) return null;
+  const direct = constantPath(name);
+  const prev = name.previousNamedSibling;
+  if (prev?.type !== "ERROR" || !direct?.startsWith("::")) return direct;
+  const left = constantPath(prev.namedChild(0) ?? prev);
+  if (!left) return direct;
+  return `${left}::${direct.slice(2)}`;
+};
+
 export class Resolver implements ConstResolver {
   #ws: Workspace;
   #nsIndex = new Map<string, Def>();
@@ -441,9 +457,9 @@ export class Resolver implements ConstResolver {
       if (p.type !== "class" && p.type !== "module") continue;
       const name = p.childForFieldName("name");
       if (!name) continue;
-      // `class ((Bar))::Baz` is Bar::Baz. `class :: Foo` is top-level Foo.
-      // A leading `::` stops the walk, so it is not `Game::::Foo`.
-      const raw = constantPath(name) ?? name.text;
+      // `class ((Bar))::Baz` and `class ((Bar)) ::Baz` are Bar::Baz.
+      // `class :: Foo` is top-level Foo. A leading `::` stops the walk.
+      const raw = openedPath(p) ?? name.text;
       const absolute = raw.startsWith("::");
       const written = absolute ? raw.replace(/^::+/, "") : raw;
       if (!written) continue;

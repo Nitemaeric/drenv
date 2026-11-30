@@ -1677,6 +1677,67 @@ describe("Resolver — later def and absolute class", () => {
       "Foo",
     );
   });
+
+  it("joins a constant written before a spaced ::", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "module Bar",
+      "  module Baz",
+      "    module Qux",
+      "    end",
+      "  end",
+      "end",
+      "module ((Bar)) ::Baz",
+      "  def spaced",
+      "    self.spaced_m",
+      "  end",
+      "end",
+      "module ((Bar)) ::Baz::Qux",
+      "  def spaced_q",
+      "    self.spaced_q_m",
+      "  end",
+      "end",
+      "module Game",
+      "  class ((Bar)) ::Baz",
+      "    def nested",
+      "      self.nested_m",
+      "    end",
+      "  end",
+      "  class Out",
+      "    class Item",
+      "    end",
+      "  end",
+      "  class ((::Out)) ::Item",
+      "    def abs_item",
+      "      self.abs_m",
+      "    end",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assertEquals(
+      r.enclosingNamespace(receiverOf(ws, uri, "spaced_m")),
+      "Bar::Baz",
+    );
+    assertEquals(ws.defs.get("spaced")![0].container, "Bar::Baz");
+    assertEquals(
+      r.enclosingNamespace(receiverOf(ws, uri, "spaced_q_m")),
+      "Bar::Baz::Qux",
+    );
+    assertEquals(ws.defs.get("spaced_q")![0].container, "Bar::Baz::Qux");
+    assertEquals(
+      r.enclosingNamespace(receiverOf(ws, uri, "nested_m")),
+      "Game::Bar::Baz",
+    );
+    assertEquals(ws.defs.get("nested")![0].container, "Game::Bar::Baz");
+    assertEquals(
+      r.enclosingNamespace(receiverOf(ws, uri, "abs_m")),
+      "Out::Item",
+    );
+    assertEquals(ws.defs.get("abs_item")![0].container, "Out::Item");
+  });
 });
 
 describe("Resolver.receiverType — percent, symbol, command, heredoc", () => {

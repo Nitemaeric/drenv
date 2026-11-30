@@ -1193,4 +1193,60 @@ describe("completion — core new and class-side bare names", () => {
     assertEquals(labels("R7Nest::Array.nest_here"), ["nested_only"]);
     assertEquals(labels("R7Nest::Geometry.geo_here"), ["workspace_only"]);
   });
+
+  it("lists Bar::Baz singleton methods inside class ((Bar)) ::Baz", () => {
+    const src = [
+      "class Baz",
+      "  def self.top_sing",
+      "  end",
+      "end",
+      "class Bar",
+      "  class Baz",
+      "    def self.inner_sing",
+      "    end",
+      "  end",
+      "end",
+      "class ((Bar)) ::Baz",
+      "  def self.space_sing",
+      "  end",
+      "  here_space",
+      "end",
+      "module Game",
+      "  class Bar",
+      "    class Baz",
+      "      def self.game_inner",
+      "      end",
+      "    end",
+      "  end",
+      "  class Bar::Baz",
+      "    def self.game_plain",
+      "    end",
+      "    here_plain",
+      "  end",
+      "  class ((Bar)) ::Baz",
+      "    def self.game_space",
+      "    end",
+      "    here_game",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    const { ctx: local, uri: u } = fresh(src);
+    const labels = (needle: string) =>
+      labelsOf(completion(local, u, onWord(src, needle)));
+    const space = labels("here_space");
+    assert(space.includes("inner_sing"), space.join(","));
+    assert(space.includes("space_sing"), space.join(","));
+    assert(!space.includes("top_sing"), space.join(","));
+    const plain = labels("here_plain");
+    const game = labels("here_game");
+    assert(game.includes("game_inner"), game.join(","));
+    assert(game.includes("game_plain"), game.join(","));
+    assert(game.includes("game_space"), game.join(","));
+    assert(!game.includes("top_sing"), game.join(","));
+    assert(!game.includes("inner_sing"), game.join(","));
+    for (const name of ["game_inner", "game_plain", "game_space"]) {
+      assert(plain.includes(name), plain.join(","));
+    }
+  });
 });

@@ -473,6 +473,70 @@ describe("definition", () => {
       "**Foo::Bar**",
     );
   });
+
+  it("resolves a bare call inside module ((Bar)) ::Baz to that module", () => {
+    const src = [
+      "class Baz",
+      "  def extra",
+      "  end",
+      "  def from_baz",
+      "  end",
+      "end",
+      "module Bar",
+      "  module Baz",
+      "    def from_baz",
+      "    end",
+      "  end",
+      "end",
+      "module ((Bar)) ::Baz",
+      "  def extra",
+      "  end",
+      "  def tick",
+      "    extra",
+      "    from_baz",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "mod-paren-space.rb": src });
+    const lines = src.split("\n");
+    const extraDef = lines.findIndex((line, i) =>
+      line.trim() === "def extra" &&
+      lines.slice(0, i).some((prev) => prev.includes("((Bar)) ::Baz"))
+    );
+    const fromDef = lines.findIndex((line, i) =>
+      line.trim() === "def from_baz" &&
+      lines.slice(0, i).some((prev) => prev.startsWith("module Bar")) &&
+      lines.slice(0, i).every((prev) => !prev.includes("((Bar))"))
+    );
+    const extraCall = lines.findIndex((line) => line.trim() === "extra");
+    const fromCall = lines.findIndex((line) => line.trim() === "from_baz");
+    const file = uri("mod-paren-space.rb");
+    assertEquals(
+      definition(ctx, file, at(src, "extra", extraCall)).map((loc) =>
+        loc.range.start.line
+      ),
+      [extraDef],
+    );
+    assertStringIncludes(
+      (hover(ctx, file, at(src, "extra", extraCall)) as {
+        contents?: { value?: string };
+      })?.contents?.value ?? "",
+      "**Bar::Baz#extra**",
+    );
+    assertEquals(
+      definition(ctx, file, at(src, "from_baz", fromCall)).map((loc) =>
+        loc.range.start.line
+      ),
+      [fromDef],
+    );
+    assertStringIncludes(
+      (hover(ctx, file, at(src, "from_baz", fromCall)) as {
+        contents?: { value?: string };
+      })?.contents?.value ?? "",
+      "**Bar::Baz#from_baz**",
+    );
+  });
 });
 
 describe("references", () => {

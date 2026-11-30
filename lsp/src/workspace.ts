@@ -10,7 +10,7 @@ import {
 
 import { readLock } from "../../utils/lockfile.ts";
 import { extractParams, nodeRange } from "./analyze.ts";
-import { constantPath } from "./resolve.ts";
+import { constantPath, openedPath } from "./resolve.ts";
 import { type Node, Ruby, type Tree } from "./ruby.ts";
 import type { Def, Pos } from "./types.ts";
 import { parseSignature, parseTypeTag, tagsOf } from "./yard.ts";
@@ -181,10 +181,11 @@ export class Workspace {
         node.childForFieldName("name")
       ) {
         const name = node.childForFieldName("name")!;
-        // `class ((Bar))::Baz` reopens Bar::Baz. `class ((::Out))::Item` is
-        // absolute. A call in the path is not a constant, so the raw text stays.
+        // `class ((Bar))::Baz` and `class ((Bar)) ::Baz` reopen Bar::Baz.
+        // `class ((::Out))::Item` is absolute. A call in the path is not a
+        // constant, so the raw text stays.
         const { absolute, written } = splitAbsolute(
-          constantPath(name) ?? name.text,
+          openedPath(node) ?? name.text,
         );
         if (!written) {
           for (let i = 0; i < node.namedChildCount; i++) {
