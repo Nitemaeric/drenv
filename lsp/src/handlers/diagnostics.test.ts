@@ -45,6 +45,29 @@ const GEOMETRY_RB = `module Geometry
   def angle_to other_point
   end
 
+  def paren_read(rect)
+    (rect).x
+  end
+
+  def after_for(rect)
+    for rect in list
+      rect.y
+    end
+  end
+
+  def lam(rect)
+    ->(rect) { rect.y }
+  end
+
+  def dest(rect)
+    xs.each { |(rect)| rect.y }
+  end
+
+  def mass(rect)
+    a, rect = 1, other
+    rect.y
+  end
+
   class << self
     def angle_to start_point, end_point
     end
@@ -552,5 +575,94 @@ describe("diagnostics — certainty gates", () => {
     // requires both, so no validity/arity/kwarg/shape diagnostics fire.
     const diags = run(emptyEngine, "Geometry.nope(1)\n");
     assertEquals(messages(diags), []);
+  });
+});
+
+describe("diagnostics — symbol keys, splats, and shape reads", () => {
+  it("does not treat a string rocket as the symbol keyword", () => {
+    const diags = run(
+      engine,
+      'Geometry.anchor_rect(r, anchor_x: 1, "anchor_y" => 2)\n',
+    );
+    const text = messages(diags).join(" | ");
+    assert(text.includes("is not a keyword"), text);
+  });
+
+  it("does not treat a required string rocket as the required keyword", () => {
+    const diags = run(engine, 'Geometry.anchor_rect(r, "anchor_x" => 1)\n');
+    const text = messages(diags).join(" | ");
+    assert(text.includes("missing required keyword(s) `anchor_x:`"), text);
+  });
+
+  it("accepts a percent-literal symbol keyword", () => {
+    const diags = run(engine, "Geometry.anchor_rect(r, %s[anchor_x] => 1)\n");
+    assertEquals(messages(diags), []);
+  });
+
+  it("still requires anchor_x when the keyword splat is an empty hash", () => {
+    const diags = run(engine, "Geometry.anchor_rect(r, **{})\n");
+    const text = messages(diags).join(" | ");
+    assert(text.includes("missing required keyword(s) `anchor_x:`"), text);
+  });
+
+  it("still requires anchor_x when a literal splat omits it", () => {
+    const diags = run(engine, "Geometry.anchor_rect(r, **{ anchor_y: 1 })\n");
+    const text = messages(diags).join(" | ");
+    assert(text.includes("missing required keyword(s) `anchor_x:`"), text);
+  });
+
+  it("flags an unknown keyword inside a literal splat", () => {
+    const diags = run(
+      engine,
+      "Geometry.anchor_rect(r, **{ anchor_x: 1, bad: 1 })\n",
+    );
+    const text = messages(diags).join(" | ");
+    assert(text.includes("`bad:` is not a keyword"), text);
+  });
+
+  it("does not treat string keys as geometric attrs", () => {
+    const diags = run(
+      engine,
+      'Geometry.intersect_rect?({ "x" => 1, "y" => 2, "w" => 3, "h" => 4 }, other)\n',
+    );
+    const text = messages(diags).join(" | ");
+    assert(text.includes("argument 1 (`rect_one`) is missing"), text);
+  });
+
+  it("flags an empty hash literal missing every read attr", () => {
+    const diags = run(engine, "Geometry.intersect_rect?({}, other)\n");
+    const text = messages(diags).join(" | ");
+    assert(text.includes("argument 1 (`rect_one`) is missing"), text);
+  });
+
+  it("checks an absolute constant receiver", () => {
+    const diags = run(engine, "::Geometry.dot(1)\n");
+    const text = messages(diags).join(" | ");
+    assert(
+      text.includes("Geometry.dot expects 2 positional argument(s)"),
+      text,
+    );
+  });
+
+  it("derives a shape from a parenthesized parameter read", () => {
+    const diags = run(engine, "Geometry.paren_read({ y: 1 })\n");
+    const text = messages(diags).join(" | ");
+    assert(text.includes("argument 1 (`rect`) is missing `.x`"), text);
+  });
+
+  it("does not demand attrs read off the for-loop variable", () => {
+    assertEquals(messages(run(engine, "Geometry.after_for({ x: 1 })\n")), []);
+  });
+
+  it("does not demand attrs read off a shadowing lambda parameter", () => {
+    assertEquals(messages(run(engine, "Geometry.lam({ x: 1 })\n")), []);
+  });
+
+  it("does not demand attrs read off a destructured block parameter", () => {
+    assertEquals(messages(run(engine, "Geometry.dest({ x: 1 })\n")), []);
+  });
+
+  it("does not demand attrs read after a mass assignment of the parameter", () => {
+    assertEquals(messages(run(engine, "Geometry.mass({ x: 1 })\n")), []);
   });
 });

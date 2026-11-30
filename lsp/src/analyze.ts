@@ -66,15 +66,31 @@ export const extractParams = (method: Node): Param[] => {
   return params;
 };
 
-/** A block parameter list binds `name` (the default expression does not). */
+/** A block parameter list binds `name` (the default expression does not).
+ * `|(rect)|` is a destructured parameter, not a bare identifier. */
 const blockBinds = (params: Node, name: string): boolean => {
+  const binds = (n: Node): boolean => {
+    if (n.type === "identifier") return n.text === name;
+    if (n.type === "destructured_parameter") {
+      for (let i = 0; i < n.namedChildCount; i++) {
+        if (binds(n.namedChild(i)!)) return true;
+      }
+      return false;
+    }
+    const id = n.childForFieldName("name");
+    return id?.type === "identifier" && id.text === name;
+  };
   for (let i = 0; i < params.namedChildCount; i++) {
-    const child = params.namedChild(i)!;
-    if (child.type === "identifier" && child.text === name) return true;
-    const id = child.childForFieldName("name");
-    if (id?.type === "identifier" && id.text === name) return true;
+    if (binds(params.namedChild(i)!)) return true;
   }
   return false;
+};
+
+/** `(rect).x` reads `rect`. A parenthesized call is not that identifier. */
+const identReceiver = (receiver: Node | null): Node | null => {
+  let cur = receiver;
+  while (cur?.type === "parenthesized_statements") cur = cur.namedChild(0);
+  return cur?.type === "identifier" ? cur : null;
 };
 
 /** Collects the geometric attrs the method body reads off each parameter.
@@ -99,13 +115,33 @@ const deriveShapes = (method: Node, params: Param[]) => {
     // A nested def's reads belong to that def, not this parameter list.
     if (n.type === "method" || n.type === "singleton_method") return;
 
-    if (n.type === "block" || n.type === "do_block") {
+    if (n.type === "block" || n.type === "do_block" || n.type === "lambda") {
       const paramsNode = n.childForFieldName("parameters");
       const inner = n.childForFieldName("body");
       if (paramsNode) scan(paramsNode, hidden);
       const next = paramsNode ? shadowed(paramsNode, hidden) : hidden;
       if (inner) scan(inner, next);
       return;
+    }
+
+    // `for` does not open a scope. The pattern reassigns the parameter, so a
+    // read inside the loop is not a read of the argument.
+    if (n.type === "for") {
+      const pattern = n.childForFieldName("pattern");
+      const mark = (node: Node) => {
+        if (
+          node.type === "identifier" && byName.has(node.text) &&
+          !hidden.has(node.text)
+        ) {
+          reassigned.add(node.text);
+          return;
+        }
+        if (node.type === "call") return;
+        for (let i = 0; i < node.namedChildCount; i++) {
+          mark(node.namedChild(i)!);
+        }
+      };
+      if (pattern) mark(pattern);
     }
 
     if (n.type === "assignment" || n.type === "operator_assignment") {
@@ -132,6 +168,12 @@ const deriveShapes = (method: Node, params: Param[]) => {
       if (left?.type === "left_assignment_list") {
         for (let i = 0; i < left.namedChildCount; i++) {
           const item = left.namedChild(i)!;
+          if (
+            item.type === "identifier" && byName.has(item.text) &&
+            !hidden.has(item.text)
+          ) {
+            reassigned.add(item.text);
+          }
           if (item.type === "call") writeCall(item);
           else scan(item, hidden);
         }
@@ -141,11 +183,11 @@ const deriveShapes = (method: Node, params: Param[]) => {
       }
     }
     if (n.type === "call") {
-      const receiver = n.childForFieldName("receiver");
+      const receiver = identReceiver(n.childForFieldName("receiver"));
       const attr = n.childForFieldName("method");
       const argsNode = n.childForFieldName("arguments");
       if (
-        receiver?.type === "identifier" && byName.has(receiver.text) &&
+        receiver && byName.has(receiver.text) &&
         !hidden.has(receiver.text) &&
         attr && GEOM_ATTRS.has(attr.text) &&
         (!argsNode || argsNode.namedChildCount === 0)
