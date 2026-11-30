@@ -10,6 +10,7 @@ import {
 
 import { readLock } from "../../utils/lockfile.ts";
 import { extractParams, nodeRange } from "./analyze.ts";
+import { constantPath } from "./resolve.ts";
 import { type Node, Ruby, type Tree } from "./ruby.ts";
 import type { Def, Pos } from "./types.ts";
 import { parseSignature, parseTypeTag, tagsOf } from "./yard.ts";
@@ -194,9 +195,9 @@ export class Workspace {
           container: absolute ? undefined : container || undefined,
           doc: docAbove(node.startPosition.row),
           superclass: node.type === "class"
-            ? unwrapParens(
+            ? constantPath(
               node.childForFieldName("superclass")?.namedChild(0) ?? null,
-            )?.text
+            ) ?? undefined
             : undefined,
         };
         addDef(written, def);
@@ -275,21 +276,21 @@ export class Workspace {
           const argsNode = node.childForFieldName("arguments");
           for (let i = 0; record && i < (argsNode?.namedChildCount ?? 0); i++) {
             // `extend (self)` and `include (Shown)` are the same calls.
-            const arg = unwrapParens(argsNode!.namedChild(i)!) ??
-              argsNode!.namedChild(i)!;
+            const argNode = argsNode!.namedChild(i)!;
+            const arg = unwrapParens(argNode) ?? argNode;
             if (arg.type === "self" && record === "extend") {
               // The module itself, not a constant lookup of its short name.
               // `Game::Voice` must not bind a nested `Voice`.
               if (container) (owner.extends ??= []).push(container);
               continue;
             }
-            if (arg.type !== "constant" && arg.type !== "scope_resolution") {
-              continue;
-            }
+            // `(PathMod)::Baz` is PathMod::Baz. A call in the path is not.
+            const path = constantPath(argNode);
+            if (!path) continue;
             const bag = record === "include"
               ? (owner.includes ??= [])
               : (owner.extends ??= []);
-            bag.push(arg.text);
+            bag.push(path);
           }
         }
       }

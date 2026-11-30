@@ -80,6 +80,10 @@ describe("Workspace.indexFile", () => {
         "end",
         "class PTwice < ((PBar))",
         "end",
+        "class PPath < (PGame)::PBar",
+        "end",
+        "class PCall < (PGame)::(PBar)",
+        "end",
         "",
       ].join("\n"),
     );
@@ -87,6 +91,8 @@ describe("Workspace.indexFile", () => {
     assertEquals(ws.defs.get("PNest")![0].superclass, "PGame::PBar");
     assertEquals(ws.defs.get("PSpace")![0].superclass, "PBar");
     assertEquals(ws.defs.get("PTwice")![0].superclass, "PBar");
+    assertEquals(ws.defs.get("PPath")![0].superclass, "PGame::PBar");
+    assertEquals(ws.defs.get("PCall")![0].superclass, undefined);
   });
 
   it("defines methods for attr_reader/writer/accessor symbols with docs", () => {
@@ -835,6 +841,34 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
     assertEquals(
       r.methodsOf("Game::Voice", { singleton: true }).map((d) => d.name),
       ["say"],
+    );
+  });
+
+  it("records a parenthesized path in include and extend", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module PathMod",
+        "  class Baz",
+        "    def from_baz",
+        "    end",
+        "  end",
+        "end",
+        "class HostPath",
+        "  include (PathMod)::Baz",
+        "  extend (PathMod)::Baz",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("HostPath")![0].includes, ["PathMod::Baz"]);
+    assertEquals(ws.defs.get("HostPath")![0].extends, ["PathMod::Baz"]);
+    const r = new Resolver(ws);
+    assertEquals(r.methodsOf("HostPath").map((d) => d.name), ["from_baz"]);
+    assertEquals(
+      r.methodsOf("HostPath", { singleton: true }).map((d) => d.name),
+      ["from_baz"],
     );
   });
 

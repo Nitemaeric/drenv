@@ -434,6 +434,31 @@ describe("Resolver.methodsOf", () => {
     );
   });
 
+  it("inherits through a parenthesized path in the superclass", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Bar",
+        "  class Baz",
+        "    def from_baz",
+        "    end",
+        "  end",
+        "end",
+        "class Foo < (Bar)::Baz",
+        "  def own",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.methodsOf("Foo").map((d) => nameOfDef(ws, d)), [
+      "own",
+      "from_baz",
+    ]);
+  });
+
   it("mixes in an included module's instance methods (include)", () => {
     const ws = new Workspace(ruby);
     ws.indexFile(
