@@ -6,8 +6,9 @@ import { join } from "@std/path";
 import outdated from "./outdated.ts";
 import { bundle } from "../utils/bundler.ts";
 import { fileDigest } from "../utils/integrity.ts";
-import { LOCKFILE_VERSION, writeLock } from "../utils/lockfile.ts";
+import { LOCKFILE_VERSION, readLock, writeLock } from "../utils/lockfile.ts";
 import type { Project } from "../utils/project.ts";
+import { gitRef } from "../utils/sources/git.ts";
 
 const git = async (args: string[], cwd: string): Promise<string> => {
   const { success, stdout, stderr } = await new Deno.Command("git", {
@@ -113,6 +114,73 @@ describe("outdated", () => {
       }],
     });
 
+    assertEquals(await outdated(), "drenv: all dependencies up to date");
+  });
+
+  it("keeps a fresh ref pin in step with upstream when a lightweight tag and a branch share the name", async () => {
+    const repo = join(tmp, "timer");
+    await ensureDir(join(repo, "lib"));
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# tagged\n");
+    await git(["init", "-b", "main"], repo);
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "tagged"], repo);
+    await git(["tag", "v1"], repo);
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# branched\n");
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "branched"], repo);
+    await git(["branch", "v1"], repo);
+
+    const url = repo.replaceAll("\\", "/");
+    await Deno.writeTextFile(
+      project.manifestPath,
+      `[dependencies.timer]\ngit = "${url}"\nref = "v1"\n`,
+    );
+    await bundle(project);
+
+    const locked = (await readLock(project.lockPath))?.dependencies.find((
+      dep,
+    ) => dep.name === "timer")?.ref;
+    const upstream = await gitRef({ name: "timer", git: url, ref: "v1" });
+    assertEquals(locked, upstream);
+    assertEquals(
+      await Deno.readTextFile(
+        join(project.mygame, "vendor", "timer", "timer.rb"),
+      ),
+      "# branched\n",
+    );
+    assertEquals(await outdated(), "drenv: all dependencies up to date");
+  });
+
+  it("keeps a fresh ref pin in step with upstream when an annotated tag shares the default branch name", async () => {
+    const repo = join(tmp, "timer");
+    await ensureDir(join(repo, "lib"));
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# tagged\n");
+    await git(["init", "-b", "main"], repo);
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "tagged"], repo);
+    await git(["tag", "-a", "main", "-m", "annotated"], repo);
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# branched\n");
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "branched"], repo);
+
+    const url = repo.replaceAll("\\", "/");
+    await Deno.writeTextFile(
+      project.manifestPath,
+      `[dependencies.timer]\ngit = "${url}"\nref = "main"\n`,
+    );
+    await bundle(project);
+
+    const locked = (await readLock(project.lockPath))?.dependencies.find((
+      dep,
+    ) => dep.name === "timer")?.ref;
+    const upstream = await gitRef({ name: "timer", git: url, ref: "main" });
+    assertEquals(locked, upstream);
+    assertEquals(
+      await Deno.readTextFile(
+        join(project.mygame, "vendor", "timer", "timer.rb"),
+      ),
+      "# branched\n",
+    );
     assertEquals(await outdated(), "drenv: all dependencies up to date");
   });
 });

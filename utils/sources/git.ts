@@ -31,45 +31,27 @@ const git = async (
   };
 };
 
-/**
- * The current upstream commit for a git dependency's tracked ref via
- * `git ls-remote`. Returns null for pinned commits (not listed as a ref) or
- * when the remote can't be reached.
- */
-export const gitRef = async (
-  spec: DependencySpec,
-): Promise<string | null> => {
-  // A declared ref is a sha, not a name. Otherwise tag wins over branch, so
-  // `tag = "v1"` does not resolve a branch that happens to be named `v1`.
-  const pin = spec.ref
-    ? "ref"
-    : spec.tag
-    ? "tag"
-    : spec.branch
-    ? "branch"
-    : "head";
-  const named = spec.ref ?? spec.tag ?? spec.branch ?? "HEAD";
-  // `ls-remote <name>` is a tail match, so an annotated tag returns only the
-  // tag object. `<name>^{}` asks for the peeled commit; a lightweight tag,
-  // branch, or unadvertised sha adds no line.
-  const { ok, stdout } = await git([
-    "ls-remote",
-    spec.git!,
-    named,
-    `${named}^{}`,
-  ]);
-  if (!ok || !stdout) return null;
+type PinKind = "ref" | "tag" | "branch" | "head";
 
-  const lines = stdout.split("\n").map((line) => {
+const pinKind = (spec: DependencySpec): PinKind =>
+  spec.ref ? "ref" : spec.tag ? "tag" : spec.branch ? "branch" : "head";
+
+const parseRefLines = (stdout: string): { sha: string; ref: string }[] =>
+  stdout.split("\n").map((line) => {
     const tab = line.indexOf("\t");
     const sha = (tab === -1 ? line : line.slice(0, tab)).trim();
     const ref = tab === -1 ? "" : line.slice(tab + 1).trim();
     return { sha, ref };
   }).filter((line) => line.sha);
 
-  // `ls-remote`'s pattern is a tail match: `v1` also lists `refs/tags/pre/v1`.
-  // Only the exact branch, tag, or HEAD counts. Prefer the peeled commit of
-  // that one kind of ref.
+/** The commit `named` advertises for this pin. A `ref` prefers the branch
+ * when a tag shares the name, then the peeled tag. `tag` and `branch` never
+ * see the other kind of ref. Order does not depend on the listing. */
+const pickAdvertised = (
+  lines: { sha: string; ref: string }[],
+  named: string,
+  pin: PinKind,
+): string | null => {
   const exact = (ref: string): boolean => {
     if (pin === "head") return ref === "HEAD";
     if (pin === "tag") {
@@ -84,8 +66,56 @@ export const gitRef = async (
       ref === `refs/tags/${named}^{}`;
   };
   const matches = lines.filter((line) => exact(line.ref));
-  const peeled = matches.find((line) => line.ref.endsWith("^{}"));
-  return (peeled ?? matches[0])?.sha || null;
+  // A ref pin follows the branch when one exists. The peeled tag is next, so
+  // a tag-only name still checks out the commit. `tag = "v1"` never uses the
+  // branch of the same name.
+  const order = pin === "ref"
+    ? [
+      `refs/heads/${named}`,
+      `refs/heads/${named}^{}`,
+      `refs/tags/${named}^{}`,
+      `refs/tags/${named}`,
+    ]
+    : [
+      `refs/tags/${named}^{}`,
+      `refs/heads/${named}^{}`,
+      `refs/tags/${named}`,
+      `refs/heads/${named}`,
+      "HEAD",
+    ];
+  for (const ref of order) {
+    const hit = matches.find((line) => line.ref === ref);
+    if (hit) return hit.sha;
+  }
+  return null;
+};
+
+/**
+ * The current upstream commit for a git dependency's tracked ref via
+ * `git ls-remote`. Returns null for pinned commits (not listed as a ref) or
+ * when the remote can't be reached.
+ */
+export const gitRef = async (
+  spec: DependencySpec,
+): Promise<string | null> => {
+  // A declared ref may be a sha, which `ls-remote` does not advertise.
+  // Otherwise tag wins over branch only for a `tag` pin, so `tag = "v1"`
+  // does not resolve a branch that happens to be named `v1`.
+  const pin = pinKind(spec);
+  const named = spec.ref ?? spec.tag ?? spec.branch ?? "HEAD";
+  // `ls-remote <name>` is a tail match, so an annotated tag returns only the
+  // tag object. `<name>^{}` asks for the peeled commit; a lightweight tag,
+  // branch, or unadvertised sha adds no line.
+  const { ok, stdout } = await git([
+    "ls-remote",
+    spec.git!,
+    named,
+    `${named}^{}`,
+  ]);
+  if (!ok || !stdout) return null;
+  // `ls-remote`'s pattern is a tail match: `v1` also lists `refs/tags/pre/v1`.
+  // Only the exact branch, tag, or HEAD counts.
+  return pickAdvertised(parseRefLines(stdout), named, pin);
 };
 
 export const vendorGit = async (
@@ -106,7 +136,17 @@ export const vendorGit = async (
       if (!ok) {
         throw new Error(`drenv: failed to clone '${spec.name}' from ${url}`);
       }
-      const { ok: checkedOut } = await git(["-C", tmp, "checkout", spec.ref]);
+      // A clone keeps non-default heads as `refs/remotes/origin/<name>`, so
+      // `show-ref` in the checkout has no `refs/heads/<name>` and
+      // `git checkout <name>` follows the tag. Check out the commit `gitRef`
+      // reports from the remote. A raw sha is not advertised.
+      const resolved = await gitRef(spec);
+      const { ok: checkedOut } = await git([
+        "-C",
+        tmp,
+        "checkout",
+        resolved ?? spec.ref,
+      ]);
       if (!checkedOut) {
         throw new Error(
           `drenv: failed to checkout '${spec.ref}' for '${spec.name}'`,
