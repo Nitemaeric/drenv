@@ -192,6 +192,10 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             // `**opts` forwards unknown keywords: it is neither positional nor
             // a checkable kwarg, so it suppresses both counts below.
             if (child.type === "hash_splat_argument") {
+              // `**nil` supplies no keywords, same as `**{}`. An identifier
+              // `**opts` still forwards unknown keywords.
+              const splatted = unwrapParens(child.namedChild(0));
+              if (splatted?.type === "nil") continue;
               const hash = literalSplatHash(child);
               if (hash) {
                 for (let j = 0; j < hash.namedChildCount; j++) {

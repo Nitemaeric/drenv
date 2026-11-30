@@ -656,6 +656,12 @@ describe("diagnostics — symbol keys, splats, and shape reads", () => {
     assert(text.includes("missing required keyword(s) `anchor_x:`"), text);
   });
 
+  it("still requires anchor_x when the keyword splat is nil", () => {
+    const diags = run(engine, "Geometry.anchor_rect(r, **nil)\n");
+    const text = messages(diags).join(" | ");
+    assert(text.includes("missing required keyword(s) `anchor_x:`"), text);
+  });
+
   it("still requires anchor_x when a literal splat omits it", () => {
     const diags = run(engine, "Geometry.anchor_rect(r, **{ anchor_y: 1 })\n");
     const text = messages(diags).join(" | ");
