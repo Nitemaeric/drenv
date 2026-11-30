@@ -117,4 +117,49 @@ describe("copyTree", () => {
     assertEquals(peak, 1);
     assert(await exists(join(dest, "dir4", "f19.txt")));
   });
+
+  it("copies a symlink itself and not the target file's bytes", async () => {
+    if (Deno.build.os === "windows") return;
+    await Deno.writeTextFile(join(tmp, "outside.txt"), "secret");
+    await Deno.symlink("../outside.txt", join(src, "leak"));
+    await Deno.writeTextFile(join(src, "keep.txt"), "keep");
+
+    await copyTree(src, dest);
+
+    const info = await Deno.lstat(join(dest, "leak"));
+    assert(info.isSymlink, "symlink was copied as a regular file");
+    assertEquals(await Deno.readLink(join(dest, "leak")), "../outside.txt");
+    assertEquals(await Deno.readTextFile(join(dest, "keep.txt")), "keep");
+  });
+
+  it("does not recurse into a symlinked directory", async () => {
+    if (Deno.build.os === "windows") return;
+    const outside = join(tmp, "outside-dir");
+    await ensureDir(outside);
+    await Deno.writeTextFile(join(outside, "hidden.txt"), "hidden");
+    await Deno.symlink("../outside-dir", join(src, "linked-dir"));
+
+    await copyTree(src, dest);
+
+    const info = await Deno.lstat(join(dest, "linked-dir"));
+    assert(info.isSymlink, "symlinked directory was walked");
+    assert(!info.isDirectory);
+    assertEquals(
+      await Deno.readLink(join(dest, "linked-dir")),
+      "../outside-dir",
+    );
+  });
+
+  it("copies a symlink passed as src instead of following it", async () => {
+    if (Deno.build.os === "windows") return;
+    await Deno.writeTextFile(join(tmp, "outside.txt"), "secret");
+    const link = join(tmp, "link");
+    await Deno.symlink("outside.txt", link);
+
+    await copyTree(link, join(dest, "leak"));
+
+    const info = await Deno.lstat(join(dest, "leak"));
+    assert(info.isSymlink, "symlink src was copied as a regular file");
+    assertEquals(await Deno.readLink(join(dest, "leak")), "outside.txt");
+  });
 });

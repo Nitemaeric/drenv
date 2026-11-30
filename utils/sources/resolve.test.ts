@@ -176,6 +176,180 @@ describe("stageIntoVendor", () => {
   });
 });
 
+describe("stageIntoVendor path safety", () => {
+  let tmp: string;
+
+  beforeEach(async () => {
+    tmp = await Deno.makeTempDir({ prefix: "drenv-stage-safe-" });
+  });
+
+  afterEach(async () => {
+    await Deno.remove(tmp, { recursive: true });
+  });
+
+  const ctx = (mygame: string) => ({
+    mygame,
+    manifestDir: mygame,
+    log: () => {},
+  });
+
+  const seed = async (staging: string) => {
+    await ensureDir(join(staging, "lib"));
+    await Deno.writeTextFile(join(staging, "lib", "lib.rb"), "# original\n");
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "lib.rb"\n',
+    );
+  };
+
+  const prime = async () => {
+    const staging = join(tmp, "src");
+    await seed(staging);
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(mygame);
+    await stageIntoVendor(staging, ctx(mygame), "lib");
+    const vendor = join(mygame, "vendor", "lib");
+    await Deno.writeTextFile(join(vendor, "sentinel.txt"), "keep");
+    return { staging, mygame, vendor };
+  };
+
+  it("keeps the previous vendor copy when an include path contains ..", async () => {
+    const { staging, vendor } = await prime();
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "lib.rb"\ninclude = ["../secrets"]\n',
+    );
+
+    await assertRejects(
+      () => stageIntoVendor(staging, ctx(join(tmp, "game", "mygame")), "lib"),
+      Error,
+      "invalid include path",
+    );
+    assertEquals(await Deno.readTextFile(join(vendor, "sentinel.txt")), "keep");
+    assertEquals(
+      await Deno.readTextFile(join(vendor, "lib.rb")),
+      "# original\n",
+    );
+  });
+
+  it("keeps the previous vendor copy when an include path is absolute", async () => {
+    const { staging, vendor } = await prime();
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "lib.rb"\ninclude = ["/tmp/secrets"]\n',
+    );
+
+    await assertRejects(
+      () => stageIntoVendor(staging, ctx(join(tmp, "game", "mygame")), "lib"),
+      Error,
+      "invalid include path",
+    );
+    assertEquals(await Deno.readTextFile(join(vendor, "sentinel.txt")), "keep");
+  });
+
+  it("keeps the previous vendor copy when an include path is missing", async () => {
+    const { staging, vendor } = await prime();
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "lib.rb"\ninclude = ["nope"]\n',
+    );
+
+    await assertRejects(
+      () => stageIntoVendor(staging, ctx(join(tmp, "game", "mygame")), "lib"),
+      Error,
+      "include path 'nope' not found",
+    );
+    assertEquals(await Deno.readTextFile(join(vendor, "sentinel.txt")), "keep");
+    assertEquals(
+      await Deno.readTextFile(join(vendor, "lib.rb")),
+      "# original\n",
+    );
+  });
+
+  it("keeps the previous vendor copy when the entrypoint is gone", async () => {
+    const { staging, vendor } = await prime();
+    await Deno.remove(join(staging, "lib", "lib.rb"));
+
+    await assertRejects(
+      () => stageIntoVendor(staging, ctx(join(tmp, "game", "mygame")), "lib"),
+      Error,
+      "entrypoint 'lib.rb' not found",
+    );
+    assertEquals(await Deno.readTextFile(join(vendor, "sentinel.txt")), "keep");
+    assertEquals(
+      await Deno.readTextFile(join(vendor, "lib.rb")),
+      "# original\n",
+    );
+  });
+
+  it("rejects a package root that escapes the staging directory", async () => {
+    const staging = join(tmp, "staging");
+    const outside = join(tmp, "secret");
+    await ensureDir(staging);
+    await ensureDir(outside);
+    await Deno.writeTextFile(join(outside, "secret.rb"), "SECRET");
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "foo/../../secret"\nentrypoint = "secret.rb"\n',
+    );
+
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(join(mygame, "vendor", "pkg"));
+    await Deno.writeTextFile(
+      join(mygame, "vendor", "pkg", "keep.rb"),
+      "keep",
+    );
+
+    await assertRejects(
+      () => stageIntoVendor(staging, ctx(mygame), "pkg"),
+      Error,
+      "escapes",
+    );
+    assertEquals(
+      await Deno.readTextFile(join(mygame, "vendor", "pkg", "keep.rb")),
+      "keep",
+    );
+    assert(!(await exists(join(mygame, "vendor", "pkg", "secret.rb"))));
+    assertEquals(await Deno.readTextFile(join(outside, "secret.rb")), "SECRET");
+  });
+
+  it("rejects dependency names that escape vendor/<name> before removing", async () => {
+    const staging = join(tmp, "src");
+    await seed(staging);
+    const names = ["", ".", "..", "foo/bar", "foo\\bar", "foo..bar", "../x"];
+
+    for (const name of names) {
+      const mygame = join(tmp, `game-${encodeURIComponent(name)}`);
+      await ensureDir(join(mygame, "vendor", "other"));
+      await Deno.writeTextFile(join(mygame, "keep.txt"), "game");
+      await Deno.writeTextFile(
+        join(mygame, "vendor", "other", "keep.rb"),
+        "keep",
+      );
+
+      await assertRejects(
+        () => stageIntoVendor(staging, ctx(mygame), name),
+        Error,
+        "invalid dependency name",
+      );
+      assertEquals(
+        await Deno.readTextFile(join(mygame, "vendor", "other", "keep.rb")),
+        "keep",
+        `name ${name} removed vendor`,
+      );
+      assertEquals(
+        await Deno.readTextFile(join(mygame, "keep.txt")),
+        "game",
+        `name ${name} removed the game directory`,
+      );
+      assert(
+        !(await exists(join(mygame, "vendor", "foo"))),
+        `name ${name} nested under vendor/foo`,
+      );
+    }
+  });
+});
+
 describe("stageIntoVendor caching", () => {
   let tmp: string;
 

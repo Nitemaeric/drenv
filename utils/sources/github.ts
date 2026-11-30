@@ -1,5 +1,5 @@
 import { ensureDir } from "@std/fs";
-import { dirname, join } from "@std/path";
+import { dirname, isAbsolute, join, relative } from "@std/path";
 import { configure, ZipReaderStream } from "@zip-js/zip-js";
 
 import type { DependencySpec } from "../manifest.ts";
@@ -13,6 +13,13 @@ import {
 } from "./resolve.ts";
 
 configure({ useWebWorkers: false });
+
+/** True when a zip path, after the archive's top folder is stripped, escapes. */
+const zipEntryEscapes = (staging: string, inner: string): boolean => {
+  if (isAbsolute(inner) || inner.split(/[\\/]/).includes("..")) return true;
+  const rel = relative(staging, join(staging, inner));
+  return isAbsolute(rel) || rel.split(/[\\/]/).includes("..");
+};
 
 const resolveSha = async (
   owner: string,
@@ -76,7 +83,18 @@ export const vendorGithub = async (
 
       // GitHub archives nest everything under a `<repo>-<ref>/` directory.
       const inner = entry.filename.split("/").slice(1).join("/");
-      if (!inner || inner.endsWith(".DS_Store")) continue;
+      if (!inner) continue;
+
+      if (zipEntryEscapes(staging, inner)) {
+        // ZipReaderStream starts getData without awaiting it. Drain so that
+        // promise settles, but do not write the entry into staging.
+        await entry.readable?.pipeTo(new WritableStream()).catch(() => {});
+        throw new Error(
+          `drenv: zip entry '${entry.filename}' escapes the staging directory for '${spec.name}'`,
+        );
+      }
+
+      if (inner.endsWith(".DS_Store")) continue;
 
       const target = join(staging, inner);
       await ensureDir(dirname(target));

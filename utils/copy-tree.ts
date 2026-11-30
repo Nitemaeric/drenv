@@ -5,6 +5,12 @@ import { dirname, join, relative } from "@std/path";
 // `walk()` yields backslash-separated paths.
 const SKIP = [/(^|[\\/])\.DS_Store$/, /(^|[\\/])\.git([\\/]|$)/];
 
+const copySymlink = async (src: string, dest: string): Promise<void> => {
+  const link = await Deno.readLink(src);
+  await ensureDir(dirname(dest));
+  await Deno.symlink(link, dest);
+};
+
 /**
  * Copies the contents of `src` into `dest`, skipping `.DS_Store` and `.git`.
  *
@@ -13,12 +19,21 @@ const SKIP = [/(^|[\\/])\.DS_Store$/, /(^|[\\/])\.git([\\/]|$)/];
  * — empty directories included (DragonRuby trees carry empty sounds/, fonts/,
  * sprites/ that games expect to exist).
  *
+ * Symlinks are copied as symlinks. The link text is preserved and a symlinked
+ * directory is not walked, so `src/leak -> ../outside.txt` does not become a
+ * regular file of the outside bytes.
+ *
  * Files copy one at a time. @std/fs `copy` fans the whole tree out in parallel
  * with no bound, which exhausts the process fd limit on DragonRuby version
  * trees (thousands of files under samples/ — "Too many open files").
  */
 export const copyTree = async (src: string, dest: string): Promise<void> => {
-  const info = await Deno.stat(src);
+  const info = await Deno.lstat(src);
+
+  if (info.isSymlink) {
+    await copySymlink(src, dest);
+    return;
+  }
 
   if (info.isFile) {
     await ensureDir(dirname(dest));
@@ -28,9 +43,11 @@ export const copyTree = async (src: string, dest: string): Promise<void> => {
 
   // Preorder walk: a directory is yielded before its contents, so ensureDir
   // has always run for a file's parent by the time the file copies.
-  for await (const entry of walk(src, { skip: SKIP })) {
+  // followSymlinks stays off so a symlinked directory is not entered.
+  for await (const entry of walk(src, { skip: SKIP, followSymlinks: false })) {
     const target = join(dest, relative(src, entry.path));
-    if (entry.isDirectory) await ensureDir(target);
+    if (entry.isSymlink) await copySymlink(entry.path, target);
+    else if (entry.isDirectory) await ensureDir(target);
     else await Deno.copyFile(entry.path, target);
   }
 };

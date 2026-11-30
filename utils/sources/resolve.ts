@@ -1,5 +1,5 @@
 import { exists, walk } from "@std/fs";
-import { join, relative } from "@std/path";
+import { isAbsolute, join, relative } from "@std/path";
 import { parse } from "@std/toml";
 
 import {
@@ -50,8 +50,19 @@ export const readLibraryDependencies = async (
 };
 
 /** Absolute path of a dependency's vendor directory. */
-export const vendorDir = (ctx: VendorContext, name: string): string =>
-  join(ctx.mygame, "vendor", name);
+export const vendorDir = (ctx: VendorContext, name: string): string => {
+  // "." is vendor/ itself. A separator or ".." lands outside vendor/<name>.
+  if (
+    name === "" ||
+    name === "." ||
+    name.includes("..") ||
+    name.includes("/") ||
+    name.includes("\\")
+  ) {
+    throw new Error(`drenv: invalid dependency name '${name}'`);
+  }
+  return join(ctx.mygame, "vendor", name);
+};
 
 /** A require path (relative to `mygame`) into a dependency's vendor directory. */
 export const vendorRequire = (name: string, entrypoint: string): string =>
@@ -194,6 +205,31 @@ const sameShape = (
   return true;
 };
 
+/** True when `candidate` is outside `parent`. */
+const pathEscapes = (parent: string, candidate: string): boolean => {
+  const rel = relative(parent, candidate);
+  if (isAbsolute(rel)) return true;
+  return rel.split(/[\\/]/).includes("..");
+};
+
+/**
+ * Whether the entrypoint will exist after the package root and includes are
+ * copied. Checked before the vendor directory is removed.
+ */
+const entrypointStaged = async (
+  staging: string,
+  source: string,
+  entrypoint: string,
+  include: string[],
+): Promise<boolean> => {
+  if (await exists(join(source, entrypoint))) return true;
+  for (const rel of include) {
+    if (entrypoint !== rel && !entrypoint.startsWith(`${rel}/`)) continue;
+    if (await exists(join(staging, entrypoint))) return true;
+  }
+  return false;
+};
+
 /**
  * Mirrors a fetched library's package root into its vendor directory and
  * returns the require path. `staging` is the fetched tree — a temp checkout for
@@ -213,14 +249,41 @@ export const stageIntoVendor = async (
   );
 
   const source = root === "." ? staging : join(staging, root);
+  if (pathEscapes(staging, source)) {
+    throw new Error(
+      `drenv: package root '${root}' escapes the source of dependency '${name}'`,
+    );
+  }
   if (!await exists(source)) {
     throw new Error(
       `drenv: package root '${root}' not found in dependency '${name}'`,
     );
   }
 
+  // Reject a bad name before remove. vendorDir is the path that gets deleted.
   const dest = vendorDir(ctx, name);
   const require = vendorRequire(name, entrypoint);
+
+  // Validate before remove so a bad include or a missing entrypoint leaves the
+  // previous vendor copy in place.
+  for (const rel of include) {
+    if (rel.startsWith("/") || rel.split(/[\\/]/).includes("..")) {
+      throw new Error(
+        `drenv: invalid include path '${rel}' in dependency '${name}' (must be relative, no '..')`,
+      );
+    }
+    if (!await exists(join(staging, rel))) {
+      throw new Error(
+        `drenv: include path '${rel}' not found in dependency '${name}'`,
+      );
+    }
+  }
+
+  if (!await entrypointStaged(staging, source, entrypoint, include)) {
+    throw new Error(
+      `drenv: entrypoint '${entrypoint}' not found in dependency '${name}'`,
+    );
+  }
 
   // The exact fileset stageIntoVendor would copy: the package root at the vendor
   // root, plus each declared asset keyed by its repo-relative path — mirroring
@@ -233,7 +296,7 @@ export const stageIntoVendor = async (
   // Re-vendoring rewrites every file's mtime, which makes DragonRuby's hot
   // reloader reload the whole tree on boot. Skip only when the vendored
   // entrypoint exists and the tree matches, including empty directories and
-  // permission bits. A missing include or entrypoint falls through and throws.
+  // permission bits.
   if (
     options.cache && await exists(dest) &&
     await exists(join(dest, entrypoint)) &&
@@ -251,25 +314,7 @@ export const stageIntoVendor = async (
   // Vendor any declared asset paths (repo-root-relative) alongside the code, so
   // libraries can ship sprites/sounds/data that live outside `root`.
   for (const rel of include) {
-    if (rel.startsWith("/") || rel.split(/[\\/]/).includes("..")) {
-      throw new Error(
-        `drenv: invalid include path '${rel}' in dependency '${name}' (must be relative, no '..')`,
-      );
-    }
-
-    const from = join(staging, rel);
-    if (!await exists(from)) {
-      throw new Error(
-        `drenv: include path '${rel}' not found in dependency '${name}'`,
-      );
-    }
-    await copyTree(from, join(dest, rel));
-  }
-
-  if (!await exists(join(dest, entrypoint))) {
-    throw new Error(
-      `drenv: entrypoint '${entrypoint}' not found in dependency '${name}'`,
-    );
+    await copyTree(join(staging, rel), join(dest, rel));
   }
 
   return { require, staged: true };
