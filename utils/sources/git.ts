@@ -60,7 +60,8 @@ const pickAdvertised = (
     if (pin === "branch") {
       return ref === `refs/heads/${named}` || ref === `refs/heads/${named}^{}`;
     }
-    return ref === `refs/heads/${named}` ||
+    return (named === "HEAD" && ref === "HEAD") ||
+      ref === `refs/heads/${named}` ||
       ref === `refs/tags/${named}` ||
       ref === `refs/heads/${named}^{}` ||
       ref === `refs/tags/${named}^{}`;
@@ -68,9 +69,10 @@ const pickAdvertised = (
   const matches = lines.filter((line) => exact(line.ref));
   // A ref pin follows the branch when one exists. The peeled tag is next, so
   // a tag-only name still checks out the commit. `tag = "v1"` never uses the
-  // branch of the same name.
+  // branch of the same name. `ref = "HEAD"` is the advertised HEAD line.
   const order = pin === "ref"
     ? [
+      ...(named === "HEAD" ? ["HEAD"] : []),
       `refs/heads/${named}`,
       `refs/heads/${named}^{}`,
       `refs/tags/${named}^{}`,

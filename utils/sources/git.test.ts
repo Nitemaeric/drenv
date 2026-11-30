@@ -75,6 +75,23 @@ describe("gitRef", () => {
     );
   });
 
+  it("resolves ref HEAD to the advertised default branch", async () => {
+    const head = await git(["rev-parse", "HEAD"], repo);
+    assertEquals(
+      await gitRef({ name: "timer", git: repo, ref: "HEAD" }),
+      head,
+    );
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# v2\n");
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "v2"], repo);
+    const next = await git(["rev-parse", "HEAD"], repo);
+    assert(next !== head);
+    assertEquals(
+      await gitRef({ name: "timer", git: repo, ref: "HEAD" }),
+      next,
+    );
+  });
+
   it("returns null for a commit sha that is not advertised", async () => {
     const sha = await git(["rev-parse", "HEAD"], repo);
 
