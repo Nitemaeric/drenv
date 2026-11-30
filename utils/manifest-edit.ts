@@ -365,14 +365,11 @@ const advanceMl = (line: string, open: Ml | null): Ml | null => {
   return state;
 };
 
-/** A later key or table header, not the continuation of a value. */
-const nextStatement = (line: string): boolean => {
-  if (tableHeaderParts(line)) return true;
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith("#")) return false;
-  return /^(?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*)\s*=/
-    .test(trimmed);
-};
+/** A later key or table header, not the continuation of a value.
+ * `bar . path =` is an assignment. Spaces around the dot do not make it
+ * part of the previous value. */
+const nextStatement = (line: string): boolean =>
+  tableHeaderParts(line) !== null || readAssignment(line) !== null;
 
 /** Exclusive end line of the value that starts after `eq` on `start`. */
 const valueEnd = (lines: string[], start: number, eq: number): number => {

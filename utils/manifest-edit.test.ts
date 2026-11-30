@@ -631,4 +631,22 @@ describe("manifest add/remove", () => {
       "bar",
     ]);
   });
+
+  it("does not remove a dotted key that has spaces around the dot", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies]",
+        "foo =",
+        'bar . path = "../bar"',
+        "",
+      ].join("\n"),
+    );
+    await removeDependencyFromManifest(path, "foo");
+    const text = await Deno.readTextFile(path);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+    assertEquals(text.includes("../bar"), true);
+  });
 });
