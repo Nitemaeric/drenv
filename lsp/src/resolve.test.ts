@@ -1966,6 +1966,38 @@ describe("Resolver.receiverType — core and class self.new", () => {
     });
   });
 
+  it("does not type A::(B)::C.new as the constant A::B::C", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "module R8A",
+      "  def self.call(x)",
+      "  end",
+      "  module R8B",
+      "    class R8C",
+      "      def mid_new",
+      "      end",
+      "      def left_new",
+      "      end",
+      "    end",
+      "  end",
+      "end",
+      "def tick",
+      "  spot = R8A::(R8B)::R8C.new",
+      "  spot.mid_new",
+      "  left = (R8A)::R8B::R8C.new",
+      "  left.left_new",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "mid_new")), null);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "left_new")), {
+      class: "R8A::R8B::R8C",
+      source: "new",
+    });
+  });
+
   it("leaves an ivar untyped when the constructor does not name a class", () => {
     const ws = new Workspace(ruby);
     const src = [
