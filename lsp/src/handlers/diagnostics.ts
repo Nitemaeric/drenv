@@ -16,8 +16,13 @@ import type { Ctx } from "./ctx.ts";
 // Label keys (`anchor_x:`) surface without a colon; hash-rocket symbol keys
 // (`:anchor_x =>`) carry a leading one. Quoted keys (`"anchor_x":`) keep their
 // quotes on the string node. Strip all three so lookups match param names.
-const normKey = (text: string) =>
-  text.replace(/^:/, "").replace(/:$/, "").replace(/^["']|["']$/g, "");
+const normKey = (text: string) => {
+  let s = text.replace(/^:/, "").replace(/:$/, "");
+  const quoted = /^"(.*)"$/.exec(s) ?? /^'(.*)'$/.exec(s);
+  if (quoted) s = quoted[1];
+  // The source text keeps the backslash of `\"`. The name does not.
+  return s.replace(/\\(["'\\])/g, "$1");
+};
 
 export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   const tree = ctx.ws.fileTree(uri);

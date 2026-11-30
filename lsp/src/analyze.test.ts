@@ -119,6 +119,35 @@ describe("extractParams", () => {
     assertEquals(extractParams(method)[0].shape, ["y"]);
   });
 
+  it("does not count an operator assignment's left call as a read", async () => {
+    const ruby = await Ruby.init();
+    const method = firstMethod(
+      ruby,
+      [
+        "def f(rect)",
+        "  rect.x += rect.y",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(extractParams(method)[0].shape, ["y"]);
+  });
+
+  it("does not count mass-assignment calls as reads", async () => {
+    const ruby = await Ruby.init();
+    const method = firstMethod(
+      ruby,
+      [
+        "def f(rect)",
+        "  rect.x, rect.y = 1, 2",
+        "  rect.w",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(extractParams(method)[0].shape, ["w"]);
+  });
+
   it("does not charge a nested def's reads to the outer parameter", async () => {
     const ruby = await Ruby.init();
     const method = firstMethod(

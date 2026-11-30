@@ -309,6 +309,16 @@ describe("diagnostics — keyword arguments", () => {
     assertEquals(messages(diags), []);
   });
 
+  it("unescapes a quoted symbol keyword before matching it", () => {
+    const diags = run(
+      engine,
+      'Geometry.anchor_rect(r, :"o\\"clock" => 1)\n',
+    );
+    const text = messages(diags).join(" | ");
+    assert(text.includes('`o"clock:`'), text);
+    assert(!text.includes('o\\"clock'), text);
+  });
+
   it("treats **opts as a kwarg forwarder, not a positional argument", () => {
     // hash_splat neither counts toward positional arity nor leaves required
     // keywords unsatisfied — the splat may supply them.

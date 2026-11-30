@@ -108,7 +108,7 @@ const deriveShapes = (method: Node, params: Param[]) => {
       return;
     }
 
-    if (n.type === "assignment") {
+    if (n.type === "assignment" || n.type === "operator_assignment") {
       const left = n.childForFieldName("left");
       if (
         left?.type === "identifier" && byName.has(left.text) &&
@@ -116,10 +116,25 @@ const deriveShapes = (method: Node, params: Param[]) => {
       ) {
         reassigned.add(left.text);
       }
-      // `rect.x = 1` is a call on the left. Walking it would count a read.
-      if (left?.type === "call") {
-        const receiver = left.childForFieldName("receiver");
+      // `rect.x = 1` and `rect.x += 1` write `.x`. The call on the left is
+      // not a read. `a.x, b.y = 1, 2` is the same for each left-hand call.
+      // A real read on the right (`rect.x += rect.y`) still counts.
+      const writeCall = (call: Node) => {
+        const receiver = call.childForFieldName("receiver");
         if (receiver) scan(receiver, hidden);
+      };
+      if (left?.type === "call") {
+        writeCall(left);
+        const right = n.childForFieldName("right");
+        if (right) scan(right, hidden);
+        return;
+      }
+      if (left?.type === "left_assignment_list") {
+        for (let i = 0; i < left.namedChildCount; i++) {
+          const item = left.namedChild(i)!;
+          if (item.type === "call") writeCall(item);
+          else scan(item, hidden);
+        }
         const right = n.childForFieldName("right");
         if (right) scan(right, hidden);
         return;
