@@ -125,6 +125,31 @@ describe("Workspace.indexFile", () => {
     assertEquals(ws.defs.get("PTight")![0].superclass, "PBar::Baz");
   });
 
+  it("keeps a nested path on the left of a spaced superclass ::", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module Foo",
+        "  class Bar",
+        "    class Baz",
+        "    end",
+        "  end",
+        "end",
+        "class PNest < (Foo::Bar) ::Baz",
+        "end",
+        "class PDbl < ((Foo::Bar)) ::Baz",
+        "end",
+        "class PTight < (Foo::Bar)::Baz",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("PNest")![0].superclass, "Foo::Bar::Baz");
+    assertEquals(ws.defs.get("PDbl")![0].superclass, "Foo::Bar::Baz");
+    assertEquals(ws.defs.get("PTight")![0].superclass, "Foo::Bar::Baz");
+  });
+
   it("defines methods for attr_reader/writer/accessor symbols with docs", () => {
     const ws = new Workspace(ruby);
     ws.indexFile(
@@ -936,6 +961,9 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
         "class HostSemi",
         "  include (Shown); ::A",
         "end",
+        "class HostNest",
+        "  include (A::B) ::B",
+        "end",
         "",
       ].join("\n"),
     );
@@ -944,6 +972,7 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
     assertEquals(ws.defs.get("HostPair")![0].includes, ["A::B", "C::D"]);
     assertEquals(ws.defs.get("HostComma")![0].includes, ["Shown", "::A"]);
     assertEquals(ws.defs.get("HostSemi")![0].includes, ["Shown"]);
+    assertEquals(ws.defs.get("HostNest")![0].includes, ["A::B::B"]);
   });
 
   it("records (self).include and (self).extend (self)", () => {

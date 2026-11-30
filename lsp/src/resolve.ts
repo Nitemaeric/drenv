@@ -409,7 +409,8 @@ export const openedPath = (owner: Node): string | null => {
   return joinSpaced(prev, name) ?? direct;
 };
 
-/** Superclass expression. `(Bar) ::Baz` and `((Bar)) ::Baz` are `Bar::Baz`.
+/** Superclass expression. `(Bar) ::Baz` and `(Foo::Bar) ::Baz` are those
+ * paths. The `::` inside `(Foo::Bar)` is not the spaced separator.
  * `(Bar); ::Baz` keeps the superclass `Bar`. */
 export const superclassPath = (classNode: Node): string | null => {
   const superNode = classNode.childForFieldName("superclass");
@@ -418,7 +419,7 @@ export const superclassPath = (classNode: Node): string | null => {
   const inside = joinSpaced(left, superNode.namedChild(1));
   if (inside) return inside;
   const direct = constantPath(left);
-  if (!direct || superNode.text.includes("::")) return direct;
+  if (!direct) return null;
   const body = classNode.childForFieldName("body")?.namedChild(0);
   const right = body?.type === "scope_resolution" ? body : null;
   return joinSpaced(left, right) ?? direct;

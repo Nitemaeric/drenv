@@ -537,6 +537,47 @@ describe("definition", () => {
       "**Bar::Baz#from_baz**",
     );
   });
+
+  it("inherits ping through class Host < (Foo::Bar) ::Baz", () => {
+    const src = [
+      "module Foo",
+      "  class Bar",
+      "    def ping",
+      "    end",
+      "    class Baz",
+      "      def ping",
+      "      end",
+      "    end",
+      "  end",
+      "end",
+      "class Host < (Foo::Bar) ::Baz",
+      "  def tick",
+      "    ping",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "nest-super.rb": src });
+    const lines = src.split("\n");
+    const bazPing = lines.findIndex((line, i) =>
+      line.trim() === "def ping" &&
+      lines.slice(0, i).some((prev) => prev.includes("class Baz"))
+    );
+    const call = lines.findIndex((line) => line.trim() === "ping");
+    const file = uri("nest-super.rb");
+    assertEquals(
+      definition(ctx, file, at(src, "ping", call)).map((loc) =>
+        loc.range.start.line
+      ),
+      [bazPing],
+    );
+    assertStringIncludes(
+      (hover(ctx, file, at(src, "ping", call)) as {
+        contents?: { value?: string };
+      })?.contents?.value ?? "",
+      "**Foo::Bar::Baz#ping**",
+    );
+  });
 });
 
 describe("references", () => {
