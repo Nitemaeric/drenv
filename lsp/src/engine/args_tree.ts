@@ -32,25 +32,66 @@ const CHAIN_ANNOTATION = /\(`(args[^`]*)`\)/;
 
 // A heading whose only backtick is the chain itself: `` `args.inputs.touch` ``.
 const FULL_PATH = /^args(?:\.[\w?!]+)+$/;
+const PART = /^[a-z_][\w?!]*$/;
+
+const normalize = (token: string): string => token.trim().replace(/,+$/g, "");
+
+// Every `(a|b)` group, cartesian product. Empty pieces and spaces do not
+// invent names (`||`, `a | b`). A group that is not an alternation fails.
+const expandGroups = (token: string): string[] | null => {
+  const chunks: string[] = [];
+  const groups: string[][] = [];
+  let last = 0;
+  for (const m of token.matchAll(/\(([^)]*)\)/g)) {
+    if (!m[1].includes("|")) return null;
+    const parts = m[1].split("|");
+    if (parts.length < 2 || parts.some((p) => !PART.test(p))) return null;
+    chunks.push(token.slice(last, m.index));
+    groups.push(parts);
+    last = m.index + m[0].length;
+  }
+  if (groups.length === 0) return null;
+  chunks.push(token.slice(last));
+  let acc = [""];
+  for (let i = 0; i < groups.length; i++) {
+    const next: string[] = [];
+    for (const base of acc) {
+      for (const part of groups[i]) next.push(`${base}${chunks[i]}${part}`);
+    }
+    acc = next;
+  }
+  return acc.map((s) => `${s}${chunks[chunks.length - 1]}`);
+};
+
+const pathTokens = (text: string): string[] => {
+  const out: string[] = [];
+  for (const m of text.matchAll(/`([^`]+)`/g)) out.push(m[1]);
+  for (const m of text.matchAll(/\*\*([^*]+)\*\*/g)) out.push(m[1]);
+  return out;
+};
 
 const fullPaths = (text: string): string[] => {
   const keys: string[] = [];
-  for (const m of text.matchAll(/`([^`]+)`/g)) {
-    const token = m[1].trim();
-    if (FULL_PATH.test(token)) keys.push(token);
+  for (const raw of pathTokens(text)) {
+    const token = normalize(raw);
+    if (FULL_PATH.test(token)) {
+      keys.push(token);
+      continue;
+    }
+    if (!token.includes("args") || !token.includes("(")) continue;
+    for (const key of expandChain(token)) {
+      const cleaned = normalize(key);
+      if (FULL_PATH.test(cleaned)) keys.push(cleaned);
+    }
   }
   return keys;
 };
 
-// `(left|right)_analog` → left_analog, right_analog. The raw token is not a
-// member (`leadingIdent` stays null); only clean identifiers are registered.
+// `(left|right)_analog` → left_analog, right_analog.
+// `(left|right)_(x|y)` expands both groups. `||` and spaces invent nothing.
 const alternationNames = (token: string): string[] | null => {
-  const m = token.match(/^(.*?)\(([^)]+)\)(.*)$/);
-  if (!m || !m[2].includes("|")) return null;
-  const names = m[2].split("|").map((part) => `${m[1]}${part}${m[3]}`);
-  if (names.length < 2 || names.some((n) => !/^[a-z_][\w?!]*$/.test(n))) {
-    return null;
-  }
+  const names = expandGroups(token);
+  if (!names || names.some((n) => !PART.test(n))) return null;
   return names;
 };
 
@@ -58,17 +99,26 @@ const membersOf = (headingText: string): string[] => {
   const names: string[] = [];
   for (const m of headingText.matchAll(/`([^`]+)`/g)) {
     const token = m[1].trim();
-    if (FULL_PATH.test(token)) continue;
+    if (FULL_PATH.test(normalize(token))) continue;
     const alt = alternationNames(token);
     if (alt) {
       names.push(...alt);
       continue;
     }
+    // A failed alternation must not fall through to a prefix like `key_`.
+    if (token.includes("|")) continue;
     const name = leadingIdent(token);
     if (name && name !== "args") names.push(name);
   }
   return names;
 };
+
+// A heading that tried to name an `args.*` chain and did not parse. Leaving
+// the previous chain open would attach the following members to it.
+const looksLikeChain = (text: string): boolean =>
+  /`[^`]*\bargs\./.test(text) ||
+  /\*\*[^*]*\bargs\./.test(text) ||
+  /\(`\s*args\./.test(text);
 
 type MemberDocs = Map<string, string>; // member name -> doc (may be empty)
 
@@ -80,21 +130,23 @@ const parentOf = (chain: string): string => {
 const leafOf = (chain: string): string =>
   chain.slice(chain.lastIndexOf(".") + 1);
 
-/** Expand the two variadic annotation forms shipped in the docs
- * (`controller_(one-four)`, `key_(down|up|held)`). An unrecognized parenthetical
- * keeps the literal token and logs — the derivation degrades, never guesses. */
+/** Expand the variadic annotation forms shipped in the docs
+ * (`controller_(one-four)`, `key_(down|up|held)`, `(left|right)_(x|y)`).
+ * An unrecognized parenthetical keeps the literal token and logs — the
+ * derivation degrades, never guesses. `||` and spaces are not split. */
 export function expandChain(expr: string): string[] {
   const m = expr.match(/^(.*?)\(([^)]+)\)(.*)$/);
   if (!m) return [expr];
   const [, prefix, group, suffix] = m;
-  let options: string[];
-  if (group === "one-four") options = ["one", "two", "three", "four"];
-  else if (group.includes("|")) options = group.split("|");
-  else {
-    console.error(`drenv lsp: unrecognized args chain annotation \`${expr}\``);
-    return [expr];
+  if (group === "one-four") {
+    return ["one", "two", "three", "four"].map((o) => `${prefix}${o}${suffix}`);
   }
-  return options.map((o) => `${prefix}${o}${suffix}`);
+  if (expr.includes("|")) {
+    const names = expandGroups(expr);
+    if (names) return names;
+  }
+  console.error(`drenv lsp: unrecognized args chain annotation \`${expr}\``);
+  return [expr];
 }
 
 const readArgsAccessors = async (dir: string): Promise<string[]> => {
@@ -163,7 +215,7 @@ export async function buildArgsChains(
     for (const h of parseHeadings(text)) {
       const ann = h.text.match(CHAIN_ANNOTATION);
       if (ann) {
-        const keys = expandChain(ann[1]);
+        const keys = expandChain(normalize(ann[1]));
         const prose = firstProse(h.body);
         current = [];
         for (const key of keys) {
@@ -186,6 +238,10 @@ export async function buildArgsChains(
             current.push(key);
           }
         }
+        continue;
+      }
+      if (looksLikeChain(h.text)) {
+        current = [];
         continue;
       }
       if (current.length === 0) continue;

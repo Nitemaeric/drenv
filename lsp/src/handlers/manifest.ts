@@ -97,7 +97,8 @@ const typeName = (v: unknown): string =>
 
 const checkType = (
   lines: string[],
-  section: Section,
+  section: Section | undefined,
+  fallback: Range,
   key: string,
   value: unknown,
   out: unknown[],
@@ -107,11 +108,8 @@ const checkType = (
     ? Array.isArray(value) && value.every((e) => typeof e === "string")
     : typeof value === "string";
   if (ok) return;
-  const line = keyLine(lines, section, key);
-  const range = line === -1 ? lineRange(lines, section.header) : lineRange(
-    lines,
-    Math.max(line, 0),
-  );
+  const line = section ? keyLine(lines, section, key) : -1;
+  const range = line === -1 ? fallback : lineRange(lines, Math.max(line, 0));
   out.push(diag(
     range,
     1,
@@ -142,7 +140,7 @@ const checkTable = (
       ));
       continue;
     }
-    if (section) checkType(lines, section, key, value, out);
+    checkType(lines, section, fallback, key, value, out);
   }
 };
 
@@ -159,7 +157,8 @@ export function manifestDiagnostics(text: string): unknown[] {
     const message = e instanceof Error ? e.message : String(e);
     const m = message.match(/line (\d+),\s*column (\d+)/i);
     const line = m ? Math.max(Number(m[1]) - 1, 0) : 0;
-    const char = m ? Math.max(Number(m[2]) - 1, 0) : 0;
+    // `@std/toml` columns are already 0-based (`column 0` is a real position).
+    const char = m ? Math.max(Number(m[2]), 0) : 0;
     const end = (lines[line] ?? "").length;
     return [diag(
       { start: { line, character: char }, end: { line, character: end } },

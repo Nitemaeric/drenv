@@ -16,9 +16,28 @@ export const definition = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
     row: pos.line,
     column: pos.character,
   });
-  if (node?.type === "constant" && node.parent?.type !== "scope_resolution") {
-    const def = resolver.resolveConst(word, resolver.enclosingNamespace(node));
-    return def ? [{ uri: def.uri, range: def.range }] : [];
+  if (node?.type === "constant") {
+    const parent = node.parent;
+    // `A::QUX` and the `Bar` of `class Foo::Bar` (stored under `Foo::Bar`)
+    // resolve as the whole path. A bare constant stays lexical. The left-hand
+    // scope of a path keeps the old homonym lookup.
+    if (
+      parent?.type === "scope_resolution" &&
+      parent.childForFieldName("name")?.id === node.id
+    ) {
+      const def = resolver.resolveConst(
+        parent.text,
+        resolver.enclosingNamespace(node),
+      );
+      return def ? [{ uri: def.uri, range: def.range }] : [];
+    }
+    if (parent?.type !== "scope_resolution") {
+      const def = resolver.resolveConst(
+        word,
+        resolver.enclosingNamespace(node),
+      );
+      return def ? [{ uri: def.uri, range: def.range }] : [];
+    }
   }
 
   const found = ws.defs.get(word) ?? [];
@@ -54,7 +73,15 @@ const receiverNarrow = (
     : null;
   const recv = call?.childForFieldName("receiver");
   if (!recv) return null;
-  const cls = resolver.receiverType(uri, recv)?.class;
+  // `Foo::Bar.baz` — receiverType does not type a scope path. A bare
+  // `Factory.build` stays unresolved here so an ambiguous name is unchanged.
+  let cls = resolver.receiverType(uri, recv)?.class;
+  if (!cls && recv.type === "scope_resolution") {
+    cls = resolver.resolveConstName(
+      recv.text,
+      resolver.enclosingNamespace(recv),
+    ) ?? undefined;
+  }
   if (!cls) return null;
   const chain = new Set([
     ...resolver.methodsOf(cls),

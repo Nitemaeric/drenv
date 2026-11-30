@@ -36,14 +36,25 @@ const isManifest = (uri: string) => basename(fromFileUrl(uri)) === "drenv.toml";
 // Apply LSP contentChanges to a plain string (manifest buffers stay out of the
 // tree-sitter overlay). JS string indices are UTF-16 code units, matching the
 // LSP position encoding we negotiate.
-const offsetAt = (text: string, pos: Pos): number => {
+export /** Index of the next `\n` or `\r`. A column must not land past that break. */
+const lineBreak = (text: string, from: number): number => {
+  const nl = text.indexOf("\n", from);
+  const cr = text.indexOf("\r", from);
+  if (nl === -1) return cr;
+  if (cr === -1) return nl;
+  return Math.min(nl, cr);
+};
+
+export const offsetAt = (text: string, pos: Pos): number => {
   let offset = 0;
   for (let line = 0; line < pos.line; line++) {
-    const nl = text.indexOf("\n", offset);
-    if (nl === -1) return text.length;
-    offset = nl + 1;
+    const br = lineBreak(text, offset);
+    if (br === -1) return text.length;
+    offset = text[br] === "\r" && text[br + 1] === "\n" ? br + 2 : br + 1;
   }
-  return Math.min(offset + pos.character, text.length);
+  const br = lineBreak(text, offset);
+  const lineEnd = br === -1 ? text.length : br;
+  return Math.min(offset + pos.character, lineEnd);
 };
 
 // deno-lint-ignore no-explicit-any
@@ -83,6 +94,7 @@ export default async function lsp() {
 
   let ctx: Ctx | null = null;
   let dormant = false;
+  let initialized = false;
   let shutdownReceived = false;
   let roots: string[] = [];
   let indexedRoots = new Set<string>();
@@ -107,6 +119,7 @@ export default async function lsp() {
     });
 
   const initialize = async (id: number | string, params: any) => {
+    initialized = true;
     const root = params.rootUri
       ? fromFileUrl(params.rootUri)
       : params.rootPath ?? Deno.cwd();
@@ -266,6 +279,15 @@ export default async function lsp() {
       return;
     }
 
+    // LSP: a request before `initialize` is ServerNotInitialized (-32002).
+    // A notification (no id) is dropped. `exit` and `shutdown` are handled above.
+    if (!initialized && method !== "initialize") {
+      if (id !== undefined) {
+        await conn.error(id, -32002, "server not initialized");
+      }
+      return;
+    }
+
     if (dormant) {
       if (id !== undefined) await conn.respond(id, null);
       return;
@@ -284,31 +306,41 @@ export default async function lsp() {
       case "textDocument/didOpen": {
         const uri = params.textDocument.uri;
         if (isToml(uri)) {
-          if (!isManifest(uri)) return; // other toml ignored silently
-          tomlDocs.set(uri, params.textDocument.text);
-          return publishManifest(uri);
+          if (isManifest(uri)) {
+            tomlDocs.set(uri, params.textDocument.text);
+            await publishManifest(uri);
+          }
+        } else {
+          openUris.add(uri);
+          ctx?.ws.indexFile(uri, params.textDocument.text);
+          await publishDiagnostics(uri);
         }
-        openUris.add(uri);
-        ctx?.ws.indexFile(uri, params.textDocument.text);
-        return publishDiagnostics(uri);
+        // These are notifications. A client that sends an id still needs a reply.
+        if (id !== undefined) await conn.respond(id, null);
+        return;
       }
 
       case "textDocument/didChange": {
         const uri = params.textDocument.uri;
         const changes = params.contentChanges;
         if (isToml(uri)) {
-          if (!isManifest(uri)) return;
-          tomlDocs.set(uri, applyTextChanges(tomlDocs.get(uri) ?? "", changes));
-          return publishManifest(uri);
-        }
-        if (ctx) {
+          if (isManifest(uri)) {
+            tomlDocs.set(
+              uri,
+              applyTextChanges(tomlDocs.get(uri) ?? "", changes),
+            );
+            await publishManifest(uri);
+          }
+        } else if (ctx) {
           if (changes.length === 1 && changes[0].range === undefined) {
             ctx.ws.indexFile(uri, changes[0].text); // full-text fallback
           } else {
             ctx.ws.applyEdits(uri, changes);
           }
+          await publishDiagnostics(uri);
         }
-        return publishDiagnostics(uri);
+        if (id !== undefined) await conn.respond(id, null);
+        return;
       }
 
       case "textDocument/didClose": {
@@ -320,9 +352,11 @@ export default async function lsp() {
               diagnostics: [],
             });
           }
-          return;
+        } else {
+          await didClose(uri);
         }
-        return didClose(uri);
+        if (id !== undefined) await conn.respond(id, null);
+        return;
       }
 
       case "workspace/didChangeWatchedFiles":

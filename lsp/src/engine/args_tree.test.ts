@@ -32,6 +32,25 @@ describe("args_tree.expandChain", () => {
       "args.inputs.foo_(weird)",
     ]);
   });
+
+  it("expands every alternation group", () => {
+    assertEquals(expandChain("(left|right)_(x|y)"), [
+      "left_x",
+      "left_y",
+      "right_x",
+      "right_y",
+    ]);
+    assertEquals(expandChain("(left|right)_analog"), [
+      "left_analog",
+      "right_analog",
+    ]);
+  });
+
+  it("does not invent names for empty or spaced alternations", () => {
+    assertEquals(expandChain("(left||right)_analog"), ["(left||right)_analog"]);
+    assertEquals(expandChain("(left | right)_stick"), ["(left | right)_stick"]);
+    assertEquals(expandChain("key_(||)"), ["key_(||)"]);
+  });
 });
 
 describe("args_tree.buildArgsChains", () => {
@@ -226,6 +245,77 @@ describe("args_tree.buildArgsChains", () => {
     );
     assert(labels(chains, "args.inputs").includes("touch"));
     assert(labels(chains, "args.inputs.touch").includes("x"));
+    await Deno.remove(d, { recursive: true });
+  });
+
+  it("registers comma and bold paths and closes a failed chain", async () => {
+    const d = await Deno.makeTempDir({ prefix: "drenv-args-path-" });
+    await ensureDir(join(d, "docs", "api"));
+    await Deno.writeTextFile(
+      join(d, "docs", "api", "inputs.md"),
+      [
+        "# Inputs (`args.inputs`)",
+        "",
+        "## Keyboard (`args.inputs.keyboard`)",
+        "",
+        "### `key_down`",
+        "",
+        "Keys.",
+        "",
+        "## `args.not a path`",
+        "",
+        "### `leaked`",
+        "",
+        "Should not attach.",
+        "",
+        "## `args.inputs.touch,`",
+        "",
+        "### `x`",
+        "",
+        "Touch x.",
+        "",
+        "## **args.inputs.mouse**",
+        "",
+        "### `y`",
+        "",
+        "Mouse y.",
+        "",
+        "## Sticks (`args.inputs.controller_one`)",
+        "",
+        "### `(left|right)_(x|y)`",
+        "",
+        "### `(left|right)_analog`",
+        "",
+        "### `(left||right)_analog`",
+        "",
+        "### `(left | right)_stick`",
+        "",
+        "### `key_(||)`",
+        "",
+      ].join("\n"),
+    );
+    const chains = await buildArgsChains(d);
+    assert(labels(chains, "args.inputs").includes("touch"));
+    assert(labels(chains, "args.inputs").includes("mouse"));
+    assert(labels(chains, "args.inputs.touch").includes("x"));
+    assert(!labels(chains, "args.inputs.keyboard").includes("x"));
+    assert(labels(chains, "args.inputs.mouse").includes("y"));
+    assert(!labels(chains, "args.inputs.keyboard").includes("leaked"));
+    assert(!labels(chains, "args.inputs.touch").includes("leaked"));
+    assert(!labels(chains, "args.inputs.mouse").includes("leaked"));
+    const sticks = labels(chains, "args.inputs.controller_one");
+    for (const name of ["left_x", "left_y", "right_x", "right_y"]) {
+      assert(sticks.includes(name), sticks.join(","));
+    }
+    assert(sticks.includes("left_analog"), sticks.join(","));
+    assert(sticks.includes("right_analog"), sticks.join(","));
+    for (const name of ["_analog", "key_", "left", "right", "stick"]) {
+      assert(!sticks.includes(name), `invented ${name}: ${sticks.join(",")}`);
+    }
+    assert(
+      !sticks.some((n) => n.includes(" ") || n.includes("|")),
+      sticks.join(","),
+    );
     await Deno.remove(d, { recursive: true });
   });
 });

@@ -14,8 +14,10 @@ import {
 import type { Ctx } from "./ctx.ts";
 
 // Label keys (`anchor_x:`) surface without a colon; hash-rocket symbol keys
-// (`:anchor_x =>`) carry a leading one. Strip both so lookups match param names.
-const normKey = (text: string) => text.replace(/^:/, "").replace(/:$/, "");
+// (`:anchor_x =>`) carry a leading one. Quoted keys (`"anchor_x":`) keep their
+// quotes on the string node. Strip all three so lookups match param names.
+const normKey = (text: string) =>
+  text.replace(/^:/, "").replace(/:$/, "").replace(/^["']|["']$/g, "");
 
 export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   const tree = ctx.ws.fileTree(uri);
@@ -59,12 +61,16 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
         // `Geometry.angle_to(...)` runs the class method.
         const entry = matches.find((e) => e.singleton) ?? matches[0];
         const argsNode = node.childForFieldName("arguments");
-        if (entry?.params && argsNode) {
+        // Paren-less `Geometry.dot` and `Geometry.dot { }` have no argument
+        // list. A block is not a positional. `*xs` is not one positional
+        // either; `**opts` stays a keyword forwarder and is not counted.
+        if (entry?.params) {
           const all: Node[] = [];
           let hashSplat = false;
-          for (let i = 0; i < argsNode.namedChildCount; i++) {
-            const child = argsNode.namedChild(i)!;
+          for (let i = 0; i < (argsNode?.namedChildCount ?? 0); i++) {
+            const child = argsNode!.namedChild(i)!;
             if (child.type === "block_argument") continue;
+            if (child.type === "splat_argument") continue;
             // `**opts` forwards unknown keywords: it is neither positional nor
             // a checkable kwarg, so it suppresses both counts below.
             if (child.type === "hash_splat_argument") {
@@ -73,6 +79,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             }
             all.push(child);
           }
+          const anchor = argsNode ?? method;
 
           const keywords = entry.params.filter((p) =>
             p.kind === "keyword" || p.kind === "keyword_optional"
@@ -137,7 +144,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
               ? `${required}`
               : `${required}..${positionalParams.length}`;
             out.push({
-              range: nodeRange(argsNode),
+              range: nodeRange(anchor),
               severity: 2,
               source: "drenv",
               message: `${receiver!.text}.${method.text} expects ${expected} ` +
@@ -180,7 +187,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
               );
             if (missingRequired.length > 0) {
               out.push({
-                range: nodeRange(argsNode),
+                range: nodeRange(anchor),
                 severity: 2,
                 source: "drenv",
                 message: `${receiver!.text}.${method.text} is missing ` +

@@ -1,8 +1,38 @@
 import { fromFileUrl } from "@std/path";
 
+import type { Resolver } from "../resolve.ts";
 import { CORE_CLASSES, literalCoreClass } from "../resolve.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
+
+// The def's own comment wins. Otherwise the nearest ancestor method of the
+// same name and singleton bit. Tags stay on the ancestor; only the comment
+// is read at query time.
+const commentFor = (
+  resolver: Resolver,
+  def: Def,
+): { text: string; container: string } | undefined => {
+  if (def.doc) return { text: def.doc, container: def.container ?? "" };
+  if (def.kind !== "method" || !def.name || !def.container) return undefined;
+  for (
+    const other of resolver.methodsOf(def.container, {
+      singleton: !!def.singleton,
+    })
+  ) {
+    if (other === def || other.name !== def.name || !other.doc) continue;
+    // Same class first (a reopen's comment), then the nearest ancestor.
+    return { text: other.doc, container: other.container ?? "" };
+  }
+  return undefined;
+};
+
+const nearestDefs = (resolver: Resolver, cls: string, found: Def[]): Def[] => {
+  for (const ns of resolver.ancestors(cls)) {
+    const hits = found.filter((f) => f.container === ns);
+    if (hits.length > 0) return hits;
+  }
+  return found;
+};
 
 export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const { ws, resolver, yard, engine } = ctx;
@@ -107,17 +137,17 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
         const inChain = (ws.defs.get(word) ?? []).filter((f) =>
           f.kind === "method" && chain.has(f.container ?? "")
         );
-        const names = [...new Set(inChain.map((f) => qualifiedName(f, word)))];
-        if (names.length === 1) {
-          const files = [...new Set(inChain.map((f) => rel(f.uri)))];
-          const documented = inChain.find((f) => f.doc);
+        const nearest = nearestDefs(resolver, cls, inChain);
+        const names = [...new Set(nearest.map((f) => qualifiedName(f, word)))];
+        if (names.length === 1 && nearest[0]) {
+          const files = [...new Set(nearest.map((f) => rel(f.uri)))];
+          const doc = commentFor(
+            resolver,
+            nearest.find((f) => f.doc) ?? nearest[0],
+          );
           return md(
             `**${names[0]}** — defined in ${files.slice(0, 3).join(", ")}` +
-              (documented?.doc
-                ? `\n\n---\n\n${
-                  yard.render(documented.doc, documented.container ?? "")
-                }`
-                : ""),
+              (doc ? `\n\n---\n\n${yard.render(doc.text, doc.container)}` : ""),
           );
         }
       }
@@ -137,11 +167,10 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
       pos.character <= f.range.end.character
     );
     if (at) {
+      const doc = commentFor(resolver, at);
       return md(
         `**${qualified(at)}** — defined in ${rel(at.uri)}` +
-          (at.doc
-            ? `\n\n---\n\n${yard.render(at.doc, at.container ?? "")}`
-            : ""),
+          (doc ? `\n\n---\n\n${yard.render(doc.text, doc.container)}` : ""),
       );
     }
 
@@ -181,10 +210,15 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
         (files.length > 3 ? ` (+${files.length - 3} more)` : "");
       const documented = candidates.find((f) => f.doc);
       const docs = [...new Set(candidates.map((f) => f.doc).filter(Boolean))];
+      const inherited = docs.length === 0 && candidates[0]
+        ? commentFor(resolver, candidates[0])
+        : undefined;
       return md(
         `**${names[0]}** — defined in ${where}` +
           (docs.length === 1
             ? `\n\n---\n\n${yard.render(docs[0]!, documented?.container ?? "")}`
+            : inherited
+            ? `\n\n---\n\n${yard.render(inherited.text, inherited.container)}`
             : ""),
       );
     }

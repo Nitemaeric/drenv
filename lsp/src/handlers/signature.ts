@@ -1,4 +1,4 @@
-import { CORE_CLASSES } from "../resolve.ts";
+import { CORE_CLASSES, enclosingMethod } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { ApiEntry, Def, Pos, YardSig } from "../types.ts";
 import { typeArms } from "../yard.ts";
@@ -22,28 +22,90 @@ const entryFor = (
 const beforeOrAt = (a: Pos, row: number, column: number): boolean =>
   row < a.line || (row === a.line && column <= a.character);
 
+const callFrom = (start: Node | null): Node | null => {
+  let node = start;
+  while (node && node.type !== "call") node = node.parent;
+  return node;
+};
+
+// The comma between arguments belongs to the call that owns that argument
+// list. `p.foo(p.bar(1, 2),| 3)` is `foo`, not the inner `bar`.
+const commaCall = (start: Node | null): Node | null =>
+  start?.type === "," ? callFrom(start) : null;
+
+/** `recv.name = …` / `recv.name=(…)` is the writer `name=`. */
+const isSetterAssign = (call: Node): boolean => {
+  const parent = call.parent;
+  if (parent?.type !== "assignment") return false;
+  if (parent.childForFieldName("left")?.id !== call.id) return false;
+  for (let i = 0; i < parent.childCount; i++) {
+    if (parent.child(i)!.text === "=") return true;
+  }
+  return false;
+};
+
+const onNode = (node: Node, pos: Pos): boolean =>
+  node.startPosition.row === pos.line &&
+  pos.character >= node.startPosition.column &&
+  pos.character < node.endPosition.column;
+
+const engineSingletonOnly = (
+  ctx: Ctx,
+  receiver: string,
+  method: string,
+): boolean => {
+  const matches = ctx.engine.api.get(receiver)?.filter((e) =>
+    e.label === method
+  );
+  return !!matches?.length && matches.every((e) => e.singleton);
+};
+
 export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return null;
 
-  let node: Node | null = tree.rootNode.descendantForPosition({
-    row: pos.line,
-    column: Math.max(0, pos.character - 1),
-  });
-  while (node && node.type !== "call") node = node.parent;
+  const at = (column: number): Node | null =>
+    tree.rootNode.descendantForPosition({
+      row: pos.line,
+      column: Math.max(0, column),
+    });
+  const here = at(pos.character);
+  const prev = at(pos.character - 1);
+  const node = commaCall(here) ?? commaCall(prev) ?? callFrom(prev);
   if (!node) return null;
+
+  const methodNode = node.childForFieldName("method");
+  if (methodNode?.type === "super") {
+    return superSignature(ctx, uri, node, pos);
+  }
 
   const receiverNode = node.childForFieldName("receiver");
   const receiver = receiverNode?.text;
-  const method = node.childForFieldName("method")?.text;
+  let method = methodNode?.text;
   if (!receiverNode || !receiver || !method) return null;
+  // Cursor on `mp` in `unit.mp=(1)` signs the writer. Cursor on `=` is outside
+  // the method token, so it may still see the reader.
+  if (
+    isSetterAssign(node) && methodNode && onNode(methodNode, pos) &&
+    !method.endsWith("=")
+  ) {
+    method = `${method}=`;
+  }
 
   // Direct engine receiver (Geometry, args.*, …), else one-hop typed variable.
   // An engine entry wins unchanged: no YARD types and no arrow.
   let entry = entryFor(ctx, receiver, method, true);
   if (!entry && receiverNode) {
     const cls = ctx.resolver.receiverType(uri, receiverNode)?.class;
-    if (cls) entry = entryFor(ctx, cls, method, false);
+    if (cls) {
+      const picked = entryFor(ctx, cls, method, false);
+      // A typed variable is an instance. An engine singleton-only method must
+      // not hide a user instance method of the same name. When the engine has
+      // both, the instance wrapper (picked above) still wins.
+      const userInstance = engineSingletonOnly(ctx, cls, method) &&
+        !!ctx.resolver.nearestMethod(cls, method);
+      if (picked && !userInstance) entry = picked;
+    }
   }
   if (entry?.params?.length) {
     const active = activeIndex(node, pos);
@@ -106,6 +168,77 @@ const pieceOf = (
   type: string | undefined,
 ): string => type ? `${name}: ${formatType(type)}` : label;
 
+const renderUser = (
+  ctx: Ctx,
+  target: Def,
+  call: Node,
+  pos: Pos,
+  head: string,
+  requireTypes: boolean,
+): unknown => {
+  const { resolver } = ctx;
+  const overloads = target.tags?.overloads ?? [];
+  let pieces: string[];
+  let ret: string | undefined;
+  if (overloads.length) {
+    const fit = overloads.filter((s) => fits(s, argCount(call)));
+    if (fit.length !== 1) return null;
+    const sig = fit[0]!;
+    pieces = sig.params.map((p) => pieceOf(p.name, p.label, p.type));
+    ret = sig.returns;
+    if (!ret && !sig.params.some((p) => p.type)) return null;
+  } else {
+    const ruby = target.rubyParams ?? [];
+    pieces = ruby.map((p) =>
+      pieceOf(p.name, p.label, resolver.paramType(target, p.name)?.type)
+    );
+    ret = resolver.returnType(target)?.type;
+    const typed = !!ret || ruby.some((p, i) => pieces[i] !== p.label);
+    if (requireTypes && !typed) return null;
+  }
+
+  const active = activeIndex(call, pos);
+  const arrow = ret ? ` → ${formatType(ret)}` : "";
+  const doc = target.doc
+    ? {
+      documentation: {
+        kind: "markdown",
+        value: ctx.yard.render(target.doc, target.container ?? ""),
+      },
+    }
+    : {};
+  return {
+    signatures: [{
+      label: `${head}(${pieces.join(", ")})${arrow}`,
+      ...doc,
+      parameters: pieces.map((label) => ({ label })),
+    }],
+    activeSignature: 0,
+    activeParameter: pieces.length === 0
+      ? 0
+      : Math.min(active, pieces.length - 1),
+  };
+};
+
+const superSignature = (
+  ctx: Ctx,
+  uri: string,
+  call: Node,
+  pos: Pos,
+): unknown => {
+  const method = enclosingMethod(call);
+  const nameNode = method?.childForFieldName("name");
+  if (!method || !nameNode) return null;
+  const def = (ctx.ws.defs.get(nameNode.text) ?? []).find((d) =>
+    d.uri === uri && d.kind === "method" &&
+    d.range.start.line === nameNode.startPosition.row &&
+    d.range.start.character === nameNode.startPosition.column
+  );
+  if (!def) return null;
+  // `super` forwards to the method we're in, typed or not.
+  return renderUser(ctx, def, call, pos, "super", false);
+};
+
 const userSignature = (
   ctx: Ctx,
   uri: string,
@@ -135,47 +268,5 @@ const userSignature = (
     if (new Set(found).size === 1) def = found[0];
   }
   if (!def) return null;
-  const target = def;
-
-  const overloads = target.tags?.overloads ?? [];
-  let pieces: string[];
-  let ret: string | undefined;
-  if (overloads.length) {
-    const fit = overloads.filter((s) => fits(s, argCount(call)));
-    if (fit.length !== 1) return null;
-    const sig = fit[0]!;
-    pieces = sig.params.map((p) => pieceOf(p.name, p.label, p.type));
-    ret = sig.returns;
-    if (!ret && !sig.params.some((p) => p.type)) return null;
-  } else {
-    const ruby = target.rubyParams ?? [];
-    pieces = ruby.map((p) =>
-      pieceOf(p.name, p.label, resolver.paramType(target, p.name)?.type)
-    );
-    ret = resolver.returnType(target)?.type;
-    const typed = !!ret || ruby.some((p, i) => pieces[i] !== p.label);
-    if (!typed) return null;
-  }
-
-  const active = activeIndex(call, pos);
-  const arrow = ret ? ` → ${formatType(ret)}` : "";
-  const doc = target.doc
-    ? {
-      documentation: {
-        kind: "markdown",
-        value: ctx.yard.render(target.doc, target.container ?? ""),
-      },
-    }
-    : {};
-  return {
-    signatures: [{
-      label: `${receiver}.${method}(${pieces.join(", ")})${arrow}`,
-      ...doc,
-      parameters: pieces.map((label) => ({ label })),
-    }],
-    activeSignature: 0,
-    activeParameter: pieces.length === 0
-      ? 0
-      : Math.min(active, pieces.length - 1),
-  };
+  return renderUser(ctx, def, call, pos, `${receiver}.${method}`, true);
 };

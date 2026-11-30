@@ -185,6 +185,88 @@ describe("definition", () => {
     assertEquals(out.length, 1);
     assertEquals(out[0].range.start.line, 1); // Main::Layout, not Conjuration's
   });
+
+  it("narrows Foo::Bar.baz to Bar and resolves A::QUX lexically", () => {
+    const src = [
+      "module Foo",
+      "  class Bar",
+      "    def baz",
+      "    end",
+      "  end",
+      "  def baz",
+      "  end",
+      "end",
+      "class Bar",
+      "  def baz",
+      "  end",
+      "end",
+      "def tick",
+      "  Foo::Bar.baz",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "q.rb": src });
+    const call = src.split("\n").findIndex((l) => l.includes("Foo::Bar.baz"));
+    const out = definition(ctx, uri("q.rb"), at(src, "baz", call));
+    assertEquals(out.length, 1);
+    assertEquals(out[0].range.start.line, 2);
+
+    const consts = [
+      "module A",
+      "  class QUX",
+      "  end",
+      "end",
+      "module B",
+      "  class QUX",
+      "  end",
+      "end",
+      "def tick",
+      "  A::QUX",
+      "end",
+      "",
+    ].join("\n");
+    const cctx = ctxOf({ "c.rb": consts });
+    const use = consts.split("\n").findIndex((l) => l.includes("A::QUX"));
+    const q = definition(cctx, uri("c.rb"), at(consts, "QUX", use));
+    assertEquals(q.length, 1);
+    assertEquals(q[0].range.start.line, 1);
+  });
+
+  it("finds class Foo::Bar from the Bar in its name", () => {
+    const src = [
+      "module Foo",
+      "end",
+      "class Bar",
+      "end",
+      "class Foo::Bar",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "b.rb": src });
+    const line = src.split("\n").findIndex((l) => l.includes("class Foo::Bar"));
+    const out = definition(ctx, uri("b.rb"), at(src, "Bar", line));
+    assertEquals(out.length, 1);
+    assertEquals(out[0].range.start.line, line);
+  });
+
+  it("leaves an ambiguous bare Factory.build unresolved to one def", () => {
+    const src = [
+      "class Factory",
+      "  def self.build",
+      "  end",
+      "end",
+      "class Other",
+      "  def self.build",
+      "  end",
+      "end",
+      "Factory.build",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "f.rb": src });
+    const line = src.split("\n").findIndex((l) => l.includes("Factory.build"));
+    const out = definition(ctx, uri("f.rb"), at(src, "build", line));
+    assertEquals(out.length, 2);
+  });
 });
 
 describe("references", () => {

@@ -66,7 +66,20 @@ export const extractParams = (method: Node): Param[] => {
   return params;
 };
 
-/** Collects the geometric attrs the method body reads off each parameter. */
+/** A block parameter list binds `name` (the default expression does not). */
+const blockBinds = (params: Node, name: string): boolean => {
+  for (let i = 0; i < params.namedChildCount; i++) {
+    const child = params.namedChild(i)!;
+    if (child.type === "identifier" && child.text === name) return true;
+    const id = child.childForFieldName("name");
+    if (id?.type === "identifier" && id.text === name) return true;
+  }
+  return false;
+};
+
+/** Collects the geometric attrs the method body reads off each parameter.
+ * `rect.x = 1` writes `.x`; it is not a read. A nested def and a block
+ * parameter that shadows the method parameter bind their own names. */
 const deriveShapes = (method: Node, params: Param[]) => {
   const body = method.childForFieldName("body");
   if (!body) return;
@@ -74,10 +87,43 @@ const deriveShapes = (method: Node, params: Param[]) => {
   const byName = new Map(params.map((p) => [p.name, new Set<string>()]));
   const reassigned = new Set<string>();
 
-  const scan = (n: Node) => {
+  const shadowed = (paramsNode: Node, hidden: Set<string>): Set<string> => {
+    const next = new Set(hidden);
+    for (const name of byName.keys()) {
+      if (!next.has(name) && blockBinds(paramsNode, name)) next.add(name);
+    }
+    return next;
+  };
+
+  const scan = (n: Node, hidden: Set<string>) => {
+    // A nested def's reads belong to that def, not this parameter list.
+    if (n.type === "method" || n.type === "singleton_method") return;
+
+    if (n.type === "block" || n.type === "do_block") {
+      const paramsNode = n.childForFieldName("parameters");
+      const inner = n.childForFieldName("body");
+      if (paramsNode) scan(paramsNode, hidden);
+      const next = paramsNode ? shadowed(paramsNode, hidden) : hidden;
+      if (inner) scan(inner, next);
+      return;
+    }
+
     if (n.type === "assignment") {
       const left = n.childForFieldName("left");
-      if (left?.type === "identifier") reassigned.add(left.text);
+      if (
+        left?.type === "identifier" && byName.has(left.text) &&
+        !hidden.has(left.text)
+      ) {
+        reassigned.add(left.text);
+      }
+      // `rect.x = 1` is a call on the left. Walking it would count a read.
+      if (left?.type === "call") {
+        const receiver = left.childForFieldName("receiver");
+        if (receiver) scan(receiver, hidden);
+        const right = n.childForFieldName("right");
+        if (right) scan(right, hidden);
+        return;
+      }
     }
     if (n.type === "call") {
       const receiver = n.childForFieldName("receiver");
@@ -85,15 +131,16 @@ const deriveShapes = (method: Node, params: Param[]) => {
       const argsNode = n.childForFieldName("arguments");
       if (
         receiver?.type === "identifier" && byName.has(receiver.text) &&
+        !hidden.has(receiver.text) &&
         attr && GEOM_ATTRS.has(attr.text) &&
         (!argsNode || argsNode.namedChildCount === 0)
       ) {
         byName.get(receiver.text)!.add(attr.text);
       }
     }
-    for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
+    for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!, hidden);
   };
-  scan(body);
+  scan(body, new Set());
 
   for (const param of params) {
     const attrs = byName.get(param.name);

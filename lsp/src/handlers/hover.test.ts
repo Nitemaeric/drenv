@@ -342,6 +342,64 @@ describe("hover — bare constant lexical lookup", () => {
   });
 });
 
+describe("hover — inherited comment", () => {
+  const SRC = [
+    "class Elder",
+    "  # Elder draws.",
+    "  # @param scale [Float] zoom",
+    "  def draw",
+    "  end",
+    "end",
+    "class Mid < Elder",
+    "  # Mid draws.",
+    "  def draw",
+    "  end",
+    "end",
+    "class Young < Mid",
+    "  def draw",
+    "  end",
+    "end",
+    "class Kid < Elder",
+    "  # Kid draws.",
+    "  def draw",
+    "  end",
+    "end",
+    "def boot",
+    "  young = Young.new",
+    "  young.draw",
+    "end",
+    "",
+  ].join("\n");
+
+  it("shows the nearest ancestor comment and keeps the child's own comment", () => {
+    const ctx = ctxOf({ "h.rb": SRC });
+    const youngLine = SRC.split("\n").findIndex((l, i) =>
+      SRC.split("\n")[i - 1] === "class Young < Mid" && l.includes("def draw")
+    );
+    const young = value(hover(ctx, uri("h.rb"), at(SRC, "draw", youngLine)));
+    assertStringIncludes(young, "**Young#draw**");
+    assertStringIncludes(young, "Mid draws.");
+    assert(!young.includes("Elder draws"));
+    const kidLine = SRC.split("\n").findIndex((l) => l.includes("Kid draws"));
+    const kidDef = SRC.split("\n").findIndex((l, i) =>
+      i > kidLine && l.includes("def draw")
+    );
+    const kid = value(hover(ctx, uri("h.rb"), at(SRC, "draw", kidDef)));
+    assertStringIncludes(kid, "**Kid#draw**");
+    assertStringIncludes(kid, "Kid draws.");
+    assert(!kid.includes("Elder draws"));
+    const callLine = SRC.split("\n").findIndex((l) => l.includes("young.draw"));
+    const call = value(hover(ctx, uri("h.rb"), at(SRC, "draw", callLine)));
+    assertStringIncludes(call, "**Young#draw**");
+    assertStringIncludes(call, "Mid draws.");
+    const stored = ctx.ws.defs.get("draw")!.find((d) =>
+      d.container === "Young"
+    );
+    assertEquals(stored?.doc, undefined);
+    assertEquals(stored?.tags, undefined);
+  });
+});
+
 describe("hover — misses", () => {
   it("returns null on whitespace", () => {
     const ctx = ctxOf({ "a.rb": FX });

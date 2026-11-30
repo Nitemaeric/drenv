@@ -4,7 +4,7 @@ import { assert, assertEquals } from "@std/assert";
 import { manifestCompletion, manifestDiagnostics } from "./manifest.ts";
 
 type Diag = {
-  range: { start: { line: number } };
+  range: { start: { line: number; character: number } };
   severity: number;
   message: string;
 };
@@ -86,6 +86,8 @@ describe("manifestDiagnostics", () => {
     assertEquals(out.length, 1);
     assertEquals(out[0].severity, 1);
     assertEquals(out[0].range.start.line, 0);
+    // `@std/toml` reports this as column 8, already 0-based.
+    assertEquals(out[0].range.start.character, 8);
   });
 
   it("maps a syntax error on a later line to that line", () => {
@@ -104,6 +106,14 @@ describe("manifestDiagnostics", () => {
   it("does not warn on a bare [dependencies] table with inline specs", () => {
     const out = diags('[dependencies]\nfoo = { github = "a/b" }\n');
     assertEquals(out, []);
+  });
+
+  it("flags a wrong type on an inline dependency", () => {
+    const out = diags("[dependencies]\nfoo = { github = 1 }\n");
+    assertEquals(out.length, 1);
+    assertEquals(out[0].severity, 1);
+    assert(out[0].message.includes("`github` must be a string"));
+    assertEquals(out[0].range.start.line, 1);
   });
 });
 

@@ -103,6 +103,80 @@ describe("extractParams", () => {
     );
     assertEquals(extractParams(method)[0].shape, undefined);
   });
+
+  it("does not count an attribute write as a read", async () => {
+    const ruby = await Ruby.init();
+    const method = firstMethod(
+      ruby,
+      [
+        "def f(rect)",
+        "  rect.x = 1",
+        "  rect.y",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(extractParams(method)[0].shape, ["y"]);
+  });
+
+  it("does not charge a nested def's reads to the outer parameter", async () => {
+    const ruby = await Ruby.init();
+    const method = firstMethod(
+      ruby,
+      [
+        "def f(rect)",
+        "  rect.x",
+        "  def inner",
+        "    rect.y",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(extractParams(method)[0].shape, ["x"]);
+  });
+
+  it("does not let a shadowing block parameter add to the method parameter", async () => {
+    const ruby = await Ruby.init();
+    const brace = firstMethod(
+      ruby,
+      [
+        "def f(rect)",
+        "  rect.x",
+        "  xs.each { |rect| rect.y }",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(extractParams(brace)[0].shape, ["x"]);
+    const block = firstMethod(
+      ruby,
+      [
+        "def f(rect)",
+        "  xs.each do |rect|",
+        "    rect.w",
+        "  end",
+        "  rect.h",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(extractParams(block)[0].shape, ["h"]);
+  });
+
+  it("still reads the method parameter from a block that binds another name", async () => {
+    const ruby = await Ruby.init();
+    const method = firstMethod(
+      ruby,
+      [
+        "def f(rect)",
+        "  xs.each { |other| rect.x }",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(extractParams(method)[0].shape, ["x"]);
+  });
 });
 
 describe("renderSignature", () => {

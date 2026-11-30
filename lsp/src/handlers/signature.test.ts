@@ -35,6 +35,12 @@ const GEOMETRY_RB = `module Geometry
 
     def angle_to start_point, end_point
     end
+
+    def solo engine_only
+    end
+
+    def lonely lonely_arg
+    end
   end
 end
 `;
@@ -217,5 +223,136 @@ describe("signatureHelp", () => {
     assertEquals(sig.signatures[0].label, "items.combine(other, weight)");
     assertEquals(sig.signatures[0].parameters.length, 2);
     assertEquals(sig.activeParameter, 0);
+  });
+
+  it("uses the outer call when the cursor is on the comma after an inner call", () => {
+    const src =
+      "def tick\n  Geometry.distance(Geometry.angle_to(1, 2), 3)\nend\n";
+    const uri = "file:///test/comma.rb";
+    ctx.ws.indexFile(uri, src);
+    const lineNo = 1;
+    const line = src.split("\n")[lineNo];
+    const outer: Sig = signatureHelp(ctx, uri, {
+      line: lineNo,
+      character: line.indexOf("),") + 1,
+    });
+    assert(outer);
+    assertEquals(
+      outer.signatures[0].label,
+      "Geometry.distance(point_one, point_two)",
+    );
+    const inner: Sig = signatureHelp(ctx, uri, {
+      line: lineNo,
+      character: line.indexOf("1,") + 1,
+    });
+    assert(inner);
+    assertEquals(
+      inner.signatures[0].label,
+      "Geometry.angle_to(start_point, end_point)",
+    );
+  });
+
+  it("signs super with the enclosing method", () => {
+    const src = [
+      "def f(a, b)",
+      "  super(a, b)",
+      "end",
+      "# @param [Integer] a",
+      "# @param [String] b",
+      "# @return [Unit]",
+      "def g(a, b)",
+      "  super(a, b)",
+      "end",
+      "",
+    ].join("\n");
+    const uri = "file:///test/super.rb";
+    ctx.ws.indexFile(uri, src);
+    const bareLine = src.split("\n").findIndex((l) => l.includes("super"));
+    const bare: Sig = signatureHelp(ctx, uri, {
+      line: bareLine,
+      character: src.split("\n")[bareLine].indexOf("(a") + 1,
+    });
+    assert(bare);
+    assertEquals(bare.signatures[0].label, "super(a, b)");
+    const typedLine = src.split("\n").findIndex((l, i) =>
+      i > bareLine && l.includes("super")
+    );
+    const typed: Sig = signatureHelp(ctx, uri, {
+      line: typedLine,
+      character: src.split("\n")[typedLine].indexOf("(a") + 1,
+    });
+    assert(typed);
+    assertEquals(
+      typed.signatures[0].label,
+      "super(a: Integer, b: String) → Unit",
+    );
+  });
+
+  it("signs the writer on mp and the reader on =", () => {
+    const src = [
+      "class Unit",
+      "  # @!attribute [rw] mp",
+      "  #   @return [Integer] mana",
+      "end",
+      "def tick",
+      "  unit = Unit.new",
+      "  unit.mp=(1)",
+      "end",
+      "",
+    ].join("\n");
+    const uri = "file:///test/writer.rb";
+    ctx.ws.indexFile(uri, src);
+    const lineNo = src.split("\n").findIndex((l) => l.includes("unit.mp="));
+    const line = src.split("\n")[lineNo];
+    const writer: Sig = signatureHelp(ctx, uri, {
+      line: lineNo,
+      character: line.indexOf("mp="),
+    });
+    assert(writer);
+    assertEquals(writer.signatures[0].label, "unit.mp=(mp) → Integer");
+    const reader: Sig = signatureHelp(ctx, uri, {
+      line: lineNo,
+      character: line.indexOf("="),
+    });
+    assert(reader);
+    assertEquals(reader.signatures[0].label, "unit.mp() → Integer");
+  });
+
+  it("keeps a user instance method ahead of an engine singleton-only method", () => {
+    const src = [
+      "class Geometry",
+      "  # @param [Integer] other",
+      "  def solo other",
+      "  end",
+      "  # @param [Integer] mine",
+      "  def angle_to mine",
+      "  end",
+      "end",
+      "def tick",
+      "  geo = Geometry.new",
+      "  geo.solo(1)",
+      "  geo.angle_to(1)",
+      "  geo.lonely(1)",
+      "end",
+      "",
+    ].join("\n");
+    const uri = "file:///test/typed_engine.rb";
+    ctx.ws.indexFile(uri, src);
+    const atCall = (needle: string) => {
+      const line = src.split("\n").findIndex((l) => l.includes(needle));
+      return signatureHelp(ctx, uri, {
+        line,
+        character: src.split("\n")[line].indexOf("(1") + 1,
+      }) as Sig;
+    };
+    const solo = atCall("geo.solo");
+    assert(solo);
+    assertEquals(solo.signatures[0].label, "geo.solo(other: Integer)");
+    const angle = atCall("geo.angle_to");
+    assert(angle);
+    assertEquals(angle.signatures[0].label, "geo.angle_to(other_point)");
+    const lonely = atCall("geo.lonely");
+    assert(lonely);
+    assertEquals(lonely.signatures[0].label, "geo.lonely(lonely_arg)");
   });
 });

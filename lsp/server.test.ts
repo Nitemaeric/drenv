@@ -4,11 +4,22 @@ import { assert, assertEquals } from "@std/assert";
 import { ensureDir } from "@std/fs";
 import { join, toFileUrl } from "@std/path";
 
-import { exitStatus } from "./server.ts";
+import { exitStatus, offsetAt } from "./server.ts";
 
 Deno.test("exit status is 1 before shutdown and 0 after", () => {
   assertEquals(exitStatus(false), 1);
   assertEquals(exitStatus(true), 0);
+});
+
+Deno.test("offsetAt clamps a column to the end of its line", () => {
+  assertEquals(offsetAt("hello\nworld", { line: 0, character: 100 }), 5);
+  assertEquals(offsetAt("hello\nworld", { line: 0, character: 2 }), 2);
+  assertEquals(offsetAt("ab\ncd\nef", { line: 1, character: 50 }), 5);
+  // Past the line stays before the break, including CR and CRLF.
+  assertEquals(offsetAt("ab\r\ncd", { line: 0, character: 100 }), 2);
+  assertEquals(offsetAt("ab\r\ncd", { line: 1, character: 0 }), 4);
+  assertEquals(offsetAt("ab\rcd", { line: 0, character: 100 }), 2);
+  assertEquals(offsetAt("ab\rcd", { line: 1, character: 1 }), 4);
 });
 
 const MAIN_TS = join(import.meta.dirname!, "..", "main.ts");
@@ -16,7 +27,11 @@ const MAIN_TS = join(import.meta.dirname!, "..", "main.ts");
 type Session = {
   // deno-lint-ignore no-explicit-any
   request: (method: string, params: unknown) => Promise<any>;
+  // deno-lint-ignore no-explicit-any
+  requestBody: (method: string, params: unknown, rid?: number) => Promise<any>;
   notify: (method: string, params: unknown) => Promise<void>;
+  // deno-lint-ignore no-explicit-any
+  responses: () => any[];
   close: () => Promise<void>;
 };
 
@@ -34,6 +49,8 @@ const openSession = (cwd: string): Session => {
   const decoder = new TextDecoder();
   let id = 1;
   let buf = new Uint8Array(0);
+  // deno-lint-ignore no-explicit-any
+  const inbound: any[] = [];
   // deno-lint-ignore no-explicit-any
   const waiting = new Map<number, (r: any) => void>();
 
@@ -66,29 +83,40 @@ const openSession = (cwd: string): Session => {
           decoder.decode(buf.slice(bodyStart, bodyStart + length)),
         );
         buf = buf.slice(bodyStart + length);
+        inbound.push(body);
         if (body.id !== undefined && body.method) {
           // Server→client request (registerCapability): a good client replies.
           send({ jsonrpc: "2.0", id: body.id, result: null });
         } else if (body.id !== undefined && waiting.has(body.id)) {
-          waiting.get(body.id)!(body.result);
+          waiting.get(body.id)!(body);
           waiting.delete(body.id);
         }
       }
     }
   })();
 
+  // deno-lint-ignore no-explicit-any
+  const requestBody = (
+    method: string,
+    params: unknown,
+    rid = id++,
+  ): Promise<any> => {
+    // deno-lint-ignore no-explicit-any
+    const promise = new Promise<any>((resolve, reject) => {
+      waiting.set(rid, resolve);
+      setTimeout(() => reject(new Error(`timeout: ${method}`)), 15000);
+    });
+    send({ jsonrpc: "2.0", id: rid, method, params });
+    return promise;
+  };
+
   return {
-    request: (method, params) => {
-      const rid = id++;
-      // deno-lint-ignore no-explicit-any
-      const promise = new Promise<any>((resolve, reject) => {
-        waiting.set(rid, resolve);
-        setTimeout(() => reject(new Error(`timeout: ${method}`)), 15000);
-      });
-      send({ jsonrpc: "2.0", id: rid, method, params });
-      return promise;
-    },
+    requestBody,
+    request: (method, params) =>
+      requestBody(method, params).then((body) => body.result),
     notify: (method, params) => send({ jsonrpc: "2.0", method, params }),
+    responses: () =>
+      inbound.filter((m) => m.id !== undefined && m.method === undefined),
     close: async () => {
       await send({ jsonrpc: "2.0", method: "exit", params: null });
       try {
@@ -314,6 +342,67 @@ Deno.test("indexes a DragonRuby engine unpacked in the workspace", async () => {
         labels.slice(0, 8).join(", ")
       })`,
     );
+
+    await sess.close();
+  } finally {
+    await Deno.remove(root, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("replies to requests and to notifications that carry an id", async () => {
+  const root = await Deno.makeTempDir({ prefix: "drenv-lsp-protocol-" });
+  try {
+    await ensureDir(join(root, "mygame", "app"));
+    const mainPath = join(root, "mygame", "app", "main.rb");
+    await Deno.writeTextFile(mainPath, "def tick args\nend\n");
+    const uri = toFileUrl(mainPath).href;
+    const doc = {
+      textDocument: {
+        uri,
+        languageId: "ruby",
+        version: 1,
+        text: "def tick args\nend\n",
+      },
+    };
+    const hover = {
+      textDocument: { uri },
+      position: { line: 0, character: 0 },
+    };
+
+    const sess = openSession(root);
+    const early = await sess.requestBody("textDocument/hover", hover, 0);
+    assertEquals(early.error?.code, -32002);
+    assertEquals(early.error?.message, "server not initialized");
+
+    const before = sess.responses().length;
+    await sess.notify("textDocument/didOpen", doc);
+    await beat();
+    assertEquals(sess.responses().length, before);
+
+    await sess.request("initialize", {
+      processId: null,
+      rootUri: toFileUrl(root).href,
+      capabilities: {},
+    });
+    await sess.notify("initialized", {});
+
+    assertEquals(await sess.request("textDocument/didOpen", doc), null);
+    assertEquals(
+      await sess.request("textDocument/didChange", {
+        textDocument: { uri, version: 2 },
+        contentChanges: [{ text: "def tick args\n  x = 1\nend\n" }],
+      }),
+      null,
+    );
+    assertEquals(
+      await sess.request("textDocument/didClose", { textDocument: { uri } }),
+      null,
+    );
+
+    const quiet = sess.responses().length;
+    await sess.notify("textDocument/didOpen", doc);
+    await beat();
+    assertEquals(sess.responses().length, quiet);
 
     await sess.close();
   } finally {
