@@ -9,6 +9,7 @@ import {
 import { ensureDir, exists } from "@std/fs";
 import { join } from "@std/path";
 
+import outdated from "../commands/outdated.ts";
 import { bundle, reconcile, updateDependency } from "./bundler.ts";
 import { readLock } from "./lockfile.ts";
 import type { Project } from "./project.ts";
@@ -895,5 +896,155 @@ describe("bundler (nested dependencies)", () => {
       !logs.some((line) => line.includes("beta")),
       logs.join("\n"),
     );
+  });
+
+  it("vendors an annotated tag instead of a branch with the same name", async () => {
+    const repo = await makeLib(tmp, "timer", undefined, "# tagged\n");
+    await git(["init", "-b", "main"], repo);
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "tagged"], repo);
+    await git(["tag", "-a", "v1", "-m", "annotated"], repo);
+    const tagged = await git(["rev-parse", "v1^{}"], repo);
+
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# branched\n");
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "branched"], repo);
+    await git(["branch", "v1"], repo);
+    assert(tagged !== await git(["rev-parse", "refs/heads/v1"], repo));
+
+    const project = await makeGame(
+      tmp,
+      `[dependencies.timer]\ngit = "${repo}"\ntag = "v1"\n`,
+    );
+    await bundle(project);
+
+    assertEquals(
+      (await Deno.readTextFile(
+        join(project.mygame, "vendor", "timer", "timer.rb"),
+      )).replaceAll("\r\n", "\n"),
+      "# tagged\n",
+    );
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies[0]?.ref,
+      tagged,
+    );
+
+    const cwd = Deno.cwd();
+    Deno.chdir(project.root);
+    try {
+      assertEquals(await outdated(), "drenv: all dependencies up to date");
+    } finally {
+      Deno.chdir(cwd);
+    }
+  });
+
+  it("follows a tag after a git parent drops an explicit ref", async () => {
+    const timer = await makeLib(tmp, "timer", undefined, "# v1\n");
+    await git(["init", "-b", "main"], timer);
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v1"], timer);
+    const pinned = await git(["rev-parse", "HEAD"], timer);
+    await git(["tag", "v1"], timer);
+
+    const parent = await makeLib(
+      tmp,
+      "parent",
+      '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${timer}"\ntag = "v1"\nref = "${pinned}"\n`,
+    );
+    await git(["init", "-b", "main"], parent);
+    await git(["add", "."], parent);
+    await git(["commit", "-m", "parent-v1"], parent);
+
+    const project = await makeGame(
+      tmp,
+      `[dependencies.parent]\ngit = "${parent}"\n`,
+    );
+    await bundle(project);
+
+    await Deno.writeTextFile(join(timer, "lib", "timer.rb"), "# v2\n");
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v2"], timer);
+    await git(["tag", "-f", "v1"], timer);
+    const moved = await git(["rev-parse", "v1^{}"], timer);
+    assert(moved !== pinned);
+
+    await Deno.writeTextFile(
+      join(parent, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${timer}"\ntag = "v1"\n`,
+    );
+    await git(["add", "."], parent);
+    await git(["commit", "-m", "drop-ref"], parent);
+
+    await updateDependency(project, "parent");
+
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies.find((dep) =>
+        dep.name === "timer"
+      )?.ref,
+      moved,
+    );
+    assertEquals(
+      (await Deno.readTextFile(
+        join(project.mygame, "vendor", "timer", "timer.rb"),
+      )).replaceAll("\r\n", "\n"),
+      "# v2\n",
+    );
+  });
+
+  it("restores an earlier path dep when a later remote no longer matches the lock", async () => {
+    let body = "# locked\n";
+    const server = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen() {} },
+      () => new Response(body),
+    );
+    const port = (server.addr as Deno.NetAddr).port;
+    const url = `http://127.0.0.1:${port}/widget.rb`;
+    const lib = await makeLib(
+      tmp,
+      "helper",
+      '[package]\nroot = "lib"\nentrypoint = "old.rb"\n',
+      "# old\n",
+    );
+    await Deno.writeTextFile(join(lib, "lib", "old.rb"), "# old\n");
+    const project = await makeGame(
+      tmp,
+      `[dependencies.helper]\npath = "../../helper"\n\n` +
+        `[dependencies.widget]\nurl = "${url}"\n`,
+    );
+    try {
+      await bundle(project);
+      const lockBefore = await Deno.readTextFile(project.lockPath);
+
+      await Deno.writeTextFile(join(lib, "lib", "new.rb"), "# new\n");
+      await Deno.writeTextFile(
+        join(lib, "drenv.toml"),
+        '[package]\nroot = "lib"\nentrypoint = "new.rb"\n',
+      );
+      await Deno.remove(join(lib, "lib", "old.rb"));
+      body = "# other\n";
+      await Deno.writeTextFile(
+        join(project.mygame, "vendor", "widget", "widget.rb"),
+        "# tampered\n",
+      );
+
+      await assertRejects(
+        () => reconcile(project),
+        Error,
+        "does not match the lockfile",
+      );
+      assertEquals(await Deno.readTextFile(project.lockPath), lockBefore);
+      assertEquals(
+        await exists(join(project.mygame, "vendor", "helper", "old.rb")),
+        true,
+      );
+      assertEquals(
+        await exists(join(project.mygame, "vendor", "helper", "new.rb")),
+        false,
+      );
+    } finally {
+      await server.shutdown();
+    }
   });
 });

@@ -431,34 +431,44 @@ export const reconcile = async (
   const manifest = await readManifest(project.manifestPath);
   const ctx = context(project, log);
 
-  let requireChanged = false;
-  for (const locked of lock.dependencies) {
-    // Path deps sync from the manifest's spec (their source is mutable), or
-    // from the lock for transitive ones. Remote deps are always restored from
-    // the lock, pinned to the exact resolved ref: an unpinned manifest spec
-    // would fetch upstream's latest and leave vendor/ out of step with the lock.
-    const spec = manifest.dependencies.find((d) => d.name === locked.name) ??
-      lockedToSpec(locked);
-    const dir = vendorDir(ctx, locked.name);
+  // A later dependency can fail after an earlier one has already been
+  // rewritten. Snapshot every directory this pass changes and put them all
+  // back, so the lock and vendor stay on the same tree.
+  const backups = new Map<string, string | null>();
+  const remember = async (name: string): Promise<void> => {
+    if (backups.has(name)) return;
+    backups.set(name, await backupVendorDir(vendorDir(ctx, name)));
+  };
 
-    if (sourceKind(spec) === "path") {
-      const result = await vendorDependency(spec, ctx);
-      // `[package].entrypoint` lives in the library, not the game manifest, so
-      // the lock digest stays put while the file we need to require changes.
-      const next = result.locked.require;
-      if (
-        next.length !== locked.require.length ||
-        next.some((path, index) => path !== locked.require[index])
-      ) {
-        locked.require = next;
-        requireChanged = true;
-      }
-    } else if (!await matches(dir, locked.integrity)) {
-      // The download replaces vendor/ before we know it matches. Put the
-      // previous tree back when it does not, including removing a download
-      // into a directory that was missing.
-      const backup = await backupVendorDir(dir);
-      try {
+  let requireChanged = false;
+  try {
+    for (const locked of lock.dependencies) {
+      // Path deps sync from the manifest's spec (their source is mutable), or
+      // from the lock for transitive ones. Remote deps are always restored from
+      // the lock, pinned to the exact resolved ref: an unpinned manifest spec
+      // would fetch upstream's latest and leave vendor/ out of step with the lock.
+      const spec = manifest.dependencies.find((d) => d.name === locked.name) ??
+        lockedToSpec(locked);
+      const dir = vendorDir(ctx, locked.name);
+
+      if (sourceKind(spec) === "path") {
+        await remember(locked.name);
+        const result = await vendorDependency(spec, ctx);
+        // `[package].entrypoint` lives in the library, not the game manifest, so
+        // the lock digest stays put while the file we need to require changes.
+        const next = result.locked.require;
+        if (
+          next.length !== locked.require.length ||
+          next.some((path, index) => path !== locked.require[index])
+        ) {
+          locked.require = next;
+          requireChanged = true;
+        }
+      } else if (!await matches(dir, locked.integrity)) {
+        // The download replaces vendor/ before we know it matches. Put the
+        // previous tree back when it does not, including removing a download
+        // into a directory that was missing.
+        await remember(locked.name);
         await vendorDependency(lockedToSpec(locked), ctx);
 
         // A re-fetch that does not come back as the locked bytes must not be
@@ -468,13 +478,17 @@ export const reconcile = async (
             `drenv: dependency '${locked.name}' does not match the lockfile — run \`drenv bundle\``,
           );
         }
-      } catch (error) {
-        await restoreVendorDir(dir, backup);
-        throw error;
-      } finally {
-        if (backup) {
-          await Deno.remove(backup, { recursive: true }).catch(() => {});
-        }
+      }
+    }
+  } catch (error) {
+    for (const [depName, backup] of backups) {
+      await restoreVendorDir(vendorDir(ctx, depName), backup);
+    }
+    throw error;
+  } finally {
+    for (const backup of backups.values()) {
+      if (backup) {
+        await Deno.remove(backup, { recursive: true }).catch(() => {});
       }
     }
   }
@@ -535,6 +549,9 @@ export const updateDependency = async (
       ) {
         delete comparable.ref;
       }
+      // The lock kept an explicit sha. The declaration dropped it, so the
+      // tag or branch is the pin again and has to move with upstream.
+      if (locked.declared_ref && !spec.ref) return true;
       return specIdentity(comparable) !== lockedIdentity(locked);
     },
   });

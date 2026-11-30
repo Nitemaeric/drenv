@@ -13,6 +13,29 @@ import { bundle } from "../utils/bundler.ts";
 import { readLock } from "../utils/lockfile.ts";
 import type { Project } from "../utils/project.ts";
 
+const git = async (args: string[], cwd: string): Promise<string> => {
+  const { success, stdout, stderr } = await new Deno.Command("git", {
+    args: [
+      "-c",
+      "user.name=drenv-test",
+      "-c",
+      "user.email=test@drenv.test",
+      "-c",
+      "commit.gpgsign=false",
+      ...args,
+    ],
+    cwd,
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  if (!success) {
+    throw new Error(
+      `git ${args.join(" ")}: ${new TextDecoder().decode(stderr)}`,
+    );
+  }
+  return new TextDecoder().decode(stdout).trim();
+};
+
 describe("update", () => {
   let cwd: string;
   let tmp: string;
@@ -180,5 +203,62 @@ describe("update", () => {
       (await readLock(project.lockPath))?.dependencies[0]?.require,
       ["vendor/mylib/new.rb"],
     );
+  });
+
+  it("reports a url content change", async () => {
+    let body = "# locked\n";
+    const server = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen() {} },
+      () => new Response(body),
+    );
+    const port = (server.addr as Deno.NetAddr).port;
+    try {
+      await Deno.writeTextFile(
+        project.manifestPath,
+        `[dependencies.widget]\nurl = "http://127.0.0.1:${port}/widget.rb"\n`,
+      );
+      await bundle(project);
+      body = "# moved\n";
+      const result = await update();
+      assertEquals(
+        await Deno.readTextFile(
+          join(project.mygame, "vendor", "widget", "widget.rb"),
+        ),
+        "# moved\n",
+      );
+      assert(result !== "drenv: already up to date");
+    } finally {
+      await server.shutdown();
+    }
+  });
+
+  it("reports a branch pin change when the commit does not move", async () => {
+    const repo = join(tmp, "timer");
+    await ensureDir(join(repo, "lib"));
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# timer\n");
+    await git(["init", "-b", "main"], repo);
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "v1"], repo);
+    await git(["branch", "stable"], repo);
+    await Deno.writeTextFile(
+      project.manifestPath,
+      `[dependencies.timer]\ngit = "${repo}"\nbranch = "main"\n`,
+    );
+    await bundle(project);
+    const before = (await readLock(project.lockPath))?.dependencies[0]?.ref;
+    await Deno.writeTextFile(
+      project.manifestPath,
+      `[dependencies.timer]\ngit = "${repo}"\nbranch = "stable"\n`,
+    );
+    const result = await update();
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies[0]?.branch,
+      "stable",
+    );
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies[0]?.ref,
+      before,
+    );
+    assert(result !== "drenv: already up to date");
   });
 });
