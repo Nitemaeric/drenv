@@ -1,7 +1,7 @@
 import { fromFileUrl } from "@std/path";
 
 import type { Resolver } from "../resolve.ts";
-import { CORE_CLASSES, literalCoreClass } from "../resolve.ts";
+import { CORE_CLASSES, literalCoreClass, unwrapParens } from "../resolve.ts";
 import { splitParam } from "../yard.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
@@ -135,8 +135,19 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     : null;
   const recv = call?.childForFieldName("receiver") ?? null;
   if (recv) {
+    const bare = unwrapParens(recv) ?? recv;
+    const constantRecv = bare.type === "constant" ||
+      bare.type === "scope_resolution";
+    // A constant is the class. receiverType does not type constants; the
+    // indexed name is the class whose singleton methods this call sees.
     const cls = literalCoreClass(recv) ??
-      resolver.receiverType(uri, recv)?.class;
+      resolver.receiverType(uri, recv)?.class ??
+      (constantRecv
+        ? resolver.resolveConstName(
+          bare.text,
+          resolver.enclosingNamespace(bare),
+        )
+        : null);
     if (cls) {
       const doc = engine.methodDocs(cls)?.get(word);
       if (doc && CORE_CLASSES.has(cls)) {
@@ -149,7 +160,16 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
         const inChain = (ws.defs.get(word) ?? []).filter((f) =>
           f.kind === "method" && chain.has(f.container ?? "")
         );
-        const nearest = nearestDefs(resolver, cls, inChain);
+        // A constant receiver is the class; an ivar typed by `.new` is an
+        // instance. Filter before nearestDefs so both defs are not a homonym
+        // list. An empty side falls back, so a lone method stays visible.
+        const wantSingleton = constantRecv;
+        const narrowed = inChain.filter((f) => !!f.singleton === wantSingleton);
+        const nearest = nearestDefs(
+          resolver,
+          cls,
+          narrowed.length > 0 ? narrowed : inChain,
+        );
         const names = [...new Set(nearest.map((f) => qualifiedName(f, word)))];
         if (names.length === 1 && nearest[0]) {
           const files = [...new Set(nearest.map((f) => rel(f.uri)))];

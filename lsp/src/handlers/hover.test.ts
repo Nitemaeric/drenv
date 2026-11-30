@@ -188,6 +188,53 @@ describe("hover — receiver-typed method (one hop)", () => {
     assertStringIncludes(out, "Starts playback.");
   });
 
+  it("pins @anim.play to the instance method when a class method shares the name", () => {
+    const src = [
+      "class Animation",
+      "  # Starts playback.",
+      "  def play",
+      "  end",
+      "  # Class play.",
+      "  def self.play",
+      "  end",
+      "end",
+      "class Sprite",
+      "  def update",
+      "    @anim = Animation.new",
+      "    @anim.play",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "both.rb": src });
+    const line = src.split("\n").findIndex((l) => l.includes("@anim.play"));
+    const out = value(hover(ctx, uri("both.rb"), at(src, "play", line)));
+    assertStringIncludes(out, "**Animation#play** — defined in");
+    assertStringIncludes(out, "Starts playback.");
+    assert(!out.includes("Class play."));
+  });
+
+  it("pins Animation.play to the class method when both defs exist", () => {
+    const src = [
+      "class Animation",
+      "  # Starts playback.",
+      "  def play",
+      "  end",
+      "  # Class play.",
+      "  def self.play",
+      "  end",
+      "end",
+      "Animation.play",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "const.rb": src });
+    const line = src.split("\n").findIndex((l) => l.includes("Animation.play"));
+    const out = value(hover(ctx, uri("const.rb"), at(src, "play", line)));
+    assertStringIncludes(out, "**Animation.play** — defined in");
+    assertStringIncludes(out, "Class play.");
+    assert(!out.includes("Starts playback."));
+  });
+
   it("dispatches through a unique method's @return (camera.ui.view)", () => {
     const src = [
       "class UI", // 0
