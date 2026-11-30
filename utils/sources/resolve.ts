@@ -289,9 +289,9 @@ const entrypointStaged = async (
   const inSource = join(source, normalized);
   if (!pathEscapes(source, inSource) && await exists(inSource)) return true;
   for (const rel of include) {
-    // `./sprites` is the sprites directory. The entrypoint is normalized, so
-    // the include has to be normalized before the prefix check.
-    const included = normalize(rel).replaceAll("\\", "/");
+    // `./sprites` and `sprites/` are the sprites directory. The entrypoint is
+    // normalized without a trailing slash, so the include is too.
+    const included = normalize(rel).replaceAll("\\", "/").replace(/\/+$/, "");
     if (
       included === "" ||
       isAbsolute(included) ||

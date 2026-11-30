@@ -1123,4 +1123,27 @@ describe("stageIntoVendor escapes", () => {
       "GLYPH\n",
     );
   });
+
+  it("vendors an entrypoint that lives in an include with a trailing slash", async () => {
+    const staging = join(tmp, "staging-slash-include");
+    await ensureDir(join(staging, "lib"));
+    await ensureDir(join(staging, "sprites"));
+    await Deno.writeTextFile(join(staging, "sprites", "glyph.rb"), "GLYPH\n");
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "sprites/glyph.rb"\ninclude = ["sprites/"]\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(mygame);
+
+    const result = await stageIntoVendor(staging, ctx(mygame), "pkg");
+
+    assertEquals(result.require, "vendor/pkg/sprites/glyph.rb");
+    assertEquals(
+      await Deno.readTextFile(
+        join(mygame, "vendor", "pkg", "sprites", "glyph.rb"),
+      ),
+      "GLYPH\n",
+    );
+  });
 });
