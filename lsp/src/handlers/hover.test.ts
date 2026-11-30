@@ -431,6 +431,43 @@ describe("hover — bare constant lexical lookup", () => {
     assertStringIncludes(out, "**Main::Layout**");
     assertStringIncludes(out, "A grid.");
   });
+
+  it("pins Host in Game::Host to Game::Host, not the enclosing Other::Host", () => {
+    const src = [
+      "module Game",
+      "  class Host",
+      "    class Player",
+      "    end",
+      "  end",
+      "end",
+      "module Other",
+      "  class Host",
+      "  end",
+      "  def tick",
+      "    Game::Host",
+      "    (Game)::Host",
+      "    Game::(Host)::Player",
+      "  end",
+      "end",
+      "class Player",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "a.rb": src });
+    const line = src.split("\n").findIndex((l) => l.includes("Game::Host"));
+    const out = value(hover(ctx, uri("a.rb"), at(src, "Host", line)));
+    assertStringIncludes(out, "**Game::Host**");
+    assertEquals(out.includes("Other::Host"), false);
+
+    const paren = src.split("\n").findIndex((l) => l.includes("(Game)::Host"));
+    const parenOut = value(hover(ctx, uri("a.rb"), at(src, "Host", paren)));
+    assertStringIncludes(parenOut, "**Game::Host**");
+
+    const call = src.split("\n").findIndex((l) =>
+      l.includes("Game::(Host)::Player")
+    );
+    assertEquals(hover(ctx, uri("a.rb"), at(src, "Player", call)), null);
+  });
 });
 
 describe("hover — inherited comment", () => {

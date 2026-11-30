@@ -211,6 +211,32 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
       );
     }
 
+    // `Game::Host` and the `Bar` of `class Foo::Bar` are the whole path.
+    // A call in the path (`Game::(Host)::Player`) is not that constant.
+    // The left-hand scope keeps the homonym lookup below.
+    if (nodeAt?.type === "constant") {
+      const parent = nodeAt.parent;
+      if (
+        parent?.type === "scope_resolution" &&
+        parent.childForFieldName("name")?.id === nodeAt.id
+      ) {
+        const path = constantPath(parent);
+        if (!path) return null;
+        const def = resolver.resolveConst(
+          path,
+          resolver.enclosingNamespace(nodeAt),
+        );
+        if (!def) return null;
+        const key = def.container ? `${def.container}::${word}` : word;
+        return md(
+          `**${key}** — defined in ${rel(def.uri)}` +
+            (def.doc
+              ? `\n\n---\n\n${yard.render(def.doc, def.container ?? "")}`
+              : ""),
+        );
+      }
+    }
+
     // A bare constant resolves by Ruby's lexical lookup (enclosing namespaces,
     // then top-level) — never an unrelated namespace that merely shares the
     // name. `Layout` inside `Main` sees `Main::Layout` / `::Layout`, not
