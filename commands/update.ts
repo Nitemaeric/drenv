@@ -42,7 +42,7 @@ const diff = (before: Lockfile | null, after: Lockfile): string[] => {
       changes.push(
         `  ${dep.name}  ${prev.require.join(", ")} → ${dep.require.join(", ")}`,
       );
-    } else if (prev.entrypoint !== dep.entrypoint) {
+    } else if ((prev.entrypoint ?? "") !== (dep.entrypoint ?? "")) {
       changes.push(
         `  ${dep.name}  ${prev.entrypoint ?? ""} → ${dep.entrypoint ?? ""}`,
       );

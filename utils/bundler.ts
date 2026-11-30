@@ -534,15 +534,15 @@ export const updateDependency = async (
     lock: oldLock,
     // Re-fetch the target, plus any entry whose declared spec no longer
     // matches what was locked (e.g. a parent update changed a child's pin).
-    // A bare ref equal to the locked sha is that resolved commit, not a new
-    // pin — counting it would refetch every commit-pinned dep.
+    // An explicit ref equal to the locked sha is a pin. A floating dep has
+    // no spec.ref, so the resolved sha alone does not refetch it.
     refetch: (depName, locked, spec) => {
       if (depName === name) return true;
       const comparable: DependencySpec = { ...spec };
-      // A ref equal to the sha already recorded is that pin. A tag or branch
-      // lock with no declared_ref has not recorded one yet: an explicit ref
-      // at the current commit is a new pin and has to be stored.
-      const addsPin = !locked.declared_ref && !!(spec.tag || spec.branch) &&
+      // The lock has not stored declared_ref yet. An explicit ref at the
+      // current commit — with or without a tag — is a new pin and has to
+      // be stored, or dropping it later cannot follow HEAD.
+      const addsPin = !locked.declared_ref && !!spec.ref &&
         spec.ref === locked.ref;
       if (
         comparable.ref &&

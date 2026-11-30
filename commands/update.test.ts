@@ -425,4 +425,78 @@ describe("update", () => {
     );
     assert(await exists(project.lockPath));
   });
+
+  it("does not report an update when an empty entrypoint is omitted from the lock", async () => {
+    await Deno.writeTextFile(join(tmp, "lib", "conjuration.rb"), "# lib\n");
+    await Deno.writeTextFile(
+      project.manifestPath,
+      '[dependencies.conjuration]\npath = "../../lib"\nentrypoint = ""\n',
+    );
+    await bundle(project);
+    const before = await Deno.readTextFile(project.lockPath);
+    logs.length = 0;
+
+    const result = await update();
+
+    assertEquals(result, "drenv: already up to date");
+    assertEquals(logs.includes("drenv: updated"), false);
+    assertEquals(await Deno.readTextFile(project.lockPath), before);
+  });
+
+  it("records a ref-only pin at the current commit when a sibling is updated", async () => {
+    const alpha = join(tmp, "alpha");
+    await ensureDir(join(alpha, "lib"));
+    await Deno.writeTextFile(join(alpha, "lib", "alpha.rb"), "# alpha\n");
+    await git(["init", "-b", "main"], alpha);
+    await git(["add", "."], alpha);
+    await git(["commit", "-m", "v1"], alpha);
+    const sha = await git(["rev-parse", "HEAD"], alpha);
+    await ensureDir(join(tmp, "beta", "lib"));
+    await Deno.writeTextFile(join(tmp, "beta", "lib", "beta.rb"), "# beta\n");
+    const url = alpha.replaceAll("\\", "/");
+    const manifest = (alphaBody: string) =>
+      Deno.writeTextFile(
+        project.manifestPath,
+        `${alphaBody}\n\n[dependencies.beta]\npath = "../../beta"\n`,
+      );
+
+    await manifest(`[dependencies.alpha]\ngit = "${url}"\n`);
+    await bundle(project);
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies.find((dep) =>
+        dep.name === "alpha"
+      )?.declared_ref,
+      undefined,
+    );
+
+    await manifest(`[dependencies.alpha]\ngit = "${url}"\nref = "${sha}"\n`);
+    const pinned = await update("beta");
+    const locked = (await readLock(project.lockPath))?.dependencies.find((
+      dep,
+    ) => dep.name === "alpha");
+    assertEquals(locked?.ref, sha);
+    assertEquals(locked?.declared_ref, sha);
+    assert(pinned !== "drenv: already up to date", String(pinned));
+
+    await Deno.writeTextFile(join(alpha, "lib", "alpha.rb"), "# v2\n");
+    await git(["add", "."], alpha);
+    await git(["commit", "-m", "v2"], alpha);
+    const moved = await git(["rev-parse", "HEAD"], alpha);
+    assert(moved !== sha);
+
+    await manifest(`[dependencies.alpha]\ngit = "${url}"\n`);
+    const followed = await update("beta");
+    const next = (await readLock(project.lockPath))?.dependencies.find((dep) =>
+      dep.name === "alpha"
+    );
+    assertEquals(next?.ref, moved);
+    assertEquals(next?.declared_ref, undefined);
+    assertEquals(
+      (await Deno.readTextFile(
+        join(project.mygame, "vendor", "alpha", "alpha.rb"),
+      )).replaceAll("\r\n", "\n"),
+      "# v2\n",
+    );
+    assert(followed !== "drenv: already up to date", String(followed));
+  });
 });
