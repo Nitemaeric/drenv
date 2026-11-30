@@ -6,6 +6,9 @@ export type LockedDependency = {
   name: string;
   source: string;
   ref?: string;
+  /** The ref the manifest declared, when it declared one alongside a tag or
+   * branch. Omitted for a tag-only pin so that pin can still move. */
+  declared_ref?: string;
   require: string[];
   integrity?: string;
   /** Packages that depend on this one. Omitted when none do — a top-level
@@ -49,6 +52,7 @@ export const writeLock = async (
     name: dep.name,
     source: dep.source,
     ...(dep.ref ? { ref: dep.ref } : {}),
+    ...(dep.declared_ref ? { declared_ref: dep.declared_ref } : {}),
     require: dep.require,
     ...(dep.integrity ? { integrity: dep.integrity } : {}),
     ...(dep.via?.length ? { via: dep.via } : {}),

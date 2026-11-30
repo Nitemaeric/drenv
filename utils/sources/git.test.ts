@@ -80,4 +80,31 @@ describe("gitRef", () => {
 
     assertEquals(await gitRef({ name: "timer", git: repo, ref: sha }), null);
   });
+
+  it("peels the named annotated tag, not a tag with the same suffix", async () => {
+    await git(["tag", "-a", "v1", "-m", "annotated"], repo);
+    const tagged = await git(["rev-parse", "v1^{}"], repo);
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# other\n");
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "other"], repo);
+    await git(["tag", "-a", "pre/v1", "-m", "suffix"], repo);
+    const other = await git(["rev-parse", "pre/v1^{}"], repo);
+    assert(tagged !== other);
+
+    assertEquals(await gitRef({ name: "timer", git: repo, tag: "v1" }), tagged);
+  });
+
+  it("returns the named branch when another ref ends with that name", async () => {
+    const main = await git(["rev-parse", "HEAD"], repo);
+    await git(["checkout", "-b", "feature/main"], repo);
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# feature\n");
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "feature"], repo);
+    assert(main !== await git(["rev-parse", "HEAD"], repo));
+
+    assertEquals(
+      await gitRef({ name: "timer", git: repo, branch: "main" }),
+      main,
+    );
+  });
 });

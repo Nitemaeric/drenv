@@ -814,4 +814,86 @@ describe("bundler (nested dependencies)", () => {
       "# v2\n",
     );
   });
+
+  it("keeps an explicit ref when a transitive git dep also has a tag", async () => {
+    const timer = await makeLib(tmp, "timer", undefined, "# v1\n");
+    await git(["init", "-b", "main"], timer);
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v1"], timer);
+    await git(["tag", "v1"], timer);
+
+    await Deno.writeTextFile(join(timer, "lib", "timer.rb"), "# v2\n");
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v2"], timer);
+    const pinned = await git(["rev-parse", "HEAD"], timer);
+
+    const parent = await makeLib(
+      tmp,
+      "parent",
+      '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${
+          timer.replaceAll("\\", "/")
+        }"\ntag = "v1"\nref = "${pinned}"\n`,
+    );
+    await git(["init", "-b", "main"], parent);
+    await git(["add", "."], parent);
+    await git(["commit", "-m", "v1"], parent);
+
+    const project = await makeGame(
+      tmp,
+      `[dependencies.parent]\ngit = "${parent.replaceAll("\\", "/")}"\n`,
+    );
+    await bundle(project);
+    const vendored = join(project.mygame, "vendor", "timer", "timer.rb");
+    assertEquals(
+      (await Deno.readTextFile(vendored)).replaceAll("\r\n", "\n"),
+      "# v2\n",
+    );
+
+    await updateDependency(project, "timer");
+
+    assertEquals(
+      (await Deno.readTextFile(vendored)).replaceAll("\r\n", "\n"),
+      "# v2\n",
+    );
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies.find((dep) =>
+        dep.name === "timer"
+      )?.ref,
+      pinned,
+    );
+  });
+
+  it("does not refetch a sibling pinned with both a ref and a tag", async () => {
+    const alpha = await makeLib(tmp, "alpha");
+    const beta = await makeLib(tmp, "beta");
+    for (const dir of [alpha, beta]) {
+      await git(["init", "-b", "main"], dir);
+      await git(["add", "."], dir);
+      await git(["commit", "-m", "v1"], dir);
+    }
+    const betaSha = await git(["rev-parse", "HEAD"], beta);
+    await git(["tag", "v1"], beta);
+
+    const project = await makeGame(
+      tmp,
+      `[dependencies.alpha]\ngit = "${alpha}"\n\n` +
+        `[dependencies.beta]\ngit = "${beta}"\ntag = "v1"\nref = "${betaSha}"\n`,
+    );
+    await bundle(project);
+
+    await Deno.writeTextFile(join(alpha, "lib", "alpha.rb"), "# alpha2\n");
+    await git(["add", "."], alpha);
+    await git(["commit", "-m", "v2"], alpha);
+
+    const logs: string[] = [];
+    await updateDependency(project, "alpha", {
+      log: (message) => logs.push(message),
+    });
+
+    assert(
+      !logs.some((line) => line.includes("beta")),
+      logs.join("\n"),
+    );
+  });
 });

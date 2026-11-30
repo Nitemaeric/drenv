@@ -117,6 +117,7 @@ export const vendorGithub = async (
         name: spec.name,
         source: `github:${spec.github}`,
         ref: sha ?? downloadRef,
+        ...(spec.ref ? { declared_ref: spec.ref } : {}),
         require: [require],
         integrity: await treeDigest(vendorDir(ctx, spec.name)),
         tag: spec.tag,

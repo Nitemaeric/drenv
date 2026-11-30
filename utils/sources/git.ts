@@ -58,8 +58,18 @@ export const gitRef = async (
     return { sha, ref };
   }).filter((line) => line.sha);
 
-  const peeled = lines.find((line) => line.ref.endsWith("^{}"));
-  return (peeled ?? lines[0])?.sha || null;
+  // `ls-remote`'s pattern is a tail match: `v1` also lists `refs/tags/pre/v1`.
+  // Only the exact branch, tag, or HEAD counts. Prefer the peeled commit.
+  const exact = (ref: string): boolean => {
+    if (named === "HEAD") return ref === "HEAD";
+    return ref === `refs/heads/${named}` ||
+      ref === `refs/tags/${named}` ||
+      ref === `refs/heads/${named}^{}` ||
+      ref === `refs/tags/${named}^{}`;
+  };
+  const matches = lines.filter((line) => exact(line.ref));
+  const peeled = matches.find((line) => line.ref.endsWith("^{}"));
+  return (peeled ?? matches[0])?.sha || null;
 };
 
 export const vendorGit = async (
@@ -123,6 +133,7 @@ export const vendorGit = async (
         name: spec.name,
         source: `git:${url}`,
         ref: sha || undefined,
+        ...(spec.ref ? { declared_ref: spec.ref } : {}),
         require: [require],
         integrity: await treeDigest(vendorDir(ctx, spec.name)),
         tag: spec.tag,

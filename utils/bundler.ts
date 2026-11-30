@@ -90,7 +90,10 @@ export const lockedToDeclaredSpec = (
   const spec = lockedToSpec(locked);
   spec.tag = locked.tag;
   spec.branch = locked.branch;
-  if (locked.tag || locked.branch) delete spec.ref;
+  // An explicit sha stays even next to a tag. A tag-only lock has no
+  // declared_ref, so its resolved sha still drops and the tag can move.
+  if (locked.declared_ref) spec.ref = locked.declared_ref;
+  else if (locked.tag || locked.branch) delete spec.ref;
   return spec;
 };
 
@@ -451,14 +454,27 @@ export const reconcile = async (
         requireChanged = true;
       }
     } else if (!await matches(dir, locked.integrity)) {
-      await vendorDependency(lockedToSpec(locked), ctx);
+      // The download replaces vendor/ before we know it matches. Put the
+      // previous tree back when it does not, including removing a download
+      // into a directory that was missing.
+      const backup = await backupVendorDir(dir);
+      try {
+        await vendorDependency(lockedToSpec(locked), ctx);
 
-      // A re-fetch that does not come back as the locked bytes must not be
-      // required while the lock hash stays put — frozen or not.
-      if (!await matches(dir, locked.integrity)) {
-        throw new Error(
-          `drenv: dependency '${locked.name}' does not match the lockfile — run \`drenv bundle\``,
-        );
+        // A re-fetch that does not come back as the locked bytes must not be
+        // required while the lock hash stays put — frozen or not.
+        if (!await matches(dir, locked.integrity)) {
+          throw new Error(
+            `drenv: dependency '${locked.name}' does not match the lockfile — run \`drenv bundle\``,
+          );
+        }
+      } catch (error) {
+        await restoreVendorDir(dir, backup);
+        throw error;
+      } finally {
+        if (backup) {
+          await Deno.remove(backup, { recursive: true }).catch(() => {});
+        }
       }
     }
   }
@@ -510,9 +526,12 @@ export const updateDependency = async (
     refetch: (depName, locked, spec) => {
       if (depName === name) return true;
       const comparable: DependencySpec = { ...spec };
+      // A ref equal to the locked sha (or the sha the manifest declared) is
+      // that pin, not a new one — even when a tag or branch is also set.
       if (
-        comparable.ref && comparable.ref === locked.ref && !comparable.tag &&
-        !comparable.branch && !locked.tag && !locked.branch
+        comparable.ref &&
+        (comparable.ref === locked.ref ||
+          comparable.ref === locked.declared_ref)
       ) {
         delete comparable.ref;
       }

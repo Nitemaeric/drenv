@@ -148,4 +148,37 @@ describe("update", () => {
       "path:../../other",
     );
   });
+
+  it("reports a require change when the ref and source stay put", async () => {
+    const repo = join(tmp, "repo");
+    await ensureDir(join(repo, "lib"));
+    await Deno.writeTextFile(join(repo, "lib", "old.rb"), "# old\n");
+    await Deno.writeTextFile(join(repo, "lib", "new.rb"), "# new\n");
+    await Deno.writeTextFile(
+      join(repo, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "old.rb"\n',
+    );
+    await Deno.writeTextFile(
+      project.manifestPath,
+      '[dependencies.mylib]\npath = "../../repo"\n',
+    );
+    await bundle(project);
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies[0]?.require,
+      ["vendor/mylib/old.rb"],
+    );
+
+    await Deno.remove(join(repo, "lib", "old.rb"));
+    await Deno.writeTextFile(
+      join(repo, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "new.rb"\n',
+    );
+
+    const result = await update();
+    assert(result !== "drenv: already up to date");
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies[0]?.require,
+      ["vendor/mylib/new.rb"],
+    );
+  });
 });

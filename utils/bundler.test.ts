@@ -273,6 +273,21 @@ describe("lockedToDeclaredSpec", () => {
       "main",
     );
   });
+
+  it("keeps a ref the manifest declared next to a tag", () => {
+    assertEquals(
+      lockedToDeclaredSpec({
+        ...locked,
+        tag: "v1",
+        declared_ref: "abc123",
+      }).ref,
+      "abc123",
+    );
+    assertEquals(
+      lockedToDeclaredSpec({ ...locked, tag: "v1" }).ref,
+      undefined,
+    );
+  });
 });
 
 describe("bundler (url reconcile)", () => {
@@ -337,6 +352,12 @@ describe("bundler (url reconcile)", () => {
     assertEquals(
       (await readLock(project.lockPath))?.dependencies[0]?.integrity,
       integrity,
+    );
+    assertEquals(
+      await Deno.readTextFile(
+        join(project.mygame, "vendor", "widget", "widget.rb"),
+      ),
+      "# tampered\n",
     );
   });
 

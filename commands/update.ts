@@ -23,6 +23,13 @@ const diff = (before: Lockfile | null, after: Lockfile): string[] => {
       );
     } else if (prev.source !== dep.source) {
       changes.push(`  ${dep.name}  ${prev.source} → ${dep.source}`);
+    } else if (
+      prev.require.length !== dep.require.length ||
+      prev.require.some((path, index) => path !== dep.require[index])
+    ) {
+      changes.push(
+        `  ${dep.name}  ${prev.require.join(", ")} → ${dep.require.join(", ")}`,
+      );
     }
   }
 
