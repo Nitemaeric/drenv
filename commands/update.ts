@@ -66,6 +66,25 @@ const diff = (before: Lockfile | null, after: Lockfile): string[] => {
     }
   }
 
+  // Same dependencies in a new order change `drenv_bundle.rb` require order.
+  if (
+    before &&
+    before.dependencies.length === after.dependencies.length &&
+    before.dependencies.length > 0 &&
+    before.dependencies.every((dep) =>
+      after.dependencies.some((next) => next.name === dep.name)
+    ) &&
+    before.dependencies.some((dep, index) =>
+      dep.name !== after.dependencies[index]?.name
+    )
+  ) {
+    changes.push(
+      `  order  ${before.dependencies.map((dep) => dep.name).join(", ")} → ${
+        after.dependencies.map((dep) => dep.name).join(", ")
+      }`,
+    );
+  }
+
   return changes;
 };
 

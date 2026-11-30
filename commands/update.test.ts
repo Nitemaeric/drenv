@@ -363,4 +363,66 @@ describe("update", () => {
     assert(result !== "drenv: already up to date");
     assertEquals(logs[0], "drenv: updated");
   });
+
+  it("reports a require-order change when top-level deps are reordered", async () => {
+    for (const name of ["alpha", "beta"]) {
+      await ensureDir(join(tmp, name, "lib"));
+      await Deno.writeTextFile(join(tmp, name, "lib", `${name}.rb`), "# x\n");
+    }
+    const manifest = (first: string, second: string) =>
+      `[dependencies.${first}]\npath = "../../${first}"\n\n` +
+      `[dependencies.${second}]\npath = "../../${second}"\n`;
+    await Deno.writeTextFile(project.manifestPath, manifest("alpha", "beta"));
+    await bundle(project);
+    const before = await Deno.readTextFile(
+      join(project.mygame, "app", "drenv_bundle.rb"),
+    );
+    assert(before.indexOf("vendor/alpha/") < before.indexOf("vendor/beta/"));
+
+    await Deno.writeTextFile(project.manifestPath, manifest("beta", "alpha"));
+    logs.length = 0;
+    const result = await update();
+    const after = await Deno.readTextFile(
+      join(project.mygame, "app", "drenv_bundle.rb"),
+    );
+    assert(
+      after.indexOf("vendor/beta/") < after.indexOf("vendor/alpha/"),
+      after,
+    );
+    assert(result !== "drenv: already up to date", String(result));
+    assertEquals(logs[0], "drenv: updated");
+  });
+
+  it("vendors a git dependency that contains a directory symlink", async () => {
+    if (Deno.build.os === "windows") return;
+    const repo = join(tmp, "timer");
+    const outside = join(tmp, "outside");
+    await ensureDir(join(repo, "lib"));
+    await ensureDir(outside);
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# timer\n");
+    await Deno.writeTextFile(join(outside, "a.png"), "PNG");
+    await Deno.symlink(outside, join(repo, "lib", "sprites"));
+    await git(["init", "-b", "main"], repo);
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "v1"], repo);
+    await Deno.writeTextFile(
+      project.manifestPath,
+      `[dependencies.timer]\ngit = "${repo}"\n`,
+    );
+
+    await bundle(project);
+
+    assertEquals(
+      await Deno.readTextFile(
+        join(project.mygame, "vendor", "timer", "timer.rb"),
+      ),
+      "# timer\n",
+    );
+    assertEquals(
+      (await Deno.lstat(join(project.mygame, "vendor", "timer", "sprites")))
+        .isSymlink,
+      true,
+    );
+    assert(await exists(project.lockPath));
+  });
 });
