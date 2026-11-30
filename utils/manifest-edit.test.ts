@@ -549,6 +549,28 @@ describe("manifest add/remove", () => {
     );
   });
 
+  it("keeps the next dependency when an inline multiline string ends with a quote", async () => {
+    const textIn = [
+      "[dependencies]",
+      'foo = { path = """',
+      '../say"""" }',
+      'bar = { path = "../bar" }',
+      "",
+    ].join("\n");
+    await Deno.writeTextFile(path, textIn);
+    assertEquals(parseManifest(textIn).dependencies.map((dep) => dep.name), [
+      "foo",
+      "bar",
+    ]);
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+  });
+
   it("does not swallow the dependency after an inline table's escaped quotes", async () => {
     await Deno.writeTextFile(
       path,

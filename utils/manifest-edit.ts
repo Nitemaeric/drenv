@@ -303,17 +303,31 @@ const readAssignment = (line: string): Assign | null => {
 
 type Ml = '"' | "'";
 
-/** A basic `"""` closer needs an even run of backslashes before it. `\"""`
- * escapes the first quote. A literal `'''` has no escapes. */
+/** Index of the closing delimiter, or -1.
+ * One unescaped quote immediately before `"""` is content (`""""` closes on
+ * the last three). `@std/toml` rejects two. A basic closer still needs an
+ * even run of backslashes; `\"""` escapes the first quote. A literal `'''`
+ * has no escapes. */
 const mlCloserAt = (line: string, from: number, ml: Ml): number => {
-  const delim = ml === '"' ? '"""' : "'''";
-  let idx = line.indexOf(delim, from);
-  if (ml === "'") return idx;
-  while (idx >= 0) {
-    let slashes = 0;
-    for (let k = idx - 1; k >= 0 && line[k] === "\\"; k--) slashes++;
-    if (slashes % 2 === 0) return idx;
-    idx = line.indexOf(delim, idx + 1);
+  const quote = ml;
+  let i = from;
+  while (i < line.length) {
+    if (line[i] !== quote) {
+      i++;
+      continue;
+    }
+    if (ml === '"') {
+      let slashes = 0;
+      for (let k = i - 1; k >= 0 && line[k] === "\\"; k--) slashes++;
+      if (slashes % 2 === 1) {
+        i++;
+        continue;
+      }
+    }
+    let run = 0;
+    while (i + run < line.length && line[i + run] === quote) run++;
+    if (run >= 3) return i + Math.min(run - 3, 1);
+    i += run;
   }
   return -1;
 };
