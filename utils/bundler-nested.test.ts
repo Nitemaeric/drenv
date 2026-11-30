@@ -1297,4 +1297,102 @@ describe("bundler (nested dependencies)", () => {
       logs.join("\n"),
     );
   });
+
+  it('pins the commit when a git parent replaces ref = "main" with that sha', async () => {
+    const timer = await makeLib(tmp, "timer", undefined, "# v1\n");
+    await git(["init", "-b", "main"], timer);
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v1"], timer);
+    const sha1 = await git(["rev-parse", "HEAD"], timer);
+    const url = timer.replaceAll("\\", "/");
+
+    const parent = await makeLib(
+      tmp,
+      "parent",
+      '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${url}"\nref = "main"\n`,
+    );
+    await git(["init", "-b", "main"], parent);
+    await git(["add", "."], parent);
+    await git(["commit", "-m", "pin-main"], parent);
+
+    const project = await makeGame(
+      tmp,
+      `[dependencies.parent]\ngit = "${parent.replaceAll("\\", "/")}"\n`,
+    );
+    await bundle(project);
+    const timerDep = () =>
+      readLock(project.lockPath).then((lock) =>
+        lock?.dependencies.find((dep) => dep.name === "timer")
+      );
+    assertEquals((await timerDep())?.declared_ref, "main");
+    assertEquals((await timerDep())?.ref, sha1);
+
+    await Deno.writeTextFile(
+      join(parent, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${url}"\nref = "${sha1}"\n`,
+    );
+    await git(["add", "."], parent);
+    await git(["commit", "-m", "pin-sha"], parent);
+    await updateDependency(project, "parent");
+
+    await Deno.writeTextFile(join(timer, "lib", "timer.rb"), "# v2\n");
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v2"], timer);
+    const sha2 = await git(["rev-parse", "HEAD"], timer);
+    assert(sha2 !== sha1);
+
+    await updateDependency(project, "timer");
+    const locked = await timerDep();
+    assertEquals(
+      {
+        declared_ref: locked?.declared_ref,
+        ref: locked?.ref,
+        body: (await Deno.readTextFile(
+          join(project.mygame, "vendor", "timer", "timer.rb"),
+        )).replaceAll("\r\n", "\n"),
+      },
+      { declared_ref: sha1, ref: sha1, body: "# v1\n" },
+    );
+  });
+
+  it("stores the full sha when a short ref is expanded and a sibling updates", async () => {
+    const timer = await makeLib(tmp, "timer", undefined, "# v1\n");
+    await git(["init", "-b", "main"], timer);
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v1"], timer);
+    const full = await git(["rev-parse", "HEAD"], timer);
+    const short = full.slice(0, 7);
+    const url = timer.replaceAll("\\", "/");
+    await makeLib(tmp, "other");
+    const project = await makeGame(
+      tmp,
+      `[dependencies.timer]\ngit = "${url}"\nref = "${short}"\n\n` +
+        '[dependencies.other]\npath = "../../other"\n',
+    );
+    await bundle(project);
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies.find((dep) =>
+        dep.name === "timer"
+      )?.declared_ref,
+      short,
+    );
+
+    await Deno.writeTextFile(
+      project.manifestPath,
+      `[dependencies.timer]\ngit = "${url}"\nref = "${full}"\n\n` +
+        '[dependencies.other]\npath = "../../other"\n',
+    );
+    await Deno.writeTextFile(join(tmp, "other", "lib", "other.rb"), "# y\n");
+    await updateDependency(project, "other");
+
+    const locked = (await readLock(project.lockPath))?.dependencies.find((
+      dep,
+    ) => dep.name === "timer");
+    assertEquals(
+      { declared_ref: locked?.declared_ref, ref: locked?.ref },
+      { declared_ref: full, ref: full },
+    );
+  });
 });

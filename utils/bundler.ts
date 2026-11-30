@@ -535,8 +535,8 @@ export const updateDependency = async (
     lock: oldLock,
     // Re-fetch the target, plus any entry whose declared spec no longer
     // matches what was locked (e.g. a parent update changed a child's pin).
-    // An explicit ref equal to the locked sha is a pin. A floating dep has
-    // no spec.ref, so the resolved sha alone does not refetch it.
+    // A floating dep has no spec.ref, so the resolved sha alone does not
+    // refetch it. Replacing `ref = "main"` or a short ref with that sha does.
     refetch: (depName, locked, spec) => {
       if (depName === name) return true;
       const comparable: DependencySpec = { ...spec };
@@ -545,11 +545,13 @@ export const updateDependency = async (
       // be stored, or dropping it later cannot follow HEAD.
       const addsPin = !locked.declared_ref && !!spec.ref &&
         spec.ref === locked.ref;
+      // Drop the ref only when the declaration still names the recorded pin.
+      // Matching the resolved sha hid a change from "main" or a short ref
+      // onto that same commit, so the next update followed the old name.
       if (
         comparable.ref &&
         !addsPin &&
-        (comparable.ref === locked.ref ||
-          comparable.ref === locked.declared_ref)
+        comparable.ref === locked.declared_ref
       ) {
         delete comparable.ref;
       }
