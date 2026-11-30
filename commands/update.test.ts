@@ -261,4 +261,106 @@ describe("update", () => {
     );
     assert(result !== "drenv: already up to date");
   });
+
+  it("reports an entrypoint override when the require path stays put", async () => {
+    await Deno.writeTextFile(join(tmp, "lib", "conjuration.rb"), "# lib\n");
+    await Deno.writeTextFile(
+      project.manifestPath,
+      '[dependencies.conjuration]\npath = "../../lib"\n',
+    );
+    await bundle(project);
+    await Deno.writeTextFile(
+      project.manifestPath,
+      '[dependencies.conjuration]\npath = "../../lib"\nentrypoint = "conjuration.rb"\n',
+    );
+
+    const result = await update();
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies[0]?.entrypoint,
+      "conjuration.rb",
+    );
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies[0]?.require,
+      ["vendor/conjuration/conjuration.rb"],
+    );
+    assert(result !== "drenv: already up to date");
+    assertEquals(logs[0], "drenv: updated");
+  });
+
+  it("reports a declared ref pin when the resolved commit stays put", async () => {
+    const repo = join(tmp, "timer");
+    await ensureDir(join(repo, "lib"));
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# timer\n");
+    await git(["init", "-b", "main"], repo);
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "v1"], repo);
+    const sha = await git(["rev-parse", "HEAD"], repo);
+    await Deno.writeTextFile(
+      project.manifestPath,
+      `[dependencies.timer]\ngit = "${repo}"\nbranch = "main"\n`,
+    );
+    await bundle(project);
+    await Deno.writeTextFile(
+      project.manifestPath,
+      `[dependencies.timer]\ngit = "${repo}"\nbranch = "main"\nref = "${sha}"\n`,
+    );
+
+    logs.length = 0;
+    const result = await update();
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies[0]?.declared_ref,
+      sha,
+    );
+    assert(result !== "drenv: already up to date");
+    assert(logs.includes("drenv: updated"));
+  });
+
+  it("reports a bundle order change when a path parent drops an edge", async () => {
+    await ensureDir(join(tmp, "dragon_input", "lib"));
+    await Deno.writeTextFile(
+      join(tmp, "dragon_input", "lib", "dragon_input.rb"),
+      "# di\n",
+    );
+    await ensureDir(join(tmp, "conjuration", "lib"));
+    await Deno.writeTextFile(
+      join(tmp, "conjuration", "lib", "conjuration.rb"),
+      "# cj\n",
+    );
+    await Deno.writeTextFile(
+      join(tmp, "conjuration", "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "conjuration.rb"\n\n' +
+        '[dependencies.dragon_input]\npath = "../dragon_input"\n',
+    );
+    await Deno.writeTextFile(
+      project.manifestPath,
+      '[dependencies.conjuration]\npath = "../../conjuration"\n\n' +
+        '[dependencies.dragon_input]\npath = "../../dragon_input"\n',
+    );
+    await bundle(project);
+    const before = await Deno.readTextFile(
+      join(project.mygame, "app", "drenv_bundle.rb"),
+    );
+    assert(
+      before.indexOf("vendor/dragon_input/") <
+        before.indexOf("vendor/conjuration/"),
+      before,
+    );
+
+    await Deno.writeTextFile(
+      join(tmp, "conjuration", "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "conjuration.rb"\n',
+    );
+    logs.length = 0;
+    const result = await update();
+    const after = await Deno.readTextFile(
+      join(project.mygame, "app", "drenv_bundle.rb"),
+    );
+    assert(
+      after.indexOf("vendor/conjuration/") <
+        after.indexOf("vendor/dragon_input/"),
+      after,
+    );
+    assert(result !== "drenv: already up to date");
+    assertEquals(logs[0], "drenv: updated");
+  });
 });

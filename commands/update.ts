@@ -21,6 +21,12 @@ const diff = (before: Lockfile | null, after: Lockfile): string[] => {
       changes.push(
         `  ${dep.name}  ${shortRef(prev.ref)} → ${shortRef(dep.ref)}`,
       );
+    } else if (prev.declared_ref !== dep.declared_ref) {
+      changes.push(
+        `  ${dep.name}  ${shortRef(prev.declared_ref)} → ${
+          shortRef(dep.declared_ref)
+        }`,
+      );
     } else if (prev.source !== dep.source) {
       changes.push(`  ${dep.name}  ${prev.source} → ${dep.source}`);
     } else if (prev.tag !== dep.tag) {
@@ -35,6 +41,19 @@ const diff = (before: Lockfile | null, after: Lockfile): string[] => {
     ) {
       changes.push(
         `  ${dep.name}  ${prev.require.join(", ")} → ${dep.require.join(", ")}`,
+      );
+    } else if (prev.entrypoint !== dep.entrypoint) {
+      changes.push(
+        `  ${dep.name}  ${prev.entrypoint ?? ""} → ${dep.entrypoint ?? ""}`,
+      );
+    } else if (
+      (prev.via ?? []).length !== (dep.via ?? []).length ||
+      (prev.via ?? []).some((parent, index) => parent !== dep.via?.[index])
+    ) {
+      changes.push(
+        `  ${dep.name}  ${(prev.via ?? []).join(", ")} → ${
+          (dep.via ?? []).join(", ")
+        }`,
       );
     } else if (prev.integrity !== dep.integrity) {
       changes.push(`  ${dep.name}  content changed`);
