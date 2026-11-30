@@ -65,7 +65,8 @@ export const findProject = async (
     // Name before contents: `mygame/mygame` must not win over the real root.
     // Starting inside the game folder returns that project. A nested `mygame`
     // reached by walking up is skipped when an outer game already exists.
-    if (basename(dir) === "mygame") {
+    // A file named `mygame` is not the game folder. Only a directory is.
+    if (basename(dir) === "mygame" && await isDirectory(dir)) {
       if (dir === origin || !ancestorNamedMygame(dirname(dir))) {
         return project(dirname(dir));
       }
