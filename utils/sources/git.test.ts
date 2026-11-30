@@ -107,4 +107,24 @@ describe("gitRef", () => {
       main,
     );
   });
+
+  it("resolves a branch when an annotated tag shares its name", async () => {
+    await git(["tag", "-a", "v1", "-m", "annotated"], repo);
+    const tagged = await git(["rev-parse", "v1^{}"], repo);
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# branched\n");
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "branched"], repo);
+    await git(["branch", "v1"], repo);
+    const branched = await git(["rev-parse", "refs/heads/v1"], repo);
+    assert(tagged !== branched);
+
+    assertEquals(
+      await gitRef({ name: "timer", git: repo, branch: "v1" }),
+      branched,
+    );
+    assertEquals(
+      await gitRef({ name: "timer", git: repo, tag: "v1" }),
+      tagged,
+    );
+  });
 });

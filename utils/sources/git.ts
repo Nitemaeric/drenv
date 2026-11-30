@@ -39,6 +39,15 @@ const git = async (
 export const gitRef = async (
   spec: DependencySpec,
 ): Promise<string | null> => {
+  // A declared ref is a sha, not a name. Otherwise tag wins over branch, so
+  // `tag = "v1"` does not resolve a branch that happens to be named `v1`.
+  const pin = spec.ref
+    ? "ref"
+    : spec.tag
+    ? "tag"
+    : spec.branch
+    ? "branch"
+    : "head";
   const named = spec.ref ?? spec.tag ?? spec.branch ?? "HEAD";
   // `ls-remote <name>` is a tail match, so an annotated tag returns only the
   // tag object. `<name>^{}` asks for the peeled commit; a lightweight tag,
@@ -59,9 +68,16 @@ export const gitRef = async (
   }).filter((line) => line.sha);
 
   // `ls-remote`'s pattern is a tail match: `v1` also lists `refs/tags/pre/v1`.
-  // Only the exact branch, tag, or HEAD counts. Prefer the peeled commit.
+  // Only the exact branch, tag, or HEAD counts. Prefer the peeled commit of
+  // that one kind of ref.
   const exact = (ref: string): boolean => {
-    if (named === "HEAD") return ref === "HEAD";
+    if (pin === "head") return ref === "HEAD";
+    if (pin === "tag") {
+      return ref === `refs/tags/${named}` || ref === `refs/tags/${named}^{}`;
+    }
+    if (pin === "branch") {
+      return ref === `refs/heads/${named}` || ref === `refs/heads/${named}^{}`;
+    }
     return ref === `refs/heads/${named}` ||
       ref === `refs/tags/${named}` ||
       ref === `refs/heads/${named}^{}` ||
@@ -79,7 +95,8 @@ export const vendorGit = async (
   const url = spec.git!;
   // `ref` wins over tag/branch, matching `gitRef` / `vendorGithub`. A sha is
   // not fetchable with `--depth 1`, so any declared ref clones in full.
-  const named = spec.tag ?? spec.branch;
+  // `clone --branch` prefers a branch when a tag shares its name, so a tag
+  // is fetched by its tag ref.
 
   const tmp = await Deno.makeTempDir({ prefix: "drenv-git-" });
 
@@ -95,19 +112,52 @@ export const vendorGit = async (
           `drenv: failed to checkout '${spec.ref}' for '${spec.name}'`,
         );
       }
-    } else if (named) {
+    } else if (spec.tag) {
+      const fail = () => {
+        throw new Error(
+          `drenv: failed to clone '${spec.name}' from ${url} (ref ${spec.tag})`,
+        );
+      };
+      if (!await git(["init", tmp]).then((r) => r.ok)) fail();
+      if (
+        !await git(["-C", tmp, "remote", "add", "origin", url]).then((r) =>
+          r.ok
+        )
+      ) fail();
+      if (
+        !await git([
+          "-C",
+          tmp,
+          "fetch",
+          "--depth",
+          "1",
+          "origin",
+          `tag`,
+          spec.tag,
+        ]).then((r) => r.ok)
+      ) fail();
+      if (
+        !await git(["-C", tmp, "checkout", "--detach", "FETCH_HEAD"]).then((
+          r,
+        ) => r.ok)
+      ) {
+        throw new Error(
+          `drenv: failed to checkout '${spec.tag}' for '${spec.name}'`,
+        );
+      }
+    } else if (spec.branch) {
       const { ok } = await git([
         "clone",
         "--depth",
         "1",
         "--branch",
-        named,
+        spec.branch,
         url,
         tmp,
       ]);
       if (!ok) {
         throw new Error(
-          `drenv: failed to clone '${spec.name}' from ${url} (ref ${named})`,
+          `drenv: failed to clone '${spec.name}' from ${url} (ref ${spec.branch})`,
         );
       }
     } else {
