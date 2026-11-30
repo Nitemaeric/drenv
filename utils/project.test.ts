@@ -61,4 +61,20 @@ describe("findProject", () => {
     const fromApp = await findProject(join(tmp, "game", "mygame", "app"));
     assertEquals(fromApp.root, join(tmp, "game"));
   });
+
+  it("returns the outer game from inside a nested mygame", async () => {
+    await ensureDir(join(tmp, "game", "mygame", "extra", "mygame", "app"));
+
+    const fromNested = await findProject(
+      join(tmp, "game", "mygame", "extra", "mygame", "app"),
+    );
+    assertEquals(fromNested.root, join(tmp, "game"));
+    assertEquals(fromNested.mygame, join(tmp, "game", "mygame"));
+
+    // Starting at the inner game folder still names that folder's parent.
+    const fromInner = await findProject(
+      join(tmp, "game", "mygame", "extra", "mygame"),
+    );
+    assertEquals(fromInner.root, join(tmp, "game", "mygame", "extra"));
+  });
 });

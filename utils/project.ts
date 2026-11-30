@@ -58,12 +58,17 @@ const ancestorNamedMygame = (dir: string): boolean => {
 export const findProject = async (
   start: string = Deno.cwd(),
 ): Promise<Project> => {
-  let dir = resolve(start);
+  const origin = resolve(start);
+  let dir = origin;
 
   while (true) {
     // Name before contents: `mygame/mygame` must not win over the real root.
+    // Starting inside the game folder returns that project. A nested `mygame`
+    // reached by walking up is skipped when an outer game already exists.
     if (basename(dir) === "mygame") {
-      return project(dirname(dir));
+      if (dir === origin || !ancestorNamedMygame(dirname(dir))) {
+        return project(dirname(dir));
+      }
     }
     // A nested `mygame` inside a game (`game/mygame/extra/mygame`) is not a
     // second project. Keep walking so the ancestor named `mygame` wins.
