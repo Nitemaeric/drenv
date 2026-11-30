@@ -10,8 +10,6 @@ jobs:
         os:
           - name: x86_64-pc-windows-msvc
             runner: windows-latest
-          - name: x86_64-apple-darwin
-            runner: macos-14
           - name: aarch64-apple-darwin
             runner: macos-latest
           - name: x86_64-unknown-linux-gnu
@@ -35,8 +33,9 @@ jobs:
           - name: x86_64-pc-windows-msvc
             runner: windows-latest
             smoke: true
+          # GitHub retired macos-14 on 2026-11-02. Cross-compile the Intel binary.
           - name: x86_64-apple-darwin
-            runner: macos-14
+            runner: macos-15
             smoke: false
           - name: aarch64-apple-darwin
             runner: macos-latest
