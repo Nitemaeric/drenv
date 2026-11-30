@@ -269,12 +269,11 @@ const resolveGraph = async (
             register(lockedSpec, node);
             continue;
           }
-          // Drop the commit ref so only the named target (not every bare ref)
-          // picks up the on-disk declaration.
-          const neutral: DependencySpec = { ...lockedSpec };
-          delete neutral.ref;
+          // Pass the locked declaration. Stripping its ref here made a pinned
+          // child look dropped, so updating an unrelated dependency moved it
+          // onto the tag. The named child or parent still re-resolves.
           register(
-            refetch(child.name, child, neutral)
+            refetch(child.name, child, lockedSpec)
               ? normalizeChild(fromDisk, node)
               : lockedSpec,
             node,
@@ -540,10 +539,14 @@ export const updateDependency = async (
     refetch: (depName, locked, spec) => {
       if (depName === name) return true;
       const comparable: DependencySpec = { ...spec };
-      // A ref equal to the locked sha (or the sha the manifest declared) is
-      // that pin, not a new one — even when a tag or branch is also set.
+      // A ref equal to the sha already recorded is that pin. A tag or branch
+      // lock with no declared_ref has not recorded one yet: an explicit ref
+      // at the current commit is a new pin and has to be stored.
+      const addsPin = !locked.declared_ref && !!(spec.tag || spec.branch) &&
+        spec.ref === locked.ref;
       if (
         comparable.ref &&
+        !addsPin &&
         (comparable.ref === locked.ref ||
           comparable.ref === locked.declared_ref)
       ) {

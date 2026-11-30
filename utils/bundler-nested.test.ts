@@ -1047,4 +1047,160 @@ describe("bundler (nested dependencies)", () => {
       await server.shutdown();
     }
   });
+
+  it("does not move a path parent's ref pin when an unrelated dep updates", async () => {
+    const timer = await makeLib(tmp, "timer", undefined, "# v1\n");
+    await git(["init", "-b", "main"], timer);
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v1"], timer);
+    await git(["tag", "v1"], timer);
+
+    await Deno.writeTextFile(join(timer, "lib", "timer.rb"), "# v2\n");
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v2"], timer);
+    const pinned = await git(["rev-parse", "HEAD"], timer);
+
+    const url = timer.replaceAll("\\", "/");
+    await makeLib(
+      tmp,
+      "conjuration",
+      '[package]\nroot = "lib"\nentrypoint = "conjuration.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${url}"\ntag = "v1"\nref = "${pinned}"\n`,
+    );
+    await makeLib(tmp, "other");
+
+    const project = await makeGame(
+      tmp,
+      '[dependencies.conjuration]\npath = "../../conjuration"\n\n' +
+        '[dependencies.other]\npath = "../../other"\n',
+    );
+    await bundle(project);
+
+    await Deno.writeTextFile(
+      join(tmp, "conjuration", "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "conjuration.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${url}"\ntag = "v1"\n`,
+    );
+    await Deno.writeTextFile(
+      join(tmp, "other", "lib", "other.rb"),
+      "# moved\n",
+    );
+    await updateDependency(project, "other");
+
+    const locked = (await readLock(project.lockPath))?.dependencies.find((
+      dep,
+    ) => dep.name === "timer");
+    assertEquals(locked?.ref, pinned);
+    assertEquals(locked?.declared_ref, pinned);
+    assertEquals(
+      (await Deno.readTextFile(
+        join(project.mygame, "vendor", "timer", "timer.rb"),
+      )).replaceAll("\r\n", "\n"),
+      "# v2\n",
+    );
+  });
+
+  it("records an explicit ref a git parent adds at the already locked commit", async () => {
+    const timer = await makeLib(tmp, "timer", undefined, "# v1\n");
+    await git(["init", "-b", "main"], timer);
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v1"], timer);
+    const pinned = await git(["rev-parse", "HEAD"], timer);
+    await git(["tag", "v1"], timer);
+    await Deno.writeTextFile(join(timer, "lib", "timer.rb"), "# v2\n");
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v2"], timer);
+
+    const url = timer.replaceAll("\\", "/");
+    const parent = await makeLib(
+      tmp,
+      "parent",
+      '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${url}"\ntag = "v1"\n`,
+    );
+    await git(["init", "-b", "main"], parent);
+    await git(["add", "."], parent);
+    await git(["commit", "-m", "parent-v1"], parent);
+
+    const project = await makeGame(
+      tmp,
+      `[dependencies.parent]\ngit = "${parent.replaceAll("\\", "/")}"\n`,
+    );
+    await bundle(project);
+    const parentBefore = (await readLock(project.lockPath))?.dependencies
+      .find((dep) => dep.name === "parent")?.ref;
+
+    await Deno.writeTextFile(
+      join(parent, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${url}"\ntag = "v1"\nref = "${pinned}"\n`,
+    );
+    await git(["add", "."], parent);
+    await git(["commit", "-m", "pin-ref"], parent);
+    await updateDependency(project, "parent");
+
+    const parentAfter = (await readLock(project.lockPath))?.dependencies.find((
+      dep,
+    ) => dep.name === "parent")?.ref;
+    assert(parentAfter && parentAfter !== parentBefore);
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies.find((dep) =>
+        dep.name === "timer"
+      )?.declared_ref,
+      pinned,
+    );
+  });
+
+  it("keeps a git parent's explicit ref when the tag later moves", async () => {
+    const timer = await makeLib(tmp, "timer", undefined, "# v1\n");
+    await git(["init", "-b", "main"], timer);
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v1"], timer);
+    const pinned = await git(["rev-parse", "HEAD"], timer);
+    await git(["tag", "v1"], timer);
+    await Deno.writeTextFile(join(timer, "lib", "timer.rb"), "# v2\n");
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v2"], timer);
+
+    const url = timer.replaceAll("\\", "/");
+    const parent = await makeLib(
+      tmp,
+      "parent",
+      '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${url}"\ntag = "v1"\n`,
+    );
+    await git(["init", "-b", "main"], parent);
+    await git(["add", "."], parent);
+    await git(["commit", "-m", "parent-v1"], parent);
+
+    const project = await makeGame(
+      tmp,
+      `[dependencies.parent]\ngit = "${parent.replaceAll("\\", "/")}"\n`,
+    );
+    await bundle(project);
+
+    await Deno.writeTextFile(
+      join(parent, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${url}"\ntag = "v1"\nref = "${pinned}"\n`,
+    );
+    await git(["add", "."], parent);
+    await git(["commit", "-m", "pin-ref"], parent);
+    await updateDependency(project, "parent");
+
+    await git(["tag", "-f", "v1"], timer);
+    await updateDependency(project, "timer");
+
+    const locked = (await readLock(project.lockPath))?.dependencies.find((
+      dep,
+    ) => dep.name === "timer");
+    assertEquals(locked?.ref, pinned);
+    assertEquals(locked?.declared_ref, pinned);
+    assertEquals(
+      (await Deno.readTextFile(
+        join(project.mygame, "vendor", "timer", "timer.rb"),
+      )).replaceAll("\r\n", "\n"),
+      "# v1\n",
+    );
+  });
 });
