@@ -40,11 +40,26 @@ export const gitRef = async (
   spec: DependencySpec,
 ): Promise<string | null> => {
   const named = spec.ref ?? spec.tag ?? spec.branch ?? "HEAD";
-  const { ok, stdout } = await git(["ls-remote", spec.git!, named]);
+  // `ls-remote <name>` is a tail match, so an annotated tag returns only the
+  // tag object. `<name>^{}` asks for the peeled commit; a lightweight tag,
+  // branch, or unadvertised sha adds no line.
+  const { ok, stdout } = await git([
+    "ls-remote",
+    spec.git!,
+    named,
+    `${named}^{}`,
+  ]);
   if (!ok || !stdout) return null;
 
-  // Each line is "<sha>\t<ref>"; take the first match's sha.
-  return stdout.split("\n")[0]?.split("\t")[0] || null;
+  const lines = stdout.split("\n").map((line) => {
+    const tab = line.indexOf("\t");
+    const sha = (tab === -1 ? line : line.slice(0, tab)).trim();
+    const ref = tab === -1 ? "" : line.slice(tab + 1).trim();
+    return { sha, ref };
+  }).filter((line) => line.sha);
+
+  const peeled = lines.find((line) => line.ref.endsWith("^{}"));
+  return (peeled ?? lines[0])?.sha || null;
 };
 
 export const vendorGit = async (

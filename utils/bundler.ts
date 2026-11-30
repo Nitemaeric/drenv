@@ -15,7 +15,9 @@ import {
   writeLock,
 } from "./lockfile.ts";
 import { fileDigest, treeDigest } from "./integrity.ts";
+import { copyTree } from "./copy-tree.ts";
 import { type VendorContext, vendorDependency } from "./sources/mod.ts";
+import { readLibraryDependencies, vendorDir } from "./sources/resolve.ts";
 import { ensureVendorIgnore, writeBundleFile } from "./bundle-file.ts";
 import type { Project } from "./project.ts";
 
@@ -80,15 +82,15 @@ export const lockedToSpec = (locked: LockedDependency): DependencySpec => {
   return spec;
 };
 
-/** Like lockedToSpec, but with the declared pin (tag/branch) instead of the
- * resolved ref — the spec to use when *updating* the dependency. */
+/** Like lockedToSpec, but for an update. A tag or branch stays the declared
+ * pin, so the resolved sha is dropped and may move. A bare commit ref is kept. */
 export const lockedToDeclaredSpec = (
   locked: LockedDependency,
 ): DependencySpec => {
   const spec = lockedToSpec(locked);
-  delete spec.ref;
   spec.tag = locked.tag;
   spec.branch = locked.branch;
+  if (locked.tag || locked.branch) delete spec.ref;
   return spec;
 };
 
@@ -113,6 +115,22 @@ type GraphOptions = {
   ) => boolean;
 };
 
+/** Copies a vendor directory aside so a failed resolve can put it back. */
+const backupVendorDir = async (dir: string): Promise<string | null> => {
+  if (!await exists(dir)) return null;
+  const backup = await Deno.makeTempDir({ prefix: "drenv-vendor-" });
+  await copyTree(dir, backup);
+  return backup;
+};
+
+const restoreVendorDir = async (
+  dir: string,
+  backup: string | null,
+): Promise<void> => {
+  await Deno.remove(dir, { recursive: true }).catch(() => {});
+  if (backup) await copyTree(backup, dir);
+};
+
 /**
  * Resolves the full dependency graph — the game's declared dependencies plus
  * everything they declare in their own `[dependencies]` — into topologically
@@ -127,142 +145,197 @@ const resolveGraph = async (
   manifestDeps: DependencySpec[],
   { ctx, lock, refetch }: GraphOptions,
 ): Promise<LockedDependency[]> => {
-  const nodes = new Map<string, Node>();
-  const queue: string[] = [];
-
-  for (const spec of manifestDeps) {
-    nodes.set(spec.name, {
-      spec,
-      topLevel: true,
-      via: new Set(),
-      children: [],
-    });
-    queue.push(spec.name);
-  }
-
-  const register = (spec: DependencySpec, parent: Node) => {
-    if (!parent.children.includes(spec.name)) {
-      parent.children.push(spec.name);
+  // vendorDependency writes into vendor/ before the lock is replaced. If a
+  // later dependency throws, restore the directories this resolve changed.
+  const backups = new Map<string, string | null>();
+  const vendorTracked = async (spec: DependencySpec) => {
+    // Reject an escaping name before snapshotting, so restore cannot delete
+    // outside vendor/<name>.
+    const dir = vendorDir(ctx, spec.name);
+    if (!backups.has(spec.name)) {
+      backups.set(spec.name, await backupVendorDir(dir));
     }
+    return await vendorDependency(spec, ctx);
+  };
 
-    const existing = nodes.get(spec.name);
-    if (!existing) {
+  try {
+    const nodes = new Map<string, Node>();
+    const queue: string[] = [];
+
+    for (const spec of manifestDeps) {
       nodes.set(spec.name, {
         spec,
-        topLevel: false,
-        via: new Set([parent.spec.name]),
+        topLevel: true,
+        via: new Set(),
         children: [],
       });
       queue.push(spec.name);
-      return;
     }
 
-    if (existing.topLevel) {
+    const register = (spec: DependencySpec, parent: Node) => {
+      if (!parent.children.includes(spec.name)) {
+        parent.children.push(spec.name);
+      }
+
+      const existing = nodes.get(spec.name);
+      if (!existing) {
+        nodes.set(spec.name, {
+          spec,
+          topLevel: false,
+          via: new Set([parent.spec.name]),
+          children: [],
+        });
+        queue.push(spec.name);
+        return;
+      }
+
+      if (existing.topLevel) {
+        if (specIdentity(existing.spec) !== specIdentity(spec)) {
+          ctx.log(
+            `drenv: '${parent.spec.name}' wants ${spec.name} (${
+              specIdentity(spec).split("|")[0]
+            }) but your drenv.toml declares it — using your spec`,
+          );
+        }
+        // Still record the edge. A later update rebuilds children only from
+        // `via`, and this package has to be required before `parent`.
+        existing.via.add(parent.spec.name);
+        return;
+      }
+
       if (specIdentity(existing.spec) !== specIdentity(spec)) {
-        ctx.log(
-          `drenv: '${parent.spec.name}' wants ${spec.name} (${
-            specIdentity(spec).split("|")[0]
-          }) but your drenv.toml declares it — using your spec`,
+        const [other] = existing.via;
+        throw new Error(
+          `drenv: '${other}' and '${parent.spec.name}' declare conflicting specs for '${spec.name}' — declare it in mygame/drenv.toml to pick one`,
         );
       }
-      // Still record the edge. A later update rebuilds children only from
-      // `via`, and this package has to be required before `parent`.
+
       existing.via.add(parent.spec.name);
-      return;
-    }
-
-    if (specIdentity(existing.spec) !== specIdentity(spec)) {
-      const [other] = existing.via;
-      throw new Error(
-        `drenv: '${other}' and '${parent.spec.name}' declare conflicting specs for '${spec.name}' — declare it in mygame/drenv.toml to pick one`,
-      );
-    }
-
-    existing.via.add(parent.spec.name);
-  };
-
-  /** Rewrites a library-declared child spec into game-relative terms. */
-  const normalizeChild = (
-    child: DependencySpec,
-    parent: Node,
-  ): DependencySpec => {
-    if (sourceKind(child) !== "path") return child;
-
-    // A relative path in a remote library points at nothing on this machine.
-    if (!parent.sourceDir) {
-      throw new Error(
-        `drenv: '${parent.spec.name}' declares path dependency '${child.name}' — path dependencies can't be transitive from remote sources`,
-      );
-    }
-
-    const absolute = resolve(parent.sourceDir, child.path!);
-    return {
-      ...child,
-      path: (relative(ctx.manifestDir, absolute) || ".").replaceAll("\\", "/"),
     };
-  };
 
-  while (queue.length > 0) {
-    const name = queue.shift()!;
-    const node = nodes.get(name)!;
-    const locked = lock?.dependencies.find((dep) => dep.name === name);
+    /** Rewrites a library-declared child spec into game-relative terms. */
+    const normalizeChild = (
+      child: DependencySpec,
+      parent: Node,
+    ): DependencySpec => {
+      if (sourceKind(child) !== "path") return child;
 
-    if (locked && !refetch(name, locked, node.spec)) {
-      node.locked = locked;
-
-      // Reused entries re-derive their children from the lock graph.
-      for (const child of lock!.dependencies) {
-        if (child.via?.includes(name)) {
-          register(lockedToDeclaredSpec(child), node);
-        }
+      // A relative path in a remote library points at nothing on this machine.
+      if (!parent.sourceDir) {
+        throw new Error(
+          `drenv: '${parent.spec.name}' declares path dependency '${child.name}' — path dependencies can't be transitive from remote sources`,
+        );
       }
-      continue;
+
+      const absolute = resolve(parent.sourceDir, child.path!);
+      return {
+        ...child,
+        path: (relative(ctx.manifestDir, absolute) || ".").replaceAll(
+          "\\",
+          "/",
+        ),
+      };
+    };
+
+    while (queue.length > 0) {
+      const name = queue.shift()!;
+      const node = nodes.get(name)!;
+      const locked = lock?.dependencies.find((dep) => dep.name === name);
+
+      if (locked && !refetch(name, locked, node.spec)) {
+        node.locked = locked;
+
+        // A path parent's manifest is still on disk, so a named update can
+        // re-resolve a child at the pin that file declares. The lock's resolved
+        // sha alone cannot tell that pin from a floating dep.
+        let declared: Map<string, DependencySpec> | null = null;
+        if (sourceKind(node.spec) === "path" && node.spec.path) {
+          node.sourceDir ??= resolve(ctx.manifestDir, node.spec.path);
+          const deps = await readLibraryDependencies(node.sourceDir);
+          if (deps.length) {
+            declared = new Map(deps.map((dep) => [dep.name, dep]));
+          }
+        }
+
+        // Reused entries re-derive their children from the lock graph.
+        for (const child of lock!.dependencies) {
+          if (!child.via?.includes(name)) continue;
+          const lockedSpec = lockedToDeclaredSpec(child);
+          const fromDisk = declared?.get(child.name);
+          if (!fromDisk) {
+            register(lockedSpec, node);
+            continue;
+          }
+          // Drop the commit ref so only the named target (not every bare ref)
+          // picks up the on-disk declaration.
+          const neutral: DependencySpec = { ...lockedSpec };
+          delete neutral.ref;
+          register(
+            refetch(child.name, child, neutral)
+              ? normalizeChild(fromDisk, node)
+              : lockedSpec,
+            node,
+          );
+        }
+        continue;
+      }
+
+      const result = await vendorTracked(node.spec);
+      node.locked = result.locked;
+      node.sourceDir = result.sourceDir;
+
+      for (const child of result.dependencies) {
+        register(normalizeChild(child, node), node);
+      }
     }
 
-    const result = await vendorDependency(node.spec, ctx);
-    node.locked = result.locked;
-    node.sourceDir = result.sourceDir;
+    // Post-order DFS from the top-level roots: children (dependencies) are
+    // emitted before their parents, so the bundle file requires them in order.
+    const ordered: LockedDependency[] = [];
+    const state = new Map<string, "visiting" | "done">();
 
-    for (const child of result.dependencies) {
-      register(normalizeChild(child, node), node);
+    const visit = (name: string, chain: string[]) => {
+      const status = state.get(name);
+      if (status === "done") return;
+      if (status === "visiting") {
+        throw new Error(
+          `drenv: dependency cycle: ${[...chain, name].join(" -> ")}`,
+        );
+      }
+
+      state.set(name, "visiting");
+      const node = nodes.get(name)!;
+      for (const child of node.children) {
+        visit(child, [...chain, name]);
+      }
+      state.set(name, "done");
+
+      const via = [...node.via].sort();
+      ordered.push({
+        ...node.locked!,
+        // Keep parents even for a top-level package — `via` is the only edge
+        // that survives into the lock, and require order is rebuilt from it.
+        via: via.length ? via : undefined,
+      });
+    };
+
+    for (const spec of manifestDeps) {
+      visit(spec.name, []);
+    }
+
+    return ordered;
+  } catch (error) {
+    for (const [depName, backup] of backups) {
+      await restoreVendorDir(join(ctx.mygame, "vendor", depName), backup);
+    }
+    throw error;
+  } finally {
+    for (const backup of backups.values()) {
+      if (backup) {
+        await Deno.remove(backup, { recursive: true }).catch(() => {});
+      }
     }
   }
-
-  // Post-order DFS from the top-level roots: children (dependencies) are
-  // emitted before their parents, so the bundle file requires them in order.
-  const ordered: LockedDependency[] = [];
-  const state = new Map<string, "visiting" | "done">();
-
-  const visit = (name: string, chain: string[]) => {
-    const status = state.get(name);
-    if (status === "done") return;
-    if (status === "visiting") {
-      throw new Error(
-        `drenv: dependency cycle: ${[...chain, name].join(" -> ")}`,
-      );
-    }
-
-    state.set(name, "visiting");
-    const node = nodes.get(name)!;
-    for (const child of node.children) {
-      visit(child, [...chain, name]);
-    }
-    state.set(name, "done");
-
-    const via = [...node.via].sort();
-    ordered.push({
-      ...node.locked!,
-      // Keep parents even for a top-level package — `via` is the only edge
-      // that survives into the lock, and require order is rebuilt from it.
-      via: via.length ? via : undefined,
-    });
-  };
-
-  for (const spec of manifestDeps) {
-    visit(spec.name, []);
-  }
-
-  return ordered;
 };
 
 /** Removes vendor directories of packages that fell out of the graph. */
@@ -276,7 +349,7 @@ const removeOrphans = async (
   const live = new Set(dependencies.map((dep) => dep.name));
   for (const dep of oldLock.dependencies) {
     if (!live.has(dep.name)) {
-      await Deno.remove(join(project.mygame, "vendor", dep.name), {
+      await Deno.remove(vendorDir(context(project, () => {}), dep.name), {
         recursive: true,
       }).catch(() => {});
     }
@@ -363,7 +436,7 @@ export const reconcile = async (
     // would fetch upstream's latest and leave vendor/ out of step with the lock.
     const spec = manifest.dependencies.find((d) => d.name === locked.name) ??
       lockedToSpec(locked);
-    const dir = join(project.mygame, "vendor", locked.name);
+    const dir = vendorDir(ctx, locked.name);
 
     if (sourceKind(spec) === "path") {
       const result = await vendorDependency(spec, ctx);
@@ -380,7 +453,9 @@ export const reconcile = async (
     } else if (!await matches(dir, locked.integrity)) {
       await vendorDependency(lockedToSpec(locked), ctx);
 
-      if (frozen && !await matches(dir, locked.integrity)) {
+      // A re-fetch that does not come back as the locked bytes must not be
+      // required while the lock hash stays put — frozen or not.
+      if (!await matches(dir, locked.integrity)) {
         throw new Error(
           `drenv: dependency '${locked.name}' does not match the lockfile — run \`drenv bundle\``,
         );
@@ -430,8 +505,19 @@ export const updateDependency = async (
     lock: oldLock,
     // Re-fetch the target, plus any entry whose declared spec no longer
     // matches what was locked (e.g. a parent update changed a child's pin).
-    refetch: (depName, locked, spec) =>
-      depName === name || specIdentity(spec) !== lockedIdentity(locked),
+    // A bare ref equal to the locked sha is that resolved commit, not a new
+    // pin — counting it would refetch every commit-pinned dep.
+    refetch: (depName, locked, spec) => {
+      if (depName === name) return true;
+      const comparable: DependencySpec = { ...spec };
+      if (
+        comparable.ref && comparable.ref === locked.ref && !comparable.tag &&
+        !comparable.branch && !locked.tag && !locked.branch
+      ) {
+        delete comparable.ref;
+      }
+      return specIdentity(comparable) !== lockedIdentity(locked);
+    },
   });
 
   return finalize(project, dependencies, oldLock);

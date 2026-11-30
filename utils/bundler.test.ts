@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, it } from "@std/testing/bdd";
-import { assert, assertEquals, assertFalse } from "@std/assert";
+import { assert, assertEquals, assertFalse, assertRejects } from "@std/assert";
 import { ensureDir, exists } from "@std/fs";
 import { join } from "@std/path";
 
-import { bundle, reconcile } from "./bundler.ts";
+import { bundle, lockedToDeclaredSpec, reconcile } from "./bundler.ts";
 import { readLock } from "./lockfile.ts";
 import type { Project } from "./project.ts";
 
@@ -238,6 +238,131 @@ describe("bundler (library-resolved entrypoint)", () => {
         join(project.mygame, "vendor", "mylib", "new.rb"),
       ),
       "# new\n",
+    );
+  });
+});
+
+describe("lockedToDeclaredSpec", () => {
+  const locked = {
+    name: "timer",
+    source: "git:/tmp/timer.git",
+    ref: "abc123",
+    require: ["vendor/timer/timer.rb"],
+  };
+
+  it("keeps a commit ref when the lock entry has no tag or branch", () => {
+    const spec = lockedToDeclaredSpec(locked);
+    assertEquals(spec.ref, "abc123");
+    assertEquals(spec.git, "/tmp/timer.git");
+    assertEquals(spec.tag, undefined);
+    assertEquals(spec.branch, undefined);
+  });
+
+  it("drops the resolved sha when a tag or branch is the pin", () => {
+    assertEquals(
+      lockedToDeclaredSpec({ ...locked, tag: "v1" }).ref,
+      undefined,
+    );
+    assertEquals(lockedToDeclaredSpec({ ...locked, tag: "v1" }).tag, "v1");
+    assertEquals(
+      lockedToDeclaredSpec({ ...locked, branch: "main" }).ref,
+      undefined,
+    );
+    assertEquals(
+      lockedToDeclaredSpec({ ...locked, branch: "main" }).branch,
+      "main",
+    );
+  });
+});
+
+describe("bundler (url reconcile)", () => {
+  let tmp: string;
+  let project: Project;
+  let server: Deno.HttpServer;
+  let body: string;
+  let url: string;
+
+  beforeEach(async () => {
+    tmp = await Deno.makeTempDir({ prefix: "drenv-url-" });
+    body = "# locked\n";
+    server = Deno.serve(
+      { port: 0, hostname: "127.0.0.1", onListen() {} },
+      () => new Response(body),
+    );
+    const port = (server.addr as Deno.NetAddr).port;
+    url = `http://127.0.0.1:${port}/widget.rb`;
+
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(join(mygame, "app"));
+    await Deno.writeTextFile(
+      join(mygame, "drenv.toml"),
+      `[dependencies.widget]\nurl = "${url}"\n`,
+    );
+    await Deno.writeTextFile(
+      join(mygame, "app", "main.rb"),
+      "def tick args\nend\n",
+    );
+    project = {
+      root: join(tmp, "game"),
+      mygame,
+      manifestPath: join(mygame, "drenv.toml"),
+      lockPath: join(mygame, "drenv.lock"),
+    };
+  });
+
+  afterEach(async () => {
+    await server.shutdown();
+    await Deno.remove(tmp, { recursive: true });
+  });
+
+  it("rejects a re-download that still does not match the lock", async () => {
+    await bundle(project);
+    const lockBefore = await Deno.readTextFile(project.lockPath);
+    const integrity = (await readLock(project.lockPath))?.dependencies[0]
+      ?.integrity;
+    assert(integrity);
+
+    await Deno.writeTextFile(
+      join(project.mygame, "vendor", "widget", "widget.rb"),
+      "# tampered\n",
+    );
+    body = "# other\n";
+
+    await assertRejects(
+      () => reconcile(project),
+      Error,
+      "does not match the lockfile",
+    );
+    assertEquals(await Deno.readTextFile(project.lockPath), lockBefore);
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies[0]?.integrity,
+      integrity,
+    );
+  });
+
+  it("accepts a re-download that restores the locked bytes", async () => {
+    await bundle(project);
+    const lockBefore = await Deno.readTextFile(project.lockPath);
+    const integrity = (await readLock(project.lockPath))?.dependencies[0]
+      ?.integrity;
+
+    await Deno.writeTextFile(
+      join(project.mygame, "vendor", "widget", "widget.rb"),
+      "# tampered\n",
+    );
+
+    await reconcile(project);
+
+    assertEquals(await Deno.readTextFile(project.lockPath), lockBefore);
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies[0]?.integrity,
+      integrity,
+    );
+    assertEquals(
+      await Deno.readTextFile(
+        join(project.mygame, "vendor", "widget", "widget.rb"),
+      ),
+      "# locked\n",
     );
   });
 });

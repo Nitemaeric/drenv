@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, it } from "@std/testing/bdd";
-import { assertStringIncludes } from "@std/assert";
+import { assertEquals, assertStringIncludes } from "@std/assert";
 import { ensureDir } from "@std/fs";
 import { join } from "@std/path";
 
-import list from "./list.ts";
+import list, { describeSource } from "./list.ts";
 import { bundle } from "../utils/bundler.ts";
 import type { Project } from "../utils/project.ts";
 
@@ -68,5 +68,53 @@ describe("list", () => {
     const out = logs.join("\n");
     assertStringIncludes(out, "conjuration");
     assertStringIncludes(out, "path:../../lib");
+  });
+
+  it("labels the checked-out ref when a tag is also set", async () => {
+    await Deno.writeTextFile(
+      project.manifestPath,
+      [
+        "[dependencies.timer]",
+        'git = "https://example.com/timer.git"',
+        'tag = "v1"',
+        'ref = "abcdef1234567890"',
+        "",
+      ].join("\n"),
+    );
+
+    logs.length = 0;
+    await list();
+
+    const out = logs.join("\n");
+    assertStringIncludes(
+      out,
+      "git:https://example.com/timer.git@abcdef1234567890",
+    );
+    assertEquals(out.includes("@v1"), false);
+  });
+});
+
+describe("describeSource", () => {
+  const git = "https://example.com/timer.git";
+
+  it("prefers ref over tag", () => {
+    assertEquals(
+      describeSource({ name: "timer", git, tag: "v1", ref: "abc123" }),
+      "git:https://example.com/timer.git@abc123",
+    );
+  });
+
+  it("labels a tag when no ref is set", () => {
+    assertEquals(
+      describeSource({ name: "timer", git, tag: "v1" }),
+      "git:https://example.com/timer.git@v1",
+    );
+  });
+
+  it("labels a branch when that is the only pin", () => {
+    assertEquals(
+      describeSource({ name: "timer", git, branch: "main" }),
+      "git:https://example.com/timer.git#main",
+    );
   });
 });

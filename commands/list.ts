@@ -11,12 +11,13 @@ import { readLock } from "../utils/lockfile.ts";
 /** A `kind:value` description of a dependency's source, with any pin. */
 export const describeSource = (spec: DependencySpec): string => {
   const kind = sourceKind(spec);
-  const pin = spec.tag
+  // Checkout uses ref before tag or branch, so the label follows that order.
+  const pin = spec.ref
+    ? `@${spec.ref}`
+    : spec.tag
     ? `@${spec.tag}`
     : spec.branch
     ? `#${spec.branch}`
-    : spec.ref
-    ? `@${spec.ref}`
     : "";
   return `${kind}:${spec[kind]}${pin}`;
 };

@@ -10,6 +10,7 @@ import { join } from "@std/path";
 
 import update from "./update.ts";
 import { bundle } from "../utils/bundler.ts";
+import { readLock } from "../utils/lockfile.ts";
 import type { Project } from "../utils/project.ts";
 
 describe("update", () => {
@@ -122,5 +123,29 @@ describe("update", () => {
     assertStringIncludes(out, "removed");
     assert(!out.includes("→"));
     assert(!out.includes("conjuration  added"));
+  });
+
+  it("reports a path source change when the ref does not move", async () => {
+    await bundle(project);
+    logs.length = 0;
+
+    await ensureDir(join(tmp, "other"));
+    await Deno.writeTextFile(join(tmp, "other", "conjuration.rb"), "# other\n");
+    await Deno.writeTextFile(
+      project.manifestPath,
+      '[dependencies.conjuration]\npath = "../../other"\nentrypoint = "conjuration.rb"\n',
+    );
+
+    const result = await update();
+
+    assert(result !== "drenv: already up to date");
+    const out = logs.join("\n");
+    assertStringIncludes(out, "drenv: updated");
+    assertStringIncludes(out, "path:../../lib");
+    assertStringIncludes(out, "path:../../other");
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies[0]?.source,
+      "path:../../other",
+    );
   });
 });

@@ -21,6 +21,8 @@ const diff = (before: Lockfile | null, after: Lockfile): string[] => {
       changes.push(
         `  ${dep.name}  ${shortRef(prev.ref)} → ${shortRef(dep.ref)}`,
       );
+    } else if (prev.source !== dep.source) {
+      changes.push(`  ${dep.name}  ${prev.source} → ${dep.source}`);
     }
   }
 

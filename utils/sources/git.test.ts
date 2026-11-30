@@ -1,0 +1,83 @@
+import { afterEach, beforeEach, describe, it } from "@std/testing/bdd";
+import { assert, assertEquals } from "@std/assert";
+import { ensureDir } from "@std/fs";
+import { join } from "@std/path";
+
+import { gitRef } from "./git.ts";
+
+const git = async (args: string[], cwd: string): Promise<string> => {
+  const { success, stdout, stderr } = await new Deno.Command("git", {
+    args: [
+      "-c",
+      "user.name=drenv-test",
+      "-c",
+      "user.email=test@drenv.test",
+      "-c",
+      "commit.gpgsign=false",
+      ...args,
+    ],
+    cwd,
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+
+  if (!success) {
+    throw new Error(
+      `git ${args.join(" ")}: ${new TextDecoder().decode(stderr)}`,
+    );
+  }
+
+  return new TextDecoder().decode(stdout).trim();
+};
+
+describe("gitRef", () => {
+  let tmp: string;
+  let repo: string;
+
+  beforeEach(async () => {
+    tmp = await Deno.makeTempDir({ prefix: "drenv-gitref-" });
+    repo = join(tmp, "repo");
+    await ensureDir(join(repo, "lib"));
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# v1\n");
+    await git(["init", "-b", "main"], repo);
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "v1"], repo);
+  });
+
+  afterEach(async () => {
+    await Deno.remove(tmp, { recursive: true });
+  });
+
+  it("returns the peeled commit for an annotated tag", async () => {
+    await git(["tag", "-a", "v1", "-m", "annotated"], repo);
+    const tagged = await git(["rev-parse", "v1^{}"], repo);
+    const tagObject = await git(["rev-parse", "v1"], repo);
+    await Deno.writeTextFile(join(repo, "lib", "timer.rb"), "# v2\n");
+    await git(["add", "."], repo);
+    await git(["commit", "-m", "v2"], repo);
+    const head = await git(["rev-parse", "HEAD"], repo);
+
+    assert(tagged !== tagObject);
+    assert(tagged !== head);
+    assertEquals(
+      await gitRef({ name: "timer", git: repo, tag: "v1" }),
+      tagged,
+    );
+  });
+
+  it("returns the commit for a lightweight tag", async () => {
+    const commit = await git(["rev-parse", "HEAD"], repo);
+    await git(["tag", "v1"], repo);
+
+    assertEquals(
+      await gitRef({ name: "timer", git: repo, tag: "v1" }),
+      commit,
+    );
+  });
+
+  it("returns null for a commit sha that is not advertised", async () => {
+    const sha = await git(["rev-parse", "HEAD"], repo);
+
+    assertEquals(await gitRef({ name: "timer", git: repo, ref: sha }), null);
+  });
+});
