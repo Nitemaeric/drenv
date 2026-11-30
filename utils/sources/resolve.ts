@@ -283,10 +283,18 @@ const entrypointStaged = async (
   // inside the package root does not hide a real include of the same path:
   // that include is copied over the link.
   const segments = normalized.split("/").filter((part) => part && part !== ".");
-  const crossesDirectoryLink = async (base: string): Promise<boolean> => {
+  const crossesDirectoryLink = async (
+    base: string,
+    fromDepth = 0,
+  ): Promise<boolean> => {
     let cursor = base;
-    for (const segment of segments.slice(0, -1)) {
-      cursor = join(cursor, segment);
+    const intermediate = segments.slice(0, -1);
+    for (let i = 0; i < intermediate.length; i++) {
+      cursor = join(cursor, intermediate[i]);
+      // Segments above an include root are how that include is opened.
+      // The copy starts at the include, so only a link there or below it
+      // keeps the entrypoint out of the vendor tree.
+      if (i + 1 < fromDepth) continue;
       const info = await Deno.lstat(cursor).catch(() => null);
       if (info?.isSymlink) return true;
     }
@@ -310,7 +318,9 @@ const entrypointStaged = async (
     if (normalized !== included && !normalized.startsWith(`${included}/`)) {
       continue;
     }
-    if (await crossesDirectoryLink(staging)) return false;
+    const rootDepth = included.split("/").filter((part) => part && part !== ".")
+      .length;
+    if (await crossesDirectoryLink(staging, rootDepth)) return false;
     const inStaging = join(staging, normalized);
     if (!pathEscapes(staging, inStaging) && await exists(inStaging)) {
       return true;
