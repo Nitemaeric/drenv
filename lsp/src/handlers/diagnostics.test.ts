@@ -669,6 +669,10 @@ describe("diagnostics — symbol keys, splats, and shape reads", () => {
         "Geometry.anchor_rect(r, **(()))\n",
         "Geometry.anchor_rect(r, **((())))\n",
         "Geometry.anchor_rect(r, **(nil))\n",
+        "Geometry.anchor_rect(r, **((1; nil)))\n",
+        "Geometry.anchor_rect(r, **(;))\n",
+        "Geometry.anchor_rect(r, **((;)))\n",
+        "Geometry.anchor_rect(r, **((# comment\n)))\n",
       ]
     ) {
       const text = messages(run(engine, source)).join(" | ");
@@ -677,6 +681,14 @@ describe("diagnostics — symbol keys, splats, and shape reads", () => {
         text || source,
       );
     }
+  });
+
+  it("does not treat a statement-list splat of an integer as an empty keyword splat", () => {
+    const text = messages(
+      run(engine, "Geometry.anchor_rect(r, **((nil; 1)))\n"),
+    )
+      .join(" | ");
+    assert(!text.includes("missing required keyword"), text);
   });
 
   it("still requires anchor_x when a literal splat omits it", () => {

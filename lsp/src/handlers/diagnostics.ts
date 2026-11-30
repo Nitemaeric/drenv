@@ -122,20 +122,31 @@ const engineReceiverName = (receiver: Node | null): string | null => {
   return null;
 };
 
-/** `()` is nil. A chain of empty parentheses is still nil. */
-const emptyParens = (node: Node | null | undefined): boolean => {
+/** Value of a splatted expression. `((1; nil))` is nil. Empty `()` is nil
+ * and comes back as null. A chain of parentheses keeps the last statement. */
+const splatValue = (node: Node | null | undefined): Node | null => {
   let cur = node ?? null;
   while (cur?.type === "parenthesized_statements") {
-    if (cur.namedChildCount === 0) return true;
-    if (cur.namedChildCount !== 1) return false;
-    cur = cur.namedChild(0);
+    let last: Node | null = null;
+    for (let i = cur.namedChildCount - 1; i >= 0; i--) {
+      const child = cur.namedChild(i);
+      if (child && child.type !== "comment") {
+        last = child;
+        break;
+      }
+    }
+    // `()` and `(# comment)` have no statement. Their value is nil.
+    if (!last) return null;
+    cur = last;
   }
-  return false;
+  // `(;)` is an empty statement. Its value is nil.
+  if (cur?.type === "empty_statement") return null;
+  return cur;
 };
 
 /** A literal `**{ ... }` has known keys. An identifier `**opts` does not. */
 const literalSplatHash = (node: Node): Node | null => {
-  const inner = unwrapParens(node.namedChild(0));
+  const inner = splatValue(node.namedChild(0));
   if (inner?.type !== "hash") return null;
   for (let i = 0; i < inner.namedChildCount; i++) {
     if (inner.namedChild(i)!.type !== "pair") return null;
@@ -205,10 +216,9 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             if (child.type === "hash_splat_argument") {
               // `**nil` supplies no keywords, same as `**{}`. An identifier
               // `**opts` still forwards unknown keywords.
-              const raw = child.namedChild(0);
-              const splatted = unwrapParens(raw);
-              // `**nil` and `**(())` supply no keywords. `()` is nil.
-              if (splatted?.type === "nil" || emptyParens(raw)) continue;
+              const splatted = splatValue(child.namedChild(0));
+              // `**nil`, `**(())`, and `**((1; nil))` supply no keywords.
+              if (!splatted || splatted.type === "nil") continue;
               const hash = literalSplatHash(child);
               if (hash) {
                 for (let j = 0; j < hash.namedChildCount; j++) {
