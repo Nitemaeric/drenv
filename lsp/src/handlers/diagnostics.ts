@@ -203,6 +203,16 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             }
 
             arityError(positionalArgs.length);
+            // Keywords do not turn a positional hash into something else.
+            // The body still reads `rect.x` off argument 1.
+            const nonRest = positionalParams.filter((p) => p.kind !== "rest");
+            for (
+              let i = 0;
+              i < positionalArgs.length && i < nonRest.length;
+              i++
+            ) {
+              shapeCheck(positionalArgs[i], nonRest[i], `argument ${i + 1}`);
+            }
           } else {
             // Contiguous trailing pairs collapse into one options hash.
             const children = [...all];

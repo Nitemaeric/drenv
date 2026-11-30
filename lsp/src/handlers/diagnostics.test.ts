@@ -336,6 +336,27 @@ describe("diagnostics — keyword arguments", () => {
 });
 
 describe("diagnostics — duck shape", () => {
+  it("flags a positional hash when the method also takes keywords", () => {
+    const diags = run(engine, "Geometry.anchor_rect({ y: 1 }, anchor_x: 1)\n");
+    const text = messages(diags).join(" | ");
+    assert(
+      text.includes("argument 1 (`rect`) is missing `.x`") &&
+        text.includes("Geometry.anchor_rect reads rect.x"),
+      text,
+    );
+  });
+
+  it("flags a one-hop positional hash when the method also takes keywords", () => {
+    const diags = run(
+      engine,
+      "def go\n  p = { y: 1 }\n  Geometry.anchor_rect(p, anchor_x: 1)\nend\n",
+    );
+    assert(
+      has(diags, "argument 1 (`rect`) is missing `.x`"),
+      messages(diags).join(" | "),
+    );
+  });
+
   it("flags a hash literal missing the read geometric attrs", () => {
     const diags = run(
       engine,
