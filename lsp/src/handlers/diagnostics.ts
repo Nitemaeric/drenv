@@ -260,22 +260,34 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             }
           };
 
-          // Leading parameters bind from the left. Parameters after `*rest`
-          // bind from the right. A splat argument makes every later positional
-          // slot unknown, so those hashes are not checked.
+          // Leading parameters bind from the left. A required parameter after
+          // an optional, or after `*rest`, binds from the right.
+          // `shifted(a, b = nil, c)` with two hashes binds the second to `c`.
+          // A splat argument makes every later positional slot unknown.
           const checkPositionals = (nodes: Node[]) => {
             const seq = nodes.filter((n) => n.type !== "pair");
             const restAt = positionalParams.findIndex((p) => p.kind === "rest");
+            let postAt = positionalParams.length;
+            if (restAt >= 0) postAt = restAt + 1;
+            else {
+              let seenOptional = false;
+              for (let i = 0; i < positionalParams.length; i++) {
+                const kind = positionalParams[i]!.kind;
+                if (kind === "optional") seenOptional = true;
+                if (seenOptional && kind === "required") {
+                  postAt = i;
+                  break;
+                }
+              }
+            }
             const take = (list: Param[]) =>
               list.filter((p) =>
                 p.kind === "required" || p.kind === "optional"
               );
             const leading = take(
-              restAt < 0 ? positionalParams : positionalParams.slice(0, restAt),
+              positionalParams.slice(0, restAt >= 0 ? restAt : postAt),
             );
-            const trailing = restAt < 0
-              ? []
-              : take(positionalParams.slice(restAt + 1));
+            const trailing = take(positionalParams.slice(postAt));
             const splatAt = seq.findIndex((n) => n.type === "splat_argument");
             if (splatAt >= 0) {
               const head = seq.slice(0, splatAt);

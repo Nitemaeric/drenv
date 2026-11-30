@@ -103,6 +103,10 @@ const GEOMETRY_RB = `module Geometry
     end
   end
 
+  def shifted(a, b = nil, c)
+    c.x
+  end
+
   def tail(a, *rest, b)
     b.x
   end
@@ -812,6 +816,14 @@ describe("diagnostics — symbol keys, splats, and shape reads", () => {
       ),
       messages(diags).join(" | "),
     );
+  });
+
+  it("binds the second hash to the required parameter after an unfilled optional", () => {
+    // `shifted(a, b = nil, c)` has no rest. Two hashes bind `c`, not `b`.
+    const diags = run(engine, "Geometry.shifted({ x: 1 }, { y: 1 })\n");
+    assertEquals(messages(diags), [
+      "argument 2 (`c`) is missing `.x` — Geometry.shifted reads c.x",
+    ]);
   });
 
   it("shape-checks a post-rest parameter when the call also passes keywords", () => {
