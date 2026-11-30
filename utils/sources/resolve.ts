@@ -1,4 +1,4 @@
-import { exists, walk } from "@std/fs";
+import { ensureDir, exists, walk } from "@std/fs";
 import { isAbsolute, join, relative } from "@std/path";
 import { parse } from "@std/toml";
 
@@ -273,6 +273,29 @@ const entrypointStaged = async (
   return false;
 };
 
+/** Replaces a symlink below `dest` on the way to `rel` with a real directory.
+ * The last component is left alone, so an include that is itself a symlink is
+ * still copied as a link. Nothing above `dest` is removed. */
+const detachInteriorSymlinks = async (
+  dest: string,
+  rel: string,
+): Promise<void> => {
+  const parts = rel.split(/[\\/]/).filter((part) => part && part !== ".");
+  let cur = dest;
+  for (const part of parts.slice(0, -1)) {
+    cur = join(cur, part);
+    let info: Deno.FileInfo;
+    try {
+      info = await Deno.lstat(cur);
+    } catch {
+      return;
+    }
+    if (!info.isSymlink) continue;
+    await Deno.remove(cur);
+    await ensureDir(cur);
+  }
+};
+
 /**
  * Mirrors a fetched library's package root into its vendor directory and
  * returns the require path. `staging` is the fetched tree — a temp checkout for
@@ -374,6 +397,10 @@ export const stageIntoVendor = async (
   // Vendor any declared asset paths (repo-root-relative) alongside the code, so
   // libraries can ship sprites/sounds/data that live outside `root`.
   for (const rel of include) {
+    // The package root may have staged `hole` as a symlink. Writing the
+    // include through that link would change the directory outside vendor.
+    // Ancestors of `dest` stay as they are.
+    await detachInteriorSymlinks(dest, rel);
     await copyTree(join(staging, rel), join(dest, rel));
   }
 

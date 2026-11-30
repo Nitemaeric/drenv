@@ -200,4 +200,20 @@ describe("copyTree", () => {
     );
     assert(!(await Deno.lstat(join(dest, "link"))).isSymlink);
   });
+
+  it("does not write a file through a destination symlink", async () => {
+    if (Deno.build.os === "windows") return;
+    const outside = join(tmp, "outside.txt");
+    await Deno.writeTextFile(outside, "ORIGINAL");
+    const file = join(tmp, "src.txt");
+    await Deno.writeTextFile(file, "PWNED");
+    const link = join(tmp, "dest-link");
+    await Deno.symlink(outside, link);
+
+    await copyTree(file, link);
+
+    assertEquals(await Deno.readTextFile(outside), "ORIGINAL");
+    assertEquals((await Deno.lstat(link)).isSymlink, false);
+    assertEquals(await Deno.readTextFile(link), "PWNED");
+  });
 });

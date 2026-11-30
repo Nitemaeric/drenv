@@ -65,6 +65,9 @@ export const copyTree = async (src: string, dest: string): Promise<void> => {
   }
 
   if (info.isFile) {
+    // `copyFile` follows a symlink already at `dest` and would overwrite the
+    // file outside this tree. Replace the link, then copy.
+    await unlinkDestSymlink(dest);
     await ensureDir(dirname(dest));
     await Deno.copyFile(src, dest);
     return;
