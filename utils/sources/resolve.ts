@@ -320,7 +320,9 @@ const entrypointStaged = async (
     }
     const rootDepth = included.split("/").filter((part) => part && part !== ".")
       .length;
-    if (await crossesDirectoryLink(staging, rootDepth)) return false;
+    // This include would copy a directory symlink, not the file. A later
+    // include can still be the real directory (`assets`, then `assets/sprites`).
+    if (await crossesDirectoryLink(staging, rootDepth)) continue;
     const inStaging = join(staging, normalized);
     if (!pathEscapes(staging, inStaging) && await exists(inStaging)) {
       return true;
