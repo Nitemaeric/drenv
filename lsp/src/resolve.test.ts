@@ -1848,3 +1848,98 @@ describe("Resolver.methodsOf — extend walks included modules", () => {
     assertEquals(r.methodsOf("ZC"), []);
   });
 });
+
+describe("Resolver.receiverType — core and class self.new", () => {
+  it("types Array.new, String.new, and Hash.new as those core classes", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "def tick",
+      "  made = Array.new",
+      "  made.each_here",
+      "  text = String.new",
+      "  text.up_here",
+      "  bag = Hash.new",
+      "  bag.key_here",
+      "  Array.new.direct_each",
+      "  (Array).new.paren_each",
+      "  ::String.new.abs_up",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    const got = (method: string) =>
+      r.receiverType(uri, receiverOf(ws, uri, method));
+    const want = { class: "Array", source: "new" as const };
+    assertEquals(got("direct_each"), want);
+    assertEquals(got("paren_each"), want);
+    assertEquals(got("each_here"), want);
+    assertEquals(got("abs_up"), { class: "String", source: "new" });
+    assertEquals(got("up_here"), { class: "String", source: "new" });
+    assertEquals(got("key_here"), { class: "Hash", source: "new" });
+  });
+
+  it("types self.new as the enclosing class when self is the class", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "class ZBase",
+      "  def base_draw",
+      "  end",
+      "  def self.base_sing",
+      "  end",
+      "end",
+      "class ZFactory < ZBase",
+      "  def draw",
+      "  end",
+      "  def self.sing",
+      "  end",
+      "  def self.build",
+      "    self.new.here",
+      "    (self).new.paren_here",
+      "  end",
+      "  self.new.body_here",
+      "  class << self",
+      "    def eigen_m",
+      "      self.new.eigen_here",
+      "    end",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    const guess = { class: "ZFactory", source: "new" as const };
+    for (const method of ["here", "paren_here", "body_here", "eigen_here"]) {
+      assertEquals(r.receiverType(uri, receiverOf(ws, uri, method)), guess);
+    }
+  });
+
+  it("does not borrow an unrelated new for instance or class self.new", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "class ZOther",
+      "  # @return [ZOther]",
+      "  def new",
+      "  end",
+      "end",
+      "class ZFactory",
+      "  def draw",
+      "  end",
+      "  def self.build",
+      "    self.new.stolen",
+      "  end",
+      "  def inst",
+      "    self.new.inst_stolen",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "inst_stolen")), null);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "stolen")), {
+      class: "ZFactory",
+      source: "new",
+    });
+  });
+});

@@ -990,3 +990,155 @@ describe("completion — proved receiver bugs", () => {
     assert(foo.includes("own_foo"), foo.join(","));
   });
 });
+
+describe("completion — core new and class-side bare names", () => {
+  const fresh = (src: string) => {
+    const ws = new Workspace(ruby);
+    const resolver = new Resolver(ws);
+    const yard = new YardRenderer(resolver);
+    const u = "file:///test/class-side.rb";
+    ws.indexFile(u, src);
+    return {
+      ctx: { ws, resolver, yard, engine: ctx.engine } satisfies Ctx,
+      uri: u,
+    };
+  };
+
+  const onWord = (text: string, needle: string) => {
+    const lines = text.split("\n");
+    const line = lines.findIndex((l) => l.includes(needle));
+    return { line, character: lines[line].indexOf(needle) + 1 };
+  };
+
+  it("completes core methods on Array.new, String.new, and Hash.new", () => {
+    const src = [
+      "def tick",
+      "  made = Array.new",
+      "  made.each_here",
+      "  text = String.new",
+      "  text.up_here",
+      "  bag = Hash.new",
+      "  bag.key_here",
+      "end",
+      "",
+    ].join("\n");
+    const { ctx: local, uri: u } = fresh(src);
+    assert(
+      labelsOf(completion(local, u, afterExact(src, "made.each_here")))
+        .includes(
+          "each",
+        ),
+    );
+    assert(
+      labelsOf(completion(local, u, afterExact(src, "text.up_here"))).includes(
+        "upcase",
+      ),
+    );
+    assert(
+      labelsOf(completion(local, u, afterExact(src, "bag.key_here"))).includes(
+        "keys",
+      ),
+    );
+  });
+
+  it("completes instance methods on class-side self.new", () => {
+    const src = [
+      "class ZBase",
+      "  def base_draw",
+      "  end",
+      "  def self.base_sing",
+      "  end",
+      "end",
+      "class ZFactory < ZBase",
+      "  def draw",
+      "  end",
+      "  def self.sing",
+      "  end",
+      "  def self.build",
+      "    self.new.here",
+      "    (self).new.paren_here",
+      "  end",
+      "  self.new.body_here",
+      "  class << self",
+      "    def eigen_m",
+      "      self.new.eigen_here",
+      "    end",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    const { ctx: local, uri: u } = fresh(src);
+    for (
+      const exact of [
+        "self.new.here",
+        "(self).new.paren_here",
+        "self.new.body_here",
+        "self.new.eigen_here",
+      ]
+    ) {
+      const got = labelsOf(completion(local, u, afterExact(src, exact)));
+      assert(got.includes("draw"), `${exact} => ${got.join(",")}`);
+      assert(got.includes("base_draw"), `${exact} => ${got.join(",")}`);
+      assert(!got.includes("sing"), `${exact} => ${got.join(",")}`);
+      assert(!got.includes("base_sing"), `${exact} => ${got.join(",")}`);
+    }
+  });
+
+  it("lists singleton methods inside a class method, eigenclass, and class body", () => {
+    const src = [
+      "module ZHelp",
+      "  def help",
+      "  end",
+      "end",
+      "class ZBase",
+      "  def base_inst",
+      "  end",
+      "  def self.base_sing",
+      "  end",
+      "end",
+      "class ZBare < ZBase",
+      "  extend ZHelp",
+      "  def inst_only",
+      "  end",
+      "  def self.sing_only",
+      "  end",
+      "  def self.class_m",
+      "    here_class",
+      "  end",
+      "  class << self",
+      "    def eigen_only",
+      "    end",
+      "    def eigen_m",
+      "      here_eigen",
+      "    end",
+      "  end",
+      "  here_body",
+      "  def inst_m",
+      "    here_inst",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    const { ctx: local, uri: u } = fresh(src);
+    const labels = (needle: string) =>
+      labelsOf(completion(local, u, onWord(src, needle)));
+    const classSide = labels("here_class");
+    assert(classSide.includes("sing_only"), classSide.join(","));
+    assert(classSide.includes("base_sing"), classSide.join(","));
+    assert(classSide.includes("eigen_only"), classSide.join(","));
+    assert(classSide.includes("help"), classSide.join(","));
+    assert(!classSide.includes("inst_only"), classSide.join(","));
+    assert(!classSide.includes("base_inst"), classSide.join(","));
+    const eigen = labels("here_eigen");
+    assert(eigen.includes("eigen_only"), eigen.join(","));
+    assert(eigen.includes("sing_only"), eigen.join(","));
+    assert(!eigen.includes("inst_only"), eigen.join(","));
+    const body = labels("here_body");
+    assert(body.includes("sing_only"), body.join(","));
+    assert(body.includes("help"), body.join(","));
+    assert(!body.includes("inst_only"), body.join(","));
+    const inst = labels("here_inst");
+    assert(inst.includes("inst_only"), inst.join(","));
+    assert(!inst.includes("sing_only"), inst.join(","));
+  });
+});

@@ -2,6 +2,7 @@ import {
   CORE_CLASSES,
   hashLiteralKeys,
   literalCoreClass,
+  selfKind,
   unwrapParens,
 } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
@@ -134,7 +135,10 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // at top level, and constants. NOT every method name in the workspace: a
   // bare call can't reach an unrelated class's method.
   const node = here;
-  const selfChain = node
+  // Class methods, the eigenclass, and the class body call singleton methods.
+  // Instance methods keep the instance list. `class << other` reaches neither.
+  const kind = node ? selfKind(node) : "instance";
+  const selfChain = node && kind === "instance"
     ? new Set(resolver.ancestors(resolver.enclosingNamespace(node)))
     : new Set<string>();
 
@@ -148,10 +152,11 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     // on self or from the top level (container-less), and never singletons
     // (those are called as `Class.x`).
     const isConst = locs.some((l) => l.kind === "class" || l.kind === "module");
-    const reachableMethod = locs.some((l) =>
-      l.kind === "method" && !l.singleton &&
-      (!l.container || selfChain.has(l.container))
-    );
+    const reachableMethod = kind === "instance" &&
+      locs.some((l) =>
+        l.kind === "method" && !l.singleton &&
+        (!l.container || selfChain.has(l.container))
+      );
     if (!isConst && !reachableMethod) continue;
 
     const docs = [...new Set(locs.map((l) => l.doc).filter(Boolean))];
@@ -168,6 +173,11 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         }
         : {}),
     });
+  }
+  if (node && kind === "singleton") {
+    const ns = resolver.enclosingNamespace(node);
+    // `extend` publishes the module's instance methods on this list.
+    if (ns) items.push(...methodCompletions(ctx, ns, true));
   }
   for (const mod of ["Geometry", "Easing"]) {
     if (engine.api.has(mod)) items.push({ label: mod, kind: 9 }); // Module
@@ -254,54 +264,6 @@ const inLiteralOrComment = (node: Node): boolean => {
     ) return true;
   }
   return false;
-};
-
-type SelfKind = "instance" | "singleton" | "skip";
-
-/** Whether `self` at this node is the instance or the class. Mirrors the
- * indexer's mode walk: a `class << self` inside an instance method, and
- * `def self` inside `class << self`, are not the enclosing class. */
-const selfKind = (selfNode: Node): SelfKind => {
-  const chain: Node[] = [];
-  for (let p = selfNode.parent; p; p = p.parent) chain.push(p);
-  chain.reverse();
-  let mode: "instance" | "singleton" | "body" | "skip" = "instance";
-  let kind: SelfKind = "instance";
-  for (const n of chain) {
-    if (
-      (n.type === "class" || n.type === "module") &&
-      n.childForFieldName("name")
-    ) {
-      mode = "instance";
-      kind = "singleton";
-    } else if (n.type === "singleton_class") {
-      const value = unwrapParens(
-        n.childForFieldName("value") ?? n.namedChild(0),
-      );
-      mode = value?.type === "self" && mode === "instance"
-        ? "singleton"
-        : "skip";
-      kind = mode === "singleton" ? "singleton" : "skip";
-    } else if (n.type === "method") {
-      kind = mode === "singleton"
-        ? "singleton"
-        : mode === "instance" || mode === "body"
-        ? "instance"
-        : "skip";
-      mode = mode === "singleton"
-        ? "instance"
-        : mode === "instance" || mode === "body"
-        ? "body"
-        : "skip";
-    } else if (n.type === "singleton_method") {
-      // `def ((self)).m` is the same class method as `def self.m`.
-      const classMethod =
-        unwrapParens(n.childForFieldName("object"))?.type === "self" &&
-        mode === "instance";
-      kind = classMethod ? "singleton" : "skip";
-    }
-  }
-  return kind;
 };
 
 const completeSelf = (ctx: Ctx, selfNode: Node): unknown[] => {

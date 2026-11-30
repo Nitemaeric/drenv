@@ -54,15 +54,62 @@ const nodeClass = (n: Node): string | null =>
 /** A literal receiver node names its core class outright. */
 export const literalCoreClass = (n: Node): string | null => nodeClass(n);
 
-// `Klass.new` / `Klass::Nested.new` -> the constant path, else null.
-const newTargetPath = (rhs: Node): string | null => {
-  if (rhs.type !== "call") return null;
-  if (rhs.childForFieldName("method")?.text !== "new") return null;
-  // `(ZFactory).new` is still ZFactory. Parens are not a custom `@return`.
-  const recv = unwrapParens(rhs.childForFieldName("receiver"));
-  return recv?.type === "constant" || recv?.type === "scope_resolution"
-    ? recv.text
-    : null;
+// `Array.new` / `::String.new`. A workspace constant wins over this. `Foo::Array`
+// is not the core class.
+const coreConstructor = (path: string): string | null => {
+  const match = /^(?:::)?([A-Z]\w*)$/.exec(path);
+  if (!match || !CORE_CLASSES.has(match[1]!)) return null;
+  return match[1]!;
+};
+
+export type SelfKind = "instance" | "singleton" | "skip";
+
+/** Whether `self` at this node is the instance or the class. Mirrors the
+ * indexer's mode walk: a `class << self` inside an instance method, and
+ * `def self` inside `class << self`, are not the enclosing class. */
+export const selfKind = (selfNode: Node): SelfKind => {
+  // Include `selfNode`. A cursor just past an identifier can land on the
+  // method node itself, and that method is the scope being completed in.
+  const chain: Node[] = [];
+  for (let p: Node | null = selfNode; p; p = p.parent) chain.push(p);
+  chain.reverse();
+  let mode: "instance" | "singleton" | "body" | "skip" = "instance";
+  let kind: SelfKind = "instance";
+  for (const n of chain) {
+    if (
+      (n.type === "class" || n.type === "module") &&
+      n.childForFieldName("name")
+    ) {
+      mode = "instance";
+      kind = "singleton";
+    } else if (n.type === "singleton_class") {
+      const value = unwrapParens(
+        n.childForFieldName("value") ?? n.namedChild(0),
+      );
+      mode = value?.type === "self" && mode === "instance"
+        ? "singleton"
+        : "skip";
+      kind = mode === "singleton" ? "singleton" : "skip";
+    } else if (n.type === "method") {
+      kind = mode === "singleton"
+        ? "singleton"
+        : mode === "instance" || mode === "body"
+        ? "instance"
+        : "skip";
+      mode = mode === "singleton"
+        ? "instance"
+        : mode === "instance" || mode === "body"
+        ? "body"
+        : "skip";
+    } else if (n.type === "singleton_method") {
+      // `def ((self)).m` is the same class method as `def self.m`.
+      const classMethod =
+        unwrapParens(n.childForFieldName("object"))?.type === "self" &&
+        mode === "instance";
+      kind = classMethod ? "singleton" : "skip";
+    }
+  }
+  return kind;
 };
 
 export const enclosingMethod = (node: Node): Node | null => {
@@ -982,14 +1029,9 @@ export class Resolver implements ConstResolver {
       };
     }
 
-    const path = newTargetPath(rhs);
-    if (path) {
-      const cls = this.resolveConstName(
-        path,
-        this.enclosingNamespace(receiver),
-      );
-      if (cls) return { class: cls, source: "new" };
-    }
+    const built = this.#newClass(rhs);
+    if (built === "untyped") return null;
+    if (built) return { class: built, source: "new" };
     return null;
   }
 
@@ -1140,8 +1182,7 @@ export class Resolver implements ConstResolver {
       const tag = this.#ws.typeTag(site.uri, site.node.startPosition.row);
       if (tag && (!tag.name || tag.name === name)) continue;
       const rhs = unwrapParens(site.node.childForFieldName("right"));
-      const left = site.node.childForFieldName("left")!;
-      types.push(rhs ? this.#assignedClass(rhs, left) : null);
+      types.push(rhs ? this.#assignedClass(rhs) : null);
       if (rhs) rhsNodes.push(rhs);
     }
 
@@ -1160,15 +1201,34 @@ export class Resolver implements ConstResolver {
     };
   }
 
-  #assignedClass(rhs: Node, site: Node): string | null {
+  /** Class of a `*.new` call. `"untyped"` means the call is a constructor
+   * (`Const.new` or `self.new`) that must not fall through to `@return`.
+   * null means this node is not that form. */
+  #newClass(node: Node): string | "untyped" | null {
+    const call = unwrapParens(node);
+    if (call?.type !== "call") return null;
+    if (call.childForFieldName("method")?.text !== "new") return null;
+    const recv = unwrapParens(call.childForFieldName("receiver"));
+    if (!recv) return null;
+    if (recv.type === "self") {
+      if (selfKind(recv) !== "singleton") return "untyped";
+      return this.enclosingNamespace(recv) || "untyped";
+    }
+    if (recv.type !== "constant" && recv.type !== "scope_resolution") {
+      return null;
+    }
+    return this.resolveConstName(recv.text, this.enclosingNamespace(recv)) ??
+      coreConstructor(recv.text) ??
+      "untyped";
+  }
+
+  #assignedClass(rhs: Node): string | null {
     const node = unwrapParens(rhs);
     if (!node) return null;
     const core = nodeClass(node);
     if (core) return core;
-    const path = newTargetPath(node);
-    return path
-      ? this.resolveConstName(path, this.enclosingNamespace(site))
-      : null;
+    const built = this.#newClass(node);
+    return typeof built === "string" ? built : null;
   }
 
   // `@return` types this call. A receiver already typed by `@return` is a
@@ -1179,16 +1239,12 @@ export class Resolver implements ConstResolver {
     const nameNode = receiver.childForFieldName("method");
     if (!nameNode) return null;
     // `Factory.new` is an instance of Factory, including when nothing is
-    // assigned. A custom `@return` on `new` is not consulted.
+    // assigned. A custom `@return` on `new` is not consulted. `Array.new`
+    // and class-side `self.new` are the same rule. Instance `self.new` stops.
     if (nameNode.text === "new") {
-      const built = newTargetPath(receiver);
-      if (built) {
-        const cls = this.resolveConstName(
-          built,
-          this.enclosingNamespace(receiver),
-        );
-        return cls ? { class: cls, source: "new" } : null;
-      }
+      const built = this.#newClass(receiver);
+      if (built === "untyped") return null;
+      if (built) return { class: built, source: "new" };
     }
     let recv = receiver.childForFieldName("receiver");
     while (recv?.type === "parenthesized_statements") recv = recv.namedChild(0);
