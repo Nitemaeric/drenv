@@ -1,4 +1,4 @@
-import { CORE_CLASSES, enclosingMethod } from "../resolve.ts";
+import { constantPath, CORE_CLASSES, enclosingMethod } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { ApiEntry, Def, Pos, YardSig } from "../types.ts";
 import { typeArms } from "../yard.ts";
@@ -251,10 +251,11 @@ const userSignature = (
   const { resolver } = ctx;
   let def: Def | undefined;
   if (recv.type === "constant" || recv.type === "scope_resolution") {
-    const q = resolver.resolveConstName(
-      recv.text,
-      resolver.enclosingNamespace(recv),
-    );
+    // `(Game)::Host` is `Game::Host`. `Game::(Host)` is a call, not that path.
+    const path = constantPath(recv);
+    const q = path
+      ? resolver.resolveConstName(path, resolver.enclosingNamespace(recv))
+      : null;
     def = q ? resolver.nearestMethod(q, method, true) : undefined;
   } else {
     const guess = resolver.receiverType(uri, recv);

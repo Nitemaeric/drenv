@@ -1,5 +1,5 @@
 import { nodeRange } from "../analyze.ts";
-import { unwrapParens } from "../resolve.ts";
+import { constantPath, unwrapParens } from "../resolve.ts";
 import type { Def, Loc, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
 
@@ -26,8 +26,11 @@ export const definition = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
       parent?.type === "scope_resolution" &&
       parent.childForFieldName("name")?.id === node.id
     ) {
+      // `Game::(Host)::Player` is a call in the path, not `Game::Host::Player`.
+      const path = constantPath(parent);
+      if (!path) return [];
       const def = resolver.resolveConst(
-        parent.text,
+        path,
         resolver.enclosingNamespace(node),
       );
       return def ? [{ uri: def.uri, range: def.range }] : [];
@@ -81,10 +84,11 @@ const receiverNarrow = (
   const scopeRecv = bare.type === "scope_resolution";
   let cls = resolver.receiverType(uri, recv)?.class;
   if (!cls && scopeRecv) {
-    cls = resolver.resolveConstName(
-      bare.text,
-      resolver.enclosingNamespace(bare),
-    ) ?? undefined;
+    const path = constantPath(bare);
+    cls = path
+      ? resolver.resolveConstName(path, resolver.enclosingNamespace(bare)) ??
+        undefined
+      : undefined;
   }
   if (!cls) return null;
   // A constant path is the class; an ivar typed by `.new` is an instance.

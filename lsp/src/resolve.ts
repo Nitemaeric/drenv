@@ -341,6 +341,22 @@ export const unwrapParens = (node: Node | null | undefined): Node | null => {
   return cur;
 };
 
+/** Constant path text, or null when a segment is a call.
+ * `(Game)::Host` is `Game::Host`. `Game::(Host)` is a call, not that path. */
+export const constantPath = (node: Node | null | undefined): string | null => {
+  const cur = unwrapParens(node);
+  if (!cur) return null;
+  if (cur.type === "constant") return cur.text;
+  if (cur.type !== "scope_resolution") return null;
+  const name = cur.childForFieldName("name");
+  if (name?.type !== "constant") return null;
+  const scope = cur.childForFieldName("scope");
+  if (!scope) return cur.text.startsWith("::") ? `::${name.text}` : name.text;
+  const left = constantPath(scope);
+  if (!left) return null;
+  return `${left}::${name.text}`;
+};
+
 export class Resolver implements ConstResolver {
   #ws: Workspace;
   #nsIndex = new Map<string, Def>();
@@ -666,9 +682,6 @@ export class Resolver implements ConstResolver {
    * namespace first, walking outward, then top-level. */
   resolveConstName(path: string, container: string): string | null {
     const ns = this.namespaceIndex();
-    // `(Game)::Host` is the same path as `Game::Host`. The parentheses are
-    // grouping, not part of the constant name.
-    path = path.replace(/[()\s]/g, "");
     // A leading `::` is absolute. It must not be concatenated onto the
     // container (`Z::` + `::Game::Player`).
     if (path.startsWith("::")) {
@@ -1221,8 +1234,12 @@ export class Resolver implements ConstResolver {
     if (recv.type !== "constant" && recv.type !== "scope_resolution") {
       return null;
     }
-    return this.resolveConstName(recv.text, this.enclosingNamespace(recv)) ??
-      coreConstructor(recv.text) ??
+    // `A::(B)::C` is a call in the path. Stripping the parentheses would
+    // invent the constant `A::B::C`.
+    const path = constantPath(recv);
+    if (!path) return "untyped";
+    return this.resolveConstName(path, this.enclosingNamespace(recv)) ??
+      coreConstructor(path) ??
       "untyped";
   }
 
@@ -1262,7 +1279,10 @@ export class Resolver implements ConstResolver {
 
     let arms = recvType?.classes ?? (recvType?.class ? [recvType.class] : null);
     if (singletonRecv && recv) {
-      const q = this.resolveConstName(recv.text, this.enclosingNamespace(recv));
+      const path = constantPath(recv);
+      const q = path
+        ? this.resolveConstName(path, this.enclosingNamespace(recv))
+        : null;
       arms = q ? [q] : null;
     }
 

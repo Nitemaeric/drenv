@@ -1,7 +1,12 @@
 import { fromFileUrl } from "@std/path";
 
 import type { Resolver } from "../resolve.ts";
-import { CORE_CLASSES, literalCoreClass, unwrapParens } from "../resolve.ts";
+import {
+  constantPath,
+  CORE_CLASSES,
+  literalCoreClass,
+  unwrapParens,
+} from "../resolve.ts";
 import { splitParam } from "../yard.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
@@ -140,11 +145,12 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
       bare.type === "scope_resolution";
     // A constant is the class. receiverType does not type constants; the
     // indexed name is the class whose singleton methods this call sees.
+    const path = constantRecv ? constantPath(bare) : null;
     const cls = literalCoreClass(recv) ??
       resolver.receiverType(uri, recv)?.class ??
-      (constantRecv
+      (path
         ? resolver.resolveConstName(
-          bare.text,
+          path,
           resolver.enclosingNamespace(bare),
         )
         : null);

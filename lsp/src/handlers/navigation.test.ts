@@ -364,6 +364,44 @@ describe("definition", () => {
     const sing = src.split("\n").findIndex((l) => l.includes("def self.play"));
     const out = definition(ctx, uri("paren-scope.rb"), at(src, "play", call));
     assertEquals(out.map((loc) => loc.range.start.line), [sing]);
+    const hostDef = src.split("\n").findIndex((l) =>
+      l.includes("class R7Host")
+    );
+    const host = definition(
+      ctx,
+      uri("paren-scope.rb"),
+      at(src, "R7Host", call),
+    );
+    assertEquals(host.map((loc) => loc.range.start.line), [hostDef]);
+  });
+
+  it("does not resolve Game::(Host)::Player as Game::Host::Player", () => {
+    const src = [
+      "module Game",
+      "  def self.call(obj)",
+      "  end",
+      "  class Host",
+      "    class Player",
+      "      def self.play",
+      "      end",
+      "    end",
+      "  end",
+      "end",
+      "class Player",
+      "  def self.play",
+      "  end",
+      "end",
+      "def tick",
+      "  Game::(Host)::Player.play",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "call-path.rb": src });
+    const line = src.split("\n").findIndex((l) =>
+      l.includes("Game::(Host)::Player")
+    );
+    const out = definition(ctx, uri("call-path.rb"), at(src, "Player", line));
+    assertEquals(out, []);
   });
 });
 

@@ -1,4 +1,5 @@
 import {
+  constantPath,
   CORE_CLASSES,
   hashLiteralKeys,
   literalCoreClass,
@@ -122,10 +123,10 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     // `Factory.` / `Game::Player.` / `(Klass).` — singleton methods.
     // The same def bit as `factory.`; there is not a second list.
     if (recv.type === "constant" || recv.type === "scope_resolution") {
-      const q = resolver.resolveConstName(
-        recv.text,
-        resolver.enclosingNamespace(recv),
-      );
+      const path = constantPath(recv);
+      const q = path
+        ? resolver.resolveConstName(path, resolver.enclosingNamespace(recv))
+        : null;
       return q ? methodCompletions(ctx, q, true) : [];
     }
     // A member access on a receiver we can't type gets no completions — never
