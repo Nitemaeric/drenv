@@ -1,6 +1,6 @@
 import type { ConstResolver, Def, YardSig, YardTags } from "./types.ts";
 
-const CONST_PATH = /^[A-Z]\w*(::[A-Z]\w*)*$/;
+const CONST_PATH = /^(?:::)?[A-Z]\w*(::[A-Z]\w*)*$/;
 
 const constLink = (path: string, hit: Def): string =>
   `[\`${path}\`](${hit.uri}#L${hit.range.start.line + 1})`;
@@ -295,7 +295,8 @@ export const armPaths = (type: string): string[] => {
   const out: string[] = [];
   for (const arm of typeArms(type)) {
     if (arm.startsWith("#") || NON_TYPE.has(arm)) continue;
-    const path = arm.match(/^[A-Z]\w*(?:::[A-Z]\w*)*/)?.[0];
+    // A leading `::` is absolute. `::Widget` must not be read as `Game::Widget`.
+    const path = arm.match(/^(?:::)?[A-Z]\w*(?:::[A-Z]\w*)*/)?.[0];
     if (path) out.push(path);
   }
   return out;
@@ -317,7 +318,7 @@ export const parseTypeTag = (
   return null;
 };
 
-const splitParam = (
+export const splitParam = (
   rest: string,
 ): { name: string; type?: string; text: string } | null => {
   if (rest.startsWith("[")) {

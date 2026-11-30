@@ -61,6 +61,34 @@ describe("Workspace.indexFile", () => {
     assertEquals(ws.defs.get("Loner")![0].superclass, undefined);
   });
 
+  it("unwraps a parenthesized superclass", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class PBar",
+        "end",
+        "module PGame",
+        "  class PBar",
+        "  end",
+        "end",
+        "class PFoo < (PBar)",
+        "end",
+        "class PNest < (PGame::PBar)",
+        "end",
+        "class PSpace < ( PBar )",
+        "end",
+        "class PTwice < ((PBar))",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("PFoo")![0].superclass, "PBar");
+    assertEquals(ws.defs.get("PNest")![0].superclass, "PGame::PBar");
+    assertEquals(ws.defs.get("PSpace")![0].superclass, "PBar");
+    assertEquals(ws.defs.get("PTwice")![0].superclass, "PBar");
+  });
+
   it("defines methods for attr_reader/writer/accessor symbols with docs", () => {
     const ws = new Workspace(ruby);
     ws.indexFile(
@@ -170,6 +198,28 @@ describe("Workspace.indexFile singleton methods", () => {
     assertEquals(ws.defs.get("render")![0].singleton, undefined);
     // A non-`self` receiver isn't provably this namespace — skipped entirely.
     assertEquals(ws.defs.get("helper"), undefined);
+  });
+
+  it("indexes `def ((self)).name` as a class method", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class PHost",
+        "  def ((self)).only_sing",
+        "  end",
+        "  def (((self))).also_sing",
+        "  end",
+        "  def inst",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("only_sing")![0].singleton, true);
+    assertEquals(ws.defs.get("only_sing")![0].container, "PHost");
+    assertEquals(ws.defs.get("also_sing")![0].singleton, true);
+    assertEquals(ws.defs.get("inst")![0].singleton, undefined);
   });
 
   it("indexes one level of `class << self` as singleton methods", () => {

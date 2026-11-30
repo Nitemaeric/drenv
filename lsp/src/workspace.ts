@@ -194,7 +194,9 @@ export class Workspace {
           container: absolute ? undefined : container || undefined,
           doc: docAbove(node.startPosition.row),
           superclass: node.type === "class"
-            ? node.childForFieldName("superclass")?.namedChild(0)?.text
+            ? unwrapParens(
+              node.childForFieldName("superclass")?.namedChild(0) ?? null,
+            )?.text
             : undefined,
         };
         addDef(written, def);
@@ -244,7 +246,7 @@ export class Workspace {
       // singleton method, not the enclosing class's.
       if (
         node.type === "singleton_method" &&
-        node.childForFieldName("object")?.type === "self" &&
+        unwrapParens(node.childForFieldName("object"))?.type === "self" &&
         mode === "instance"
       ) {
         const name = node.childForFieldName("name");

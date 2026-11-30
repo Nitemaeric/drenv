@@ -2,6 +2,7 @@ import { fromFileUrl } from "@std/path";
 
 import type { Resolver } from "../resolve.ts";
 import { CORE_CLASSES, literalCoreClass } from "../resolve.ts";
+import { splitParam } from "../yard.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
 
@@ -100,13 +101,12 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
         if (!trimmed.startsWith("#")) break;
         raw.unshift(trimmed.replace(/^#[ ]?/, ""));
       }
-      const rx = new RegExp(
-        `^@param ${word}\\b\\s*(?:\\[([^\\]]*)\\])?\\s*(.*)$`,
-      );
       for (let i = 0; i < raw.length; i++) {
-        const m = raw[i].match(rx);
-        if (!m) continue;
-        const parts = [m[2] ?? ""];
+        if (!raw[i].startsWith("@param")) continue;
+        const parsed = splitParam(raw[i].replace(/^@param\s+/, ""));
+        const paramName = parsed?.name.replace(/^[&*]+/, "");
+        if (!parsed || paramName !== word) continue;
+        const parts = [parsed.text];
         for (
           let j = i + 1;
           j < raw.length && raw[j].startsWith(" ") && !raw[j].startsWith("@");
@@ -116,7 +116,7 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
         }
         const ns = resolver.enclosingNamespace(local.method);
         paramDoc = `\n\n---\n\n${
-          m[1] ? `(${yard.renderType(m[1], ns)}) ` : ""
+          parsed.type ? `(${yard.renderType(parsed.type, ns)}) ` : ""
         }${yard.inlineMd(parts.join(" ").trim())}`;
         break;
       }

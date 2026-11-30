@@ -237,6 +237,50 @@ describe("hover — locals", () => {
     assertStringIncludes(out, "([`Widget`](");
   });
 
+  it("shows a type-first @param, including nested brackets", () => {
+    const src = [
+      "class Widget",
+      "end",
+      "# @param [Widget] item the widget",
+      "def take(item)",
+      "  item",
+      "end",
+      "# @param items [Array<[String, Integer]>] the items",
+      "def use(items)",
+      "  items",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "p.rb": src });
+    const first = value(hover(ctx, uri("p.rb"), at(src, "item", 4)));
+    assertStringIncludes(first, "parameter of `take`");
+    assertStringIncludes(first, "Widget");
+    assertStringIncludes(first, "the widget");
+    const nested = value(hover(ctx, uri("p.rb"), at(src, "items", 8)));
+    assertStringIncludes(nested, "Array<[String, Integer]>");
+    assertStringIncludes(nested, "the items");
+  });
+
+  it("links a leading :: in an @return", () => {
+    const src = [
+      "class Widget",
+      "end",
+      "class Hud",
+      "  # @return [::Widget] the panel",
+      "  def panel",
+      "  end",
+      "end",
+      "def tick",
+      "  hud = Hud.new",
+      "  hud.panel",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "abs.rb": src });
+    const out = value(hover(ctx, uri("abs.rb"), at(src, "panel", 9)));
+    assertStringIncludes(out, "#L");
+  });
+
   it("shows a block parameter plainly (no @param doc)", () => {
     const ctx = ctxOf({ "a.rb": FX });
     const out = value(hover(ctx, uri("a.rb"), at(FX, "item", 16)));

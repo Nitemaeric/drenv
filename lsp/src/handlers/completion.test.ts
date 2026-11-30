@@ -893,4 +893,72 @@ describe("completion — proved receiver bugs", () => {
         ),
     );
   });
+
+  it("resolves a leading :: and a parenthesized superclass", () => {
+    const u = "file:///test/abs-super.rb";
+    const src = [
+      "class Widget",
+      "  def top_paint",
+      "  end",
+      "end",
+      "class Sidebar",
+      "  def slide",
+      "  end",
+      "end",
+      "module Game",
+      "  class Widget",
+      "    def inner_paint",
+      "    end",
+      "  end",
+      "  class Hud",
+      "    # @return [::Widget] the panel",
+      "    def panel",
+      "    end",
+      "    # @return [::Widget, Sidebar]",
+      "    def mixed",
+      "    end",
+      "    # @param [::Widget] w",
+      "    def take(w)",
+      "      w.paint_p",
+      "    end",
+      "  end",
+      "end",
+      "class PBar",
+      "  def from_bar",
+      "  end",
+      "end",
+      "class PFoo < (PBar)",
+      "  def own_foo",
+      "  end",
+      "end",
+      "def tick",
+      "  hud = Game::Hud.new",
+      "  hud.panel.top_hit",
+      "  hud.mixed.mix_hit",
+      "  # @type [::Widget]",
+      "  x = mystery",
+      "  x.paint_t",
+      "  foo = PFoo.new",
+      "  foo.from_bar_here",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    const labels = (exact: string) =>
+      labelsOf(completion(ctx, u, afterExact(src, exact)));
+    const panel = labels("hud.panel.top_hit");
+    assert(panel.includes("top_paint"), panel.join(","));
+    assert(!panel.includes("inner_paint"), panel.join(","));
+    const mixed = labels("hud.mixed.mix_hit");
+    assert(mixed.includes("top_paint"), mixed.join(","));
+    assert(mixed.includes("slide"), mixed.join(","));
+    const param = labels("w.paint_p");
+    assert(param.includes("top_paint"), param.join(","));
+    assert(!param.includes("inner_paint"), param.join(","));
+    const typed = labels("x.paint_t");
+    assert(typed.includes("top_paint"), typed.join(","));
+    const foo = labels("foo.from_bar_here");
+    assert(foo.includes("from_bar"), foo.join(","));
+    assert(foo.includes("own_foo"), foo.join(","));
+  });
 });
