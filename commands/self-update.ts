@@ -12,13 +12,24 @@ type Asset = {
   label: string | null;
   uploader: unknown;
   content_type: string;
-  state: string;
+  state?: string;
   size: number;
   download_count: number;
   created_at: string;
   updated_at: string;
   browser_download_url: string;
 };
+
+const escapeRegExp = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+// Boundary, not a prefix: `x86_64-unknown-linux-gnu` must not match `gnueabihf`.
+const targetPattern = (target: string) =>
+  new RegExp(`(?<!\\w)${escapeRegExp(target)}(?!\\w)`);
+
+// A starter asset can be listed before the uploaded file. Missing state still counts.
+const assetReady = (asset: Asset) =>
+  asset.state === undefined || asset.state === "uploaded";
 
 export default async function selfUpdate() {
   console.log(`Current version is ${config.version}`);
@@ -43,8 +54,9 @@ export default async function selfUpdate() {
   if (greaterThan(remoteVersion, localVersion)) {
     console.log(`New version found: ${data.tag_name}`);
 
+    const matchesTarget = targetPattern(Deno.build.target);
     const targetAsset = data.assets.find((asset: Asset) =>
-      asset.name.includes(Deno.build.target)
+      assetReady(asset) && matchesTarget.test(asset.name)
     );
 
     if (targetAsset) {

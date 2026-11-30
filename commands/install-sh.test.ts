@@ -5,8 +5,9 @@ import { join } from "@std/path";
 
 const installSh = new URL("../install.sh", import.meta.url).pathname;
 
-const runInstall = async (shell: string) => {
-  const home = await Deno.makeTempDir({ prefix: "drenv-installsh-" });
+const runInstall = async (shell: string, homeDir?: string) => {
+  const home = homeDir ??
+    await Deno.makeTempDir({ prefix: "drenv-installsh-" });
   const bin = await Deno.makeTempDir({ prefix: "drenv-fakecurl-" });
   const curl = join(bin, "curl");
   await Deno.writeTextFile(
@@ -45,7 +46,9 @@ exit 0
     assert(await exists(join(home, ".drenv", "bin", "drenv")));
     return out;
   } finally {
-    await Deno.remove(home, { recursive: true });
+    if (homeDir === undefined) {
+      await Deno.remove(home, { recursive: true });
+    }
     await Deno.remove(bin, { recursive: true });
   }
 };
@@ -67,5 +70,31 @@ describe("install.sh PATH hint", () => {
     const out = await runInstall("/bin/zsh");
     assertStringIncludes(out, 'export PATH="$HOME/.drenv/bin:$PATH"');
     assert(!out.includes("fish_add_path"));
+  });
+
+  it("quotes the profile path when HOME contains a space", async () => {
+    const parent = await Deno.makeTempDir({ prefix: "drenv-installsh-" });
+    const home = join(parent, "my home");
+    await Deno.mkdir(home);
+    try {
+      const bash = await runInstall("/bin/bash", home);
+      assertStringIncludes(bash, 'export PATH="$HOME/.drenv/bin:$PATH"');
+      assertStringIncludes(bash, `source "${home}/.bashrc"`);
+      assert(!bash.includes(`source ${home}/.bashrc`));
+      assert(!bash.includes("fish_add_path"));
+
+      const zsh = await runInstall("/bin/zsh", home);
+      assertStringIncludes(zsh, 'export PATH="$HOME/.drenv/bin:$PATH"');
+      assertStringIncludes(zsh, `source "${home}/.zshrc"`);
+      assert(!zsh.includes(`source ${home}/.zshrc`));
+      assert(!zsh.includes("fish_add_path"));
+
+      const fish = await runInstall("/usr/bin/fish", home);
+      assertStringIncludes(fish, 'fish_add_path "$HOME/.drenv/bin"');
+      assert(!fish.includes("export PATH"));
+      assertStringIncludes(fish, `source "${home}/.config/fish/config.fish"`);
+    } finally {
+      await Deno.remove(parent, { recursive: true });
+    }
   });
 });

@@ -91,7 +91,7 @@ if [ -n "${BIN_NAME##*.exe}" ]; then
   fi
   echo ""
   echo "Then restart your shell or run:"
-  echo "    source $PROFILE"
+  echo "    source \"$PROFILE\""
   echo ""
   echo "After that, run 'drenv --help' to get started."
 else
