@@ -122,6 +122,17 @@ const engineReceiverName = (receiver: Node | null): string | null => {
   return null;
 };
 
+/** `()` is nil. A chain of empty parentheses is still nil. */
+const emptyParens = (node: Node | null | undefined): boolean => {
+  let cur = node ?? null;
+  while (cur?.type === "parenthesized_statements") {
+    if (cur.namedChildCount === 0) return true;
+    if (cur.namedChildCount !== 1) return false;
+    cur = cur.namedChild(0);
+  }
+  return false;
+};
+
 /** A literal `**{ ... }` has known keys. An identifier `**opts` does not. */
 const literalSplatHash = (node: Node): Node | null => {
   const inner = unwrapParens(node.namedChild(0));
@@ -194,8 +205,10 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             if (child.type === "hash_splat_argument") {
               // `**nil` supplies no keywords, same as `**{}`. An identifier
               // `**opts` still forwards unknown keywords.
-              const splatted = unwrapParens(child.namedChild(0));
-              if (splatted?.type === "nil") continue;
+              const raw = child.namedChild(0);
+              const splatted = unwrapParens(raw);
+              // `**nil` and `**(())` supply no keywords. `()` is nil.
+              if (splatted?.type === "nil" || emptyParens(raw)) continue;
               const hash = literalSplatHash(child);
               if (hash) {
                 for (let j = 0; j < hash.namedChildCount; j++) {

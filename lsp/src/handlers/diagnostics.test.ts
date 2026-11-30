@@ -662,6 +662,23 @@ describe("diagnostics — symbol keys, splats, and shape reads", () => {
     assert(text.includes("missing required keyword(s) `anchor_x:`"), text);
   });
 
+  it("still requires anchor_x when the keyword splat is empty parentheses", () => {
+    for (
+      const source of [
+        "Geometry.anchor_rect(r, **())\n",
+        "Geometry.anchor_rect(r, **(()))\n",
+        "Geometry.anchor_rect(r, **((())))\n",
+        "Geometry.anchor_rect(r, **(nil))\n",
+      ]
+    ) {
+      const text = messages(run(engine, source)).join(" | ");
+      assert(
+        text.includes("missing required keyword(s) `anchor_x:`"),
+        text || source,
+      );
+    }
+  });
+
   it("still requires anchor_x when a literal splat omits it", () => {
     const diags = run(engine, "Geometry.anchor_rect(r, **{ anchor_y: 1 })\n");
     const text = messages(diags).join(" | ");
