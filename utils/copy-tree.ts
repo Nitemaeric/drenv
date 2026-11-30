@@ -5,6 +5,12 @@ import { dirname, join, relative } from "@std/path";
 // `walk()` yields backslash-separated paths.
 const SKIP = [/(^|[\\/])\.DS_Store$/, /(^|[\\/])\.git([\\/]|$)/];
 
+/** True when `copyTree` will not copy this relative path. */
+export const copySkips = (rel: string): boolean => {
+  const slashed = rel.replaceAll("\\", "/");
+  return SKIP.some((pattern) => pattern.test(slashed));
+};
+
 /** Removes whatever is already at `dest`, without following a symlink. A real
  * directory is removed so a symlink can replace it. The outside target of a
  * symlink stays. */

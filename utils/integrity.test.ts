@@ -71,4 +71,24 @@ describe("treeDigest", () => {
     );
     assertNotEquals(await treeDigest(dir), before);
   });
+
+  it("hashes a directory symlink root as the link, not the target", async () => {
+    if (Deno.build.os === "windows") return;
+    const dirA = join(tmp, "a");
+    const dirB = join(tmp, "b");
+    await ensureDir(dirA);
+    await ensureDir(dirB);
+    await Deno.writeTextFile(join(dirA, "secret.txt"), "SAME");
+    await Deno.writeTextFile(join(dirB, "secret.txt"), "SAME");
+    const linkA = join(tmp, "link-a");
+    const linkB = join(tmp, "link-b");
+    await Deno.symlink(dirA, linkA);
+    await Deno.symlink(dirB, linkB);
+
+    assertNotEquals(await treeDigest(linkA), await treeDigest(linkB));
+    assertNotEquals(await treeDigest(linkA), await treeDigest(dirA));
+    const before = await treeDigest(linkA);
+    await Deno.writeTextFile(join(dirA, "secret.txt"), "CHANGED");
+    assertEquals(await treeDigest(linkA), before);
+  });
 });

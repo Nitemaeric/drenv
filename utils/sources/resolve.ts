@@ -8,7 +8,7 @@ import {
   parseManifest,
 } from "../manifest.ts";
 import type { LockedDependency } from "../lockfile.ts";
-import { copyTree } from "../copy-tree.ts";
+import { copySkips, copyTree } from "../copy-tree.ts";
 import { type FilesetPart, sha256Hex } from "../integrity.ts";
 
 export type VendorContext = {
@@ -272,6 +272,10 @@ const entrypointStaged = async (
   if (isAbsolute(normalized) || normalized.split("/").includes("..")) {
     return false;
   }
+  // `copyTree` drops `.git` and `.DS_Store`. `exists` still sees them, so a
+  // require path of `.git/config` would remove the previous vendor copy and
+  // then leave the file out.
+  if (copySkips(normalized)) return false;
   const inSource = join(source, normalized);
   if (!pathEscapes(source, inSource) && await exists(inSource)) return true;
   for (const rel of include) {

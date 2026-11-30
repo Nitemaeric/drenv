@@ -905,6 +905,37 @@ describe("stageIntoVendor escapes", () => {
     assertEquals(await exists(join(vendor, "secret.rb")), false);
   });
 
+  for (const entrypoint of [".git/config", ".DS_Store"]) {
+    it(`keeps the previous vendor copy when the entrypoint is ${entrypoint}`, async () => {
+      const staging = join(
+        tmp,
+        `staging-${entrypoint.replaceAll(/[^\w]+/g, "-")}`,
+      );
+      await ensureDir(join(staging, "lib", ".git"));
+      await Deno.writeTextFile(join(staging, "lib", "lib.rb"), "# real\n");
+      await Deno.writeTextFile(join(staging, "lib", ".git", "config"), "GIT\n");
+      await Deno.writeTextFile(join(staging, "lib", ".DS_Store"), "DS\n");
+      await Deno.writeTextFile(
+        join(staging, "drenv.toml"),
+        `[package]\nroot = "lib"\nentrypoint = "${entrypoint}"\n`,
+      );
+      const mygame = join(tmp, "game", "mygame");
+      const vendor = join(mygame, "vendor", "pkg");
+      await ensureDir(vendor);
+      await Deno.writeTextFile(join(vendor, "sentinel.txt"), "SENT");
+
+      await assertRejects(
+        () => stageIntoVendor(staging, ctx(mygame), "pkg"),
+        Error,
+        "not found",
+      );
+      assertEquals(
+        await Deno.readTextFile(join(vendor, "sentinel.txt")),
+        "SENT",
+      );
+    });
+  }
+
   it("copies a symlink package root as a symlink when nothing is included", async () => {
     if (Deno.build.os === "windows") return;
     const outside = join(tmp, "outside");

@@ -35,10 +35,22 @@ const collect = async (
   part: FilesetPart,
   into: Map<string, string>,
 ): Promise<void> => {
-  const info = await Deno.stat(part.path).catch(() => null);
-  if (!info) return;
+  // `stat` follows. A package root that is a directory symlink would then
+  // hash the target tree, while `filesetShape` records only the link text.
+  const listed = await Deno.lstat(part.path).catch(() => null);
+  if (!listed) return;
 
-  if (info.isFile) {
+  if (listed.isSymlink) {
+    const followed = await Deno.stat(part.path).catch(() => null);
+    // A file symlink still hashes the target bytes. A directory symlink, or
+    // a broken link, hashes the link text.
+    if (!followed?.isFile) {
+      into.set(part.prefix, await linkDigest(part.path));
+      return;
+    }
+  }
+
+  if (listed.isFile || listed.isSymlink) {
     into.set(part.prefix, await sha256Hex(await Deno.readFile(part.path)));
     return;
   }
