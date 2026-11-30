@@ -52,7 +52,9 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     }));
   }
 
-  const chain = prefix.match(/([A-Za-z_][\w.]*)\.\s*[\p{L}\p{N}_?!]*$/u)?.[1];
+  const chain = prefix.match(
+    /([A-Za-z_][\w.]*)(?:&\.|\.)\s*[\p{L}\p{N}_?!]*$/u,
+  )?.[1];
   if (chain) {
     const entries = engine.api.get(chain);
     if (entries) {
@@ -186,7 +188,32 @@ const receiverNode = (
   const dot = prefix.match(/(?:&\.|\.)\s*[\p{L}\p{N}_?!]*$/u);
   if (!dot) return null;
   const dotCol = pos.character - dot[0].length;
-  if (dotCol <= 0) return null;
+  if (dotCol < 0) return null;
+
+  // A receiver on the previous line (`<<EOF` / `EOF` / `.each`) does not end
+  // on this line. The call that owns the method after this dot does.
+  if (dotCol === 0) {
+    let call: Node | null = tree.rootNode.descendantForPosition({
+      row: pos.line,
+      column: pos.character,
+    });
+    while (call) {
+      if (call.type === "call") {
+        const method = call.childForFieldName("method");
+        const recv = call.childForFieldName("receiver");
+        if (
+          recv && method &&
+          method.startPosition.row === pos.line &&
+          method.startPosition.column >= dotCol &&
+          method.startPosition.column <= pos.character
+        ) {
+          return recv;
+        }
+      }
+      call = call.parent;
+    }
+    return null;
+  }
 
   let node: Node | null = tree.rootNode.descendantForPosition({
     row: pos.line,

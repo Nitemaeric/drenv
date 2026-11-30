@@ -581,6 +581,54 @@ describe("completion — proved receiver bugs", () => {
     );
   });
 
+  it("completes Geometry&. and Array&. like the dotted constants", () => {
+    const u = "file:///test/safe-const.rb";
+    const src = [
+      "def tick_safe_const",
+      "  Geometry&.distance",
+      "  Geometry.distance",
+      "  Array&.filter_map",
+      "  Array.filter_map",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    const labels = (exact: string) =>
+      labelsOf(completion(ctx, u, afterExact(src, exact))).sort();
+    assertEquals(labels("Geometry&.distance"), labels("Geometry.distance"));
+    assert(labels("Geometry&.distance").includes("distance"));
+    assertEquals(labels("Array&.filter_map"), labels("Array.filter_map"));
+    assert(labels("Array&.filter_map").includes("filter_map"));
+  });
+
+  it("completes a heredoc or string whose dot is on the next line", () => {
+    const u = "file:///test/next-dot.rb";
+    const src = [
+      "def tick_next",
+      "  text = <<EOF",
+      "hello",
+      "EOF",
+      ".upcase",
+      '  word = "hi"',
+      ".upcase",
+      "  <<EOF.downcase",
+      "hello",
+      "EOF",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    const atDot = (line: number) => ({ line, character: 1 });
+    const heredoc = labelsOf(completion(ctx, u, atDot(4)));
+    const string = labelsOf(completion(ctx, u, atDot(6)));
+    assert(heredoc.includes("upcase"), heredoc.join(","));
+    assert(string.includes("upcase"), string.join(","));
+    const same = labelsOf(
+      completion(ctx, u, afterExact(src, "<<EOF.downcase")),
+    );
+    assert(same.includes("downcase"), same.join(","));
+  });
+
   it("does not complete inside comments or strings, but does in interpolation", () => {
     const u = "file:///test/literals-skip.rb";
     const src = [

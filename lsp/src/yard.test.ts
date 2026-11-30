@@ -94,6 +94,18 @@ describe("YardRenderer.render — tags", () => {
     );
   });
 
+  it("keeps a nested bracket inside @return and @yieldparam", () => {
+    const y = new YardRenderer(new StubResolver());
+    assertEquals(
+      y.render("@return [Array<[String, Integer]>] pairs"),
+      "**Returns** (`Array<[String, Integer]>`) pairs",
+    );
+    assertEquals(
+      y.render("@yieldparam row [Array<[String, Integer]>] one row"),
+      "- `row` (`Array<[String, Integer]>`) — one row",
+    );
+  });
+
   it("renders @raise", () => {
     const y = new YardRenderer(new StubResolver());
     assertEquals(

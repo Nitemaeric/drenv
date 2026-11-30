@@ -58,7 +58,8 @@ export const literalCoreClass = (n: Node): string | null => nodeClass(n);
 const newTargetPath = (rhs: Node): string | null => {
   if (rhs.type !== "call") return null;
   if (rhs.childForFieldName("method")?.text !== "new") return null;
-  const recv = rhs.childForFieldName("receiver");
+  // `(ZFactory).new` is still ZFactory. Parens are not a custom `@return`.
+  const recv = unwrapParens(rhs.childForFieldName("receiver"));
   return recv?.type === "constant" || recv?.type === "scope_resolution"
     ? recv.text
     : null;

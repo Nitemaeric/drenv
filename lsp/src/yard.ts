@@ -83,10 +83,15 @@ export class YardRenderer {
     let continuation: { arr: string[]; quote: boolean } | null = null;
 
     const typed = (rest: string): string => {
-      const r = rest.match(/^(?:\[([^\]]*)\])?\s*(.*)$/);
-      const type = r?.[1] ? normType(r[1]) : "";
+      // `[^\]]*` stops at the first `]`, so `Array<[String, Integer]>` loses
+      // the rest of the type. Walk nested brackets instead.
+      const trimmed = rest.trim();
+      const inner = readBracket(trimmed);
+      if (inner === null) return this.inlineMd(rest);
+      const type = normType(inner);
+      const after = trimmed.slice(inner.length + 2);
       return `${type ? `(${this.renderType(type, container)}) ` : ""}${
-        this.inlineMd(r?.[2] ?? "")
+        this.inlineMd(after.trim())
       }`;
     };
 
@@ -140,12 +145,12 @@ export class YardRenderer {
           continuation = { arr: yields, quote: false };
           break;
         case "yieldparam": {
-          const p = rest.match(/^(\S+)\s*(?:\[([^\]]*)\])?\s*(.*)$/);
+          const p = splitParam(rest);
           if (p) {
             yields.push(
-              `- \`${p[1]}\`${
-                p[2] ? ` (${this.renderType(p[2], container)})` : ""
-              }${p[3] ? ` — ${this.inlineMd(p[3])}` : ""}`,
+              `- \`${p.name}\`${
+                p.type ? ` (${this.renderType(p.type, container)})` : ""
+              }${p.text ? ` — ${this.inlineMd(p.text)}` : ""}`,
             );
             continuation = { arr: yields, quote: false };
           }

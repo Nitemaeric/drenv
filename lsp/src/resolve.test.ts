@@ -677,6 +677,32 @@ describe("Resolver.receiverType — new (rule 2)", () => {
     });
   });
 
+  it("types `(Klass).new` as Klass, not a custom @return on new", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class ZBase",
+        "end",
+        "class ZFactory",
+        "  # @return [ZBase]",
+        "  def self.new",
+        "  end",
+        "end",
+        "def boot",
+        "  x = (ZFactory).new",
+        "  x.play",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "play")), {
+      class: "ZFactory",
+      source: "new",
+    });
+  });
+
   it("returns null when the class isn't in the workspace", () => {
     const ws = new Workspace(ruby);
     ws.indexFile(uri, "def m\n  x = Unknown.new\n  x.play\nend\n");

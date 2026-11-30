@@ -5,10 +5,17 @@ import { CORE_CLASSES, literalCoreClass } from "../resolve.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
 
-// The def's own comment wins. Otherwise the nearest ancestor method of the
-// same name and singleton bit. Tags stay on the ancestor; only the comment
-// is read at query time.
+/** The indexed method was synthesized from `attr`, `attr_reader`, or similar. */
+const isAttrLine = (ws: Ctx["ws"], def: Def): boolean => {
+  const line = ws.fileText(def.uri)?.split("\n")[def.range.start.line] ?? "";
+  return /^\s*attr(_reader|_writer|_accessor)?\b/.test(line);
+};
+
+// The def's own comment wins. Otherwise a comment on another copy in the same
+// class (a reopen), then the nearest ancestor. An `attr_*` comment does not
+// survive a later `def` of the same name. Tags stay on the ancestor.
 const commentFor = (
+  ws: Ctx["ws"],
   resolver: Resolver,
   def: Def,
 ): { text: string; container: string } | undefined => {
@@ -20,7 +27,12 @@ const commentFor = (
     })
   ) {
     if (other === def || other.name !== def.name || !other.doc) continue;
-    // Same class first (a reopen's comment), then the nearest ancestor.
+    if (
+      (other.container ?? "") === (def.container ?? "") &&
+      isAttrLine(ws, other) && !isAttrLine(ws, def)
+    ) {
+      continue;
+    }
     return { text: other.doc, container: other.container ?? "" };
   }
   return undefined;
@@ -141,10 +153,9 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
         const names = [...new Set(nearest.map((f) => qualifiedName(f, word)))];
         if (names.length === 1 && nearest[0]) {
           const files = [...new Set(nearest.map((f) => rel(f.uri)))];
-          const doc = commentFor(
-            resolver,
-            nearest.find((f) => f.doc) ?? nearest[0],
-          );
+          const doc = nearest.length
+            ? commentFor(ws, resolver, nearest[nearest.length - 1])
+            : undefined;
           return md(
             `**${names[0]}** — defined in ${files.slice(0, 3).join(", ")}` +
               (doc ? `\n\n---\n\n${yard.render(doc.text, doc.container)}` : ""),
@@ -167,7 +178,7 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
       pos.character <= f.range.end.character
     );
     if (at) {
-      const doc = commentFor(resolver, at);
+      const doc = commentFor(ws, resolver, at);
       return md(
         `**${qualified(at)}** — defined in ${rel(at.uri)}` +
           (doc ? `\n\n---\n\n${yard.render(doc.text, doc.container)}` : ""),
@@ -208,10 +219,20 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
       const files = [...new Set(candidates.map((f) => rel(f.uri)))];
       const where = files.slice(0, 3).join(", ") +
         (files.length > 3 ? ` (+${files.length - 3} more)` : "");
-      const documented = candidates.find((f) => f.doc);
-      const docs = [...new Set(candidates.map((f) => f.doc).filter(Boolean))];
-      const inherited = docs.length === 0 && candidates[0]
-        ? commentFor(resolver, candidates[0])
+      // A later `def` replaces an earlier `attr_*` in the same class. A
+      // reopen's own comment still counts.
+      const usable = candidates.filter((cand) => {
+        if (!isAttrLine(ws, cand)) return true;
+        return !candidates.some((other) =>
+          other !== cand &&
+          (other.container ?? "") === (cand.container ?? "") &&
+          other.name === cand.name && !isAttrLine(ws, other)
+        );
+      });
+      const documented = usable.find((f) => f.doc);
+      const docs = [...new Set(usable.map((f) => f.doc).filter(Boolean))];
+      const inherited = docs.length === 0 && candidates.length
+        ? commentFor(ws, resolver, candidates[candidates.length - 1])
         : undefined;
       return md(
         `**${names[0]}** — defined in ${where}` +

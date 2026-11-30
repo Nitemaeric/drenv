@@ -731,12 +731,57 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
       ].join("\n"),
     );
     assertEquals(ws.defs.get("Talk")![0].extends, ["Talk"]);
-    assertEquals(ws.defs.get("Voice")![0].extends, ["Voice"]);
+    assertEquals(ws.defs.get("Voice")![0].extends, ["Game::Voice"]);
     const r = new Resolver(ws);
     assertEquals(
       r.methodsOf("Talk", { singleton: true }).map((d) => d.name),
       ["boot", "hi"],
     );
+    assertEquals(
+      r.methodsOf("Game::Voice", { singleton: true }).map((d) => d.name),
+      ["say"],
+    );
+  });
+
+  it("unwraps extend (self) and include (Shown)", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module Talk",
+        "  def hi",
+        "  end",
+        "  extend (self)",
+        "end",
+        "module Shown",
+        "  def shown",
+        "  end",
+        "end",
+        "class Host",
+        "  include (Shown)",
+        "end",
+        "module Game",
+        "  module Voice",
+        "    def say",
+        "    end",
+        "    extend self",
+        "    module Voice",
+        "      def no",
+        "      end",
+        "    end",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("Talk")![0].extends, ["Talk"]);
+    assertEquals(ws.defs.get("Host")![0].includes, ["Shown"]);
+    assertEquals(
+      ws.defs.get("Voice")!.find((d) => d.container === "Game")
+        ?.extends,
+      ["Game::Voice"],
+    );
+    const r = new Resolver(ws);
     assertEquals(
       r.methodsOf("Game::Voice", { singleton: true }).map((d) => d.name),
       ["say"],

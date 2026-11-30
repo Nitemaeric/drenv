@@ -272,10 +272,13 @@ export class Workspace {
             : null;
           const argsNode = node.childForFieldName("arguments");
           for (let i = 0; record && i < (argsNode?.namedChildCount ?? 0); i++) {
-            const arg = argsNode!.namedChild(i)!;
+            // `extend (self)` and `include (Shown)` are the same calls.
+            const arg = unwrapParens(argsNode!.namedChild(i)!) ??
+              argsNode!.namedChild(i)!;
             if (arg.type === "self" && record === "extend") {
-              const simple = container.split("::").pop();
-              if (simple) (owner.extends ??= []).push(simple);
+              // The module itself, not a constant lookup of its short name.
+              // `Game::Voice` must not bind a nested `Voice`.
+              if (container) (owner.extends ??= []).push(container);
               continue;
             }
             if (arg.type !== "constant" && arg.type !== "scope_resolution") {

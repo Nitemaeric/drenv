@@ -398,6 +398,43 @@ describe("hover — inherited comment", () => {
     assertEquals(stored?.doc, undefined);
     assertEquals(stored?.tags, undefined);
   });
+
+  it("skips a same-class attr comment and shows the ancestor", () => {
+    const src = [
+      "class Elder",
+      "  # Elder draws the scene.",
+      "  def draw",
+      "  end",
+      "end",
+      "class Scene < Elder",
+      "  # Attr reader draw.",
+      "  attr_reader :draw",
+      "  def draw",
+      "  end",
+      "  def boot",
+      "    draw",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "scene.rb": src });
+    const defLine = src.split("\n").findIndex((line, index) =>
+      src.split("\n")[index - 1]?.includes("attr_reader") &&
+      line.includes("def draw")
+    );
+    const onDef = value(hover(ctx, uri("scene.rb"), at(src, "draw", defLine)));
+    assertStringIncludes(onDef, "Elder draws the scene.");
+    assert(!onDef.includes("Attr reader draw."));
+    const callLine = src.split("\n").findIndex((line) =>
+      line.includes("draw") && line.includes("boot") === false &&
+      line.trim() === "draw"
+    );
+    const onCall = value(
+      hover(ctx, uri("scene.rb"), at(src, "draw", callLine)),
+    );
+    assertStringIncludes(onCall, "Elder draws the scene.");
+    assert(!onCall.includes("Attr reader draw."));
+  });
 });
 
 describe("hover — misses", () => {
