@@ -235,19 +235,26 @@ const readKey = (
   return { value: line.slice(start, i), end: i };
 };
 
-/** Dotted parts of a table header, or null when the line is not one. */
+/** Dotted parts of a table header, or null when the line is not one.
+ * `[[bin]]` is an array-of-tables header: it ends the current block and is
+ * not itself `[dependencies]`. */
 const tableHeaderParts = (line: string): string[] | null => {
   let i = 0;
   while (isSpace(line[i])) i++;
   if (line[i] !== "[") return null;
   i++;
-  if (line[i] === "[") return null;
+  const array = line[i] === "[";
+  if (array) i++;
 
   const parts: string[] = [];
   while (i < line.length) {
     while (isSpace(line[i])) i++;
     if (line[i] === "]") {
       i++;
+      if (array) {
+        if (line[i] !== "]") return null;
+        i++;
+      }
       while (isSpace(line[i])) i++;
       if (i < line.length && line[i] !== "#") return null;
       return parts.length > 0 ? parts : null;
@@ -296,6 +303,21 @@ const readAssignment = (line: string): Assign | null => {
 
 type Ml = '"' | "'";
 
+/** A basic `"""` closer needs an even run of backslashes before it. `\"""`
+ * escapes the first quote. A literal `'''` has no escapes. */
+const mlCloserAt = (line: string, from: number, ml: Ml): number => {
+  const delim = ml === '"' ? '"""' : "'''";
+  let idx = line.indexOf(delim, from);
+  if (ml === "'") return idx;
+  while (idx >= 0) {
+    let slashes = 0;
+    for (let k = idx - 1; k >= 0 && line[k] === "\\"; k--) slashes++;
+    if (slashes % 2 === 0) return idx;
+    idx = line.indexOf(delim, idx + 1);
+  }
+  return -1;
+};
+
 /** Tracks a `"""` or `'''` that opens or closes on this line. A triple quote
  * inside a basic string or a comment is not a multiline string. */
 const advanceMl = (line: string, open: Ml | null): Ml | null => {
@@ -303,8 +325,7 @@ const advanceMl = (line: string, open: Ml | null): Ml | null => {
   let state = open;
   while (i < line.length) {
     if (state) {
-      const delim = state === '"' ? '"""' : "'''";
-      const idx = line.indexOf(delim, i);
+      const idx = mlCloserAt(line, i, state);
       if (idx < 0) return state;
       i = idx + 3;
       state = null;
@@ -315,7 +336,7 @@ const advanceMl = (line: string, open: Ml | null): Ml | null => {
     if (c === '"' || c === "'") {
       const delim = c === '"' ? '"""' : "'''";
       if (line.startsWith(delim, i)) {
-        const close = line.indexOf(delim, i + 3);
+        const close = mlCloserAt(line, i + 3, c);
         if (close < 0) return c;
         i = close + 3;
         continue;
@@ -353,8 +374,7 @@ const valueEnd = (lines: string[], start: number, eq: number): number => {
     let i = lineNo === start ? eq + 1 : 0;
     while (i < line.length) {
       if (ml) {
-        const delim = ml === '"' ? '"""' : "'''";
-        const idx = line.indexOf(delim, i);
+        const idx = mlCloserAt(line, i, ml);
         if (idx < 0) break;
         i = idx + 3;
         ml = null;
@@ -425,6 +445,7 @@ const dependencyRanges = (
 ): { start: number; end: number }[] => {
   const ranges: { start: number; end: number }[] = [];
   let ml: Ml | null = null;
+  let inTable = false;
   let inDependencies = false;
   let blockStart: number | null = null;
 
@@ -444,6 +465,7 @@ const dependencyRanges = (
     const header = tableHeaderParts(line);
     if (header) {
       closeBlock(i);
+      inTable = true;
       inDependencies = header.length === 1 && header[0] === "dependencies";
       if (header[0] === "dependencies" && header[1] === name) {
         blockStart = i;
@@ -460,6 +482,21 @@ const dependencyRanges = (
     if (inDependencies) {
       const assign = readAssignment(line);
       if (assign && assign.parts[0] === name) {
+        const end = valueEnd(lines, i, assign.eq);
+        ranges.push({ start: i, end });
+        i = end - 1;
+        continue;
+      }
+    }
+
+    // `dependencies.foo.path = ".."` is a root key. @std/toml accepts it, and
+    // it is not under a `[dependencies]` header.
+    if (!inTable) {
+      const assign = readAssignment(line);
+      if (
+        assign && assign.parts[0] === "dependencies" &&
+        assign.parts[1] === name
+      ) {
         const end = valueEnd(lines, i, assign.eq);
         ranges.push({ start: i, end });
         i = end - 1;

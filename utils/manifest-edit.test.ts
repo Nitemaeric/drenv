@@ -435,4 +435,180 @@ describe("manifest add/remove", () => {
     assertEquals(text.includes("../foo"), false);
     assertStringIncludes(text, "../bar");
   });
+
+  it("does not end a basic multiline string at an escaped triple quote", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies.foo]",
+        'path = """',
+        'hello \\"""',
+        "still foo",
+        '"""',
+        "",
+        "[dependencies.bar]",
+        'path = "../bar"',
+        "",
+      ].join("\n"),
+    );
+
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(
+      parseManifest(await Deno.readTextFile(path)).dependencies.map((
+        dep,
+      ) => dep.name),
+      ["bar"],
+    );
+
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies.foo]",
+        'path = """',
+        'hello \\"""',
+        "still foo",
+        '"""',
+        "",
+        "[dependencies.bar]",
+        'path = "../bar"',
+        "",
+      ].join("\n"),
+    );
+    await removeDependencyFromManifest(path, "bar");
+    assertEquals(
+      parseManifest(await Deno.readTextFile(path)).dependencies.map((
+        dep,
+      ) => dep.name),
+      ["foo"],
+    );
+  });
+
+  it("closes a basic multiline string at an even run of backslashes", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies.foo]",
+        'path = """',
+        'hello \\\\"""',
+        "",
+        "[dependencies.bar]",
+        'path = "../bar"',
+        "",
+      ].join("\n"),
+    );
+    await removeDependencyFromManifest(path, "foo");
+    const text = await Deno.readTextFile(path);
+    assertStringIncludes(text, "[dependencies.bar]");
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+  });
+
+  it("still ends a literal multiline string at a backslash and quotes", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies.foo]",
+        "path = '''",
+        "hello \\'''",
+        "",
+        "[dependencies.bar]",
+        'path = "../bar"',
+        "",
+      ].join("\n"),
+    );
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(
+      parseManifest(await Deno.readTextFile(path)).dependencies.map((
+        dep,
+      ) => dep.name),
+      ["bar"],
+    );
+  });
+
+  it("does not end an inline multiline value at an escaped triple quote", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies]",
+        'foo = """',
+        'hello \\"""',
+        "still foo",
+        '"""',
+        'bar = { path = "../bar" }',
+        "",
+      ].join("\n"),
+    );
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(
+      parseManifest(await Deno.readTextFile(path)).dependencies.map((
+        dep,
+      ) => dep.name),
+      ["bar"],
+    );
+  });
+
+  it("does not swallow the dependency after an inline table's escaped quotes", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies]",
+        'foo = { path = """',
+        'hello \\"""',
+        "still",
+        '""" }',
+        'bar = { path = "../bar" }',
+        "",
+      ].join("\n"),
+    );
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(
+      parseManifest(await Deno.readTextFile(path)).dependencies.map((
+        dep,
+      ) => dep.name),
+      ["bar"],
+    );
+  });
+
+  it("keeps an array-of-tables header that sits between dependencies", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies.foo]",
+        'path = "../foo"',
+        "",
+        "[[bin]]",
+        'name = "x"',
+        "",
+        "[dependencies.bar]",
+        'path = "../bar"',
+        "",
+      ].join("\n"),
+    );
+    await removeDependencyFromManifest(path, "foo");
+    const text = await Deno.readTextFile(path);
+    assertStringIncludes(text, "[[bin]]");
+    assertStringIncludes(text, 'name = "x"');
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+  });
+
+  it("removes a dependency written as a top-level dotted key", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        'dependencies.foo.path = "../foo"',
+        'dependencies.bar.path = "../bar"',
+        "",
+      ].join("\n"),
+    );
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(
+      parseManifest(await Deno.readTextFile(path)).dependencies.map((
+        dep,
+      ) => dep.name),
+      ["bar"],
+    );
+  });
 });
