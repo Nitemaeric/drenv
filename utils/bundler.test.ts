@@ -250,12 +250,19 @@ describe("lockedToDeclaredSpec", () => {
     require: ["vendor/timer/timer.rb"],
   };
 
-  it("keeps a commit ref when the lock entry has no tag or branch", () => {
+  it("drops a resolved sha the manifest did not declare", () => {
     const spec = lockedToDeclaredSpec(locked);
-    assertEquals(spec.ref, "abc123");
+    assertEquals(spec.ref, undefined);
     assertEquals(spec.git, "/tmp/timer.git");
     assertEquals(spec.tag, undefined);
     assertEquals(spec.branch, undefined);
+  });
+
+  it("keeps a commit ref the manifest declared", () => {
+    assertEquals(
+      lockedToDeclaredSpec({ ...locked, declared_ref: "abc123" }).ref,
+      "abc123",
+    );
   });
 
   it("drops the resolved sha when a tag or branch is the pin", () => {

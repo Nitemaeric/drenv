@@ -1203,4 +1203,98 @@ describe("bundler (nested dependencies)", () => {
       "# v1\n",
     );
   });
+
+  it("follows HEAD when a floating transitive git dep is updated", async () => {
+    const timer = await makeLib(tmp, "timer", undefined, "# v1\n");
+    await git(["init", "-b", "main"], timer);
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v1"], timer);
+    const v1 = await git(["rev-parse", "HEAD"], timer);
+    const url = timer.replaceAll("\\", "/");
+    const parent = await makeLib(
+      tmp,
+      "parent",
+      '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${url}"\n`,
+    );
+    await git(["init", "-b", "main"], parent);
+    await git(["add", "."], parent);
+    await git(["commit", "-m", "parent"], parent);
+
+    const project = await makeGame(
+      tmp,
+      `[dependencies.parent]\ngit = "${parent.replaceAll("\\", "/")}"\n`,
+    );
+    await bundle(project);
+    assertEquals(
+      (await readLock(project.lockPath))?.dependencies.find((dep) =>
+        dep.name === "timer"
+      )?.declared_ref,
+      undefined,
+    );
+
+    await Deno.writeTextFile(join(timer, "lib", "timer.rb"), "# v2\n");
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v2"], timer);
+    const v2 = await git(["rev-parse", "HEAD"], timer);
+    assert(v2 !== v1);
+
+    await updateDependency(project, "timer");
+    const locked = (await readLock(project.lockPath))?.dependencies.find((
+      dep,
+    ) => dep.name === "timer");
+    assertEquals(locked?.ref, v2);
+    assertEquals(locked?.declared_ref, undefined);
+    assertEquals(
+      (await Deno.readTextFile(
+        join(project.mygame, "vendor", "timer", "timer.rb"),
+      )).replaceAll("\r\n", "\n"),
+      "# v2\n",
+    );
+  });
+
+  it("does not pin a floating transitive git dep when a sibling updates", async () => {
+    const timer = await makeLib(tmp, "timer", undefined, "# v1\n");
+    await git(["init", "-b", "main"], timer);
+    await git(["add", "."], timer);
+    await git(["commit", "-m", "v1"], timer);
+    const v1 = await git(["rev-parse", "HEAD"], timer);
+    const url = timer.replaceAll("\\", "/");
+    const parent = await makeLib(
+      tmp,
+      "parent",
+      '[package]\nroot = "lib"\nentrypoint = "parent.rb"\n\n' +
+        `[dependencies.timer]\ngit = "${url}"\n`,
+    );
+    await git(["init", "-b", "main"], parent);
+    await git(["add", "."], parent);
+    await git(["commit", "-m", "parent"], parent);
+    await makeLib(tmp, "other");
+
+    const project = await makeGame(
+      tmp,
+      `[dependencies.parent]\ngit = "${parent.replaceAll("\\", "/")}"\n\n` +
+        '[dependencies.other]\npath = "../../other"\n',
+    );
+    await bundle(project);
+
+    await Deno.writeTextFile(
+      join(tmp, "other", "lib", "other.rb"),
+      "# moved\n",
+    );
+    const logs: string[] = [];
+    await updateDependency(project, "other", {
+      log: (message) => logs.push(message),
+    });
+
+    const locked = (await readLock(project.lockPath))?.dependencies.find((
+      dep,
+    ) => dep.name === "timer");
+    assertEquals(locked?.ref, v1);
+    assertEquals(locked?.declared_ref, undefined);
+    assert(
+      !logs.some((line) => line.includes("timer")),
+      logs.join("\n"),
+    );
+  });
 });

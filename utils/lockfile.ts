@@ -6,8 +6,8 @@ export type LockedDependency = {
   name: string;
   source: string;
   ref?: string;
-  /** The ref the manifest declared, when it declared one alongside a tag or
-   * branch. Omitted for a tag-only pin so that pin can still move. */
+  /** The commit the manifest named with `ref`. Absent when `ref` is only the
+   * commit a floating dep, tag, or branch last resolved to. */
   declared_ref?: string;
   require: string[];
   integrity?: string;

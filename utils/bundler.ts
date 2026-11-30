@@ -82,18 +82,19 @@ export const lockedToSpec = (locked: LockedDependency): DependencySpec => {
   return spec;
 };
 
-/** Like lockedToSpec, but for an update. A tag or branch stays the declared
- * pin, so the resolved sha is dropped and may move. A bare commit ref is kept. */
+/** Like lockedToSpec, but for an update. `declared_ref` is the commit the
+ * manifest named. The lock's `ref` is only the commit last resolved, so a
+ * floating dep follows HEAD instead of being replayed as a pin. */
 export const lockedToDeclaredSpec = (
   locked: LockedDependency,
 ): DependencySpec => {
   const spec = lockedToSpec(locked);
   spec.tag = locked.tag;
   spec.branch = locked.branch;
-  // An explicit sha stays even next to a tag. A tag-only lock has no
-  // declared_ref, so its resolved sha still drops and the tag can move.
+  // An explicit sha stays even next to a tag. A lock with no declared_ref
+  // resolved a tag, a branch, or HEAD, and that sha must not become a pin.
   if (locked.declared_ref) spec.ref = locked.declared_ref;
-  else if (locked.tag || locked.branch) delete spec.ref;
+  else delete spec.ref;
   return spec;
 };
 
