@@ -30,8 +30,14 @@ const linkDigest = async (path: string): Promise<string> =>
   sha256Hex(new TextEncoder().encode(await Deno.readLink(path)));
 
 /** A file symlink whose target path enters a directory symlink. Hashing the
- * file bytes would follow that directory link. */
-const crossesDirectoryLink = async (linkPath: string): Promise<boolean> => {
+ * file bytes would follow that directory link. A chain of file symlinks is
+ * walked, so `outer -> inner -> dirlink/secret.txt` counts too. */
+const crossesDirectoryLink = async (
+  linkPath: string,
+  seen: Set<string> = new Set(),
+): Promise<boolean> => {
+  if (seen.has(linkPath)) return true;
+  seen.add(linkPath);
   const target = await Deno.readLink(linkPath);
   let cur = dirname(linkPath);
   if (isAbsolute(target)) {
@@ -48,6 +54,7 @@ const crossesDirectoryLink = async (linkPath: string): Promise<boolean> => {
     if (!info?.isSymlink) continue;
     const followed = await Deno.stat(cur).catch(() => null);
     if (!followed?.isFile) return true;
+    if (await crossesDirectoryLink(cur, seen)) return true;
   }
   return false;
 };

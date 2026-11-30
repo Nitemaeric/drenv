@@ -107,6 +107,22 @@ describe("treeDigest", () => {
     assertEquals(await treeDigest(dir), before);
   });
 
+  it("does not follow a directory symlink through a chain of file symlinks", async () => {
+    if (Deno.build.os === "windows") return;
+    const outside = join(tmp, "outside");
+    const dir = join(tmp, "chain");
+    await ensureDir(outside);
+    await ensureDir(dir);
+    await Deno.writeTextFile(join(outside, "secret.txt"), "AAA");
+    await Deno.symlink(outside, join(dir, "dirlink"));
+    await Deno.symlink("dirlink/secret.txt", join(dir, "inner"));
+    await Deno.symlink("inner", join(dir, "outer"));
+
+    const before = await treeDigest(dir);
+    await Deno.writeTextFile(join(outside, "secret.txt"), "BBB");
+    assertEquals(await treeDigest(dir), before);
+  });
+
   it("hashes a file symlink by the target bytes", async () => {
     if (Deno.build.os === "windows") return;
     const dir = join(tmp, "files");
