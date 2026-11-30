@@ -1,4 +1,5 @@
 import { nodeRange } from "../analyze.ts";
+import { unwrapParens } from "../resolve.ts";
 import type { Def, Loc, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
 
@@ -73,21 +74,33 @@ const receiverNarrow = (
     : null;
   const recv = call?.childForFieldName("receiver");
   if (!recv) return null;
-  // `Foo::Bar.baz` — receiverType does not type a scope path. A bare
-  // `Factory.build` stays unresolved here so an ambiguous name is unchanged.
+  // `Foo::Bar.baz` and `(Foo::Bar).baz` — receiverType does not type a scope
+  // path. A bare `Factory.build` stays unresolved here so an ambiguous name
+  // is unchanged.
+  const bare = unwrapParens(recv) ?? recv;
+  const scopeRecv = bare.type === "scope_resolution";
   let cls = resolver.receiverType(uri, recv)?.class;
-  if (!cls && recv.type === "scope_resolution") {
+  if (!cls && scopeRecv) {
     cls = resolver.resolveConstName(
-      recv.text,
-      resolver.enclosingNamespace(recv),
+      bare.text,
+      resolver.enclosingNamespace(bare),
     ) ?? undefined;
   }
   if (!cls) return null;
-  const chain = new Set([
-    ...resolver.methodsOf(cls),
-    ...resolver.methodsOf(cls, { singleton: true }),
-  ]);
-  const inChain = found.filter((f) => chain.has(f));
+  // A constant path is the class; an ivar typed by `.new` is an instance.
+  // An empty side falls back, so a lone method stays visible.
+  const wantSingleton = scopeRecv;
+  const preferred = new Set(
+    resolver.methodsOf(cls, wantSingleton ? { singleton: true } : {}),
+  );
+  let inChain = found.filter((f) => preferred.has(f));
+  if (inChain.length === 0) {
+    const both = new Set([
+      ...resolver.methodsOf(cls),
+      ...resolver.methodsOf(cls, { singleton: true }),
+    ]);
+    inChain = found.filter((f) => both.has(f));
+  }
   return inChain.length > 0 ? inChain : null;
 };
 

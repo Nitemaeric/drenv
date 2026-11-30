@@ -267,6 +267,80 @@ describe("definition", () => {
     const out = definition(ctx, uri("f.rb"), at(src, "build", line));
     assertEquals(out.length, 2);
   });
+
+  it("narrows (Foo::Bar).baz the same way as Foo::Bar.baz", () => {
+    const src = [
+      "module Foo",
+      "  class Bar",
+      "    def baz",
+      "    end",
+      "  end",
+      "  def baz",
+      "  end",
+      "end",
+      "class Bar",
+      "  def baz",
+      "  end",
+      "end",
+      "def tick",
+      "  (Foo::Bar).baz",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "paren-scope.rb": src });
+    const call = src.split("\n").findIndex((l) => l.includes("(Foo::Bar).baz"));
+    const out = definition(ctx, uri("paren-scope.rb"), at(src, "baz", call));
+    assertEquals(out.length, 1);
+    assertEquals(out[0].range.start.line, 2);
+  });
+
+  it("keeps the instance method when a class method shares the name", () => {
+    const src = [
+      "class Animation",
+      "  def play",
+      "  end",
+      "  def self.play",
+      "  end",
+      "end",
+      "class Sprite",
+      "  def tick",
+      "    @anim = Animation.new",
+      "    @anim.play",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "both-def.rb": src });
+    const call = src.split("\n").findIndex((l) => l.includes("@anim.play"));
+    const out = definition(ctx, uri("both-def.rb"), at(src, "play", call));
+    assertEquals(out.length, 1);
+    assertEquals(out[0].range.start.line, 1);
+  });
+
+  it("keeps the class method on Foo::Bar.play when both defs exist", () => {
+    const src = [
+      "module Foo",
+      "  class Bar",
+      "    def play",
+      "    end",
+      "    def self.play",
+      "    end",
+      "  end",
+      "  def play",
+      "  end",
+      "end",
+      "def tick",
+      "  Foo::Bar.play",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "scope-both.rb": src });
+    const call = src.split("\n").findIndex((l) => l.includes("Foo::Bar.play"));
+    const sing = src.split("\n").findIndex((l) => l.includes("def self.play"));
+    const out = definition(ctx, uri("scope-both.rb"), at(src, "play", call));
+    assertEquals(out.length, 1);
+    assertEquals(out[0].range.start.line, sing);
+  });
 });
 
 describe("references", () => {
