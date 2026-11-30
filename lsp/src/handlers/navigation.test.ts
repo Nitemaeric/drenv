@@ -341,6 +341,30 @@ describe("definition", () => {
     assertEquals(out.length, 1);
     assertEquals(out[0].range.start.line, sing);
   });
+
+  it("narrows (R7Game)::R7Host.play to def self.play", () => {
+    const src = [
+      "module R7Game",
+      "  class R7Host",
+      "    def play",
+      "    end",
+      "    def self.play",
+      "    end",
+      "  end",
+      "end",
+      "def tick",
+      "  (R7Game)::R7Host.play",
+      "end",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "paren-scope.rb": src });
+    const call = src.split("\n").findIndex((l) =>
+      l.includes("(R7Game)::R7Host.play")
+    );
+    const sing = src.split("\n").findIndex((l) => l.includes("def self.play"));
+    const out = definition(ctx, uri("paren-scope.rb"), at(src, "play", call));
+    assertEquals(out.map((loc) => loc.range.start.line), [sing]);
+  });
 });
 
 describe("references", () => {

@@ -53,11 +53,15 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     }));
   }
 
-  const chain = prefix.match(
+  const chainMatch = prefix.match(
     /([A-Za-z_][\w.]*)(?:&\.|\.)\s*[\p{L}\p{N}_?!]*$/u,
-  )?.[1];
-  if (chain) {
-    const entries = engine.api.get(chain);
+  );
+  if (chainMatch) {
+    const chain = chainMatch[1]!;
+    const before = prefix.slice(0, chainMatch.index ?? 0);
+    // `Array.` and `::Array.` are the engine class. `Nest::Array.` is not.
+    const qualified = /[\w)\]]\s*::$/.test(before);
+    const entries = qualified ? undefined : engine.api.get(chain);
     if (entries) {
       return entries.map((e) => ({
         label: e.label,

@@ -666,6 +666,9 @@ export class Resolver implements ConstResolver {
    * namespace first, walking outward, then top-level. */
   resolveConstName(path: string, container: string): string | null {
     const ns = this.namespaceIndex();
+    // `(Game)::Host` is the same path as `Game::Host`. The parentheses are
+    // grouping, not part of the constant name.
+    path = path.replace(/[()\s]/g, "");
     // A leading `::` is absolute. It must not be concatenated onto the
     // container (`Z::` + `::Game::Player`).
     if (path.startsWith("::")) {
@@ -954,7 +957,8 @@ export class Resolver implements ConstResolver {
     const left = only.childForFieldName("left");
     // `+=` / mass assignment reassign the name but are not a single literal RHS.
     if (only.type !== "assignment" || left?.type !== "identifier") return null;
-    const rhs = only.childForFieldName("right");
+    // `p = ({ y: 1 })` is the hash. The parentheses are not a different value.
+    const rhs = unwrapParens(only.childForFieldName("right"));
     return rhs && rhs.type in LITERAL_CLASS ? rhs : null;
   }
 
@@ -1228,7 +1232,8 @@ export class Resolver implements ConstResolver {
     const core = nodeClass(node);
     if (core) return core;
     const built = this.#newClass(node);
-    return typeof built === "string" ? built : null;
+    // `"untyped"` means "do not guess", not a class named untyped.
+    return built && built !== "untyped" ? built : null;
   }
 
   // `@return` types this call. A receiver already typed by `@return` is a

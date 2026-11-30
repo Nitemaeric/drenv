@@ -1942,4 +1942,46 @@ describe("Resolver.receiverType — core and class self.new", () => {
       source: "new",
     });
   });
+
+  it("types (R7Game)::R7Host.new as R7Game::R7Host", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "module R7Game",
+      "  class R7Host",
+      "    def after_new",
+      "    end",
+      "  end",
+      "end",
+      "def tick",
+      "  made = (R7Game)::R7Host.new",
+      "  made.after_new",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "after_new")), {
+      class: "R7Game::R7Host",
+      source: "new",
+    });
+  });
+
+  it("leaves an ivar untyped when the constructor does not name a class", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "class R7Sprite",
+      "  def tick",
+      "    @anim = R7Nope.new",
+      "    @anim.nope_here",
+      "    @mine = self.new",
+      "    @mine.self_here",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "nope_here")), null);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "self_here")), null);
+  });
 });

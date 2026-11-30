@@ -1141,4 +1141,56 @@ describe("completion — core new and class-side bare names", () => {
     assert(inst.includes("inst_only"), inst.join(","));
     assert(!inst.includes("sing_only"), inst.join(","));
   });
+
+  it("completes singleton methods on (R7Game)::R7Host", () => {
+    const src = [
+      "module R7Game",
+      "  class R7Host",
+      "    def self.host_sing",
+      "    end",
+      "    def self.play",
+      "    end",
+      "    def host_inst",
+      "    end",
+      "  end",
+      "end",
+      "def tick",
+      "  (R7Game)::R7Host.host_here",
+      "end",
+      "",
+    ].join("\n");
+    const { ctx: local, uri: u } = fresh(src);
+    assertEquals(
+      labelsOf(
+        completion(local, u, afterExact(src, "(R7Game)::R7Host.host_here")),
+      )
+        .sort(),
+      ["host_sing", "play"],
+    );
+  });
+
+  it("does not complete a nested Array or Geometry as the engine type", () => {
+    const src = [
+      "module R7Nest",
+      "  class Array",
+      "    def self.nested_only",
+      "    end",
+      "  end",
+      "  class Geometry",
+      "    def self.workspace_only",
+      "    end",
+      "  end",
+      "end",
+      "def tick",
+      "  R7Nest::Array.nest_here",
+      "  R7Nest::Geometry.geo_here",
+      "end",
+      "",
+    ].join("\n");
+    const { ctx: local, uri: u } = fresh(src);
+    const labels = (exact: string) =>
+      labelsOf(completion(local, u, afterExact(src, exact))).sort();
+    assertEquals(labels("R7Nest::Array.nest_here"), ["nested_only"]);
+    assertEquals(labels("R7Nest::Geometry.geo_here"), ["workspace_only"]);
+  });
 });
