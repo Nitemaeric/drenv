@@ -1107,6 +1107,35 @@ describe("stageIntoVendor escapes", () => {
     );
   });
 
+  it("vendors an include file when the package root symlinks that directory", async () => {
+    if (Deno.build.os === "windows") return;
+    // lib/sprites -> ../sprites is a convenience link. The include is the
+    // real directory, so sprites/glyph.rb is copied as a file.
+    const staging = join(tmp, "staging");
+    await ensureDir(join(staging, "lib"));
+    await ensureDir(join(staging, "sprites"));
+    await Deno.writeTextFile(join(staging, "lib", "lib.rb"), "# lib\n");
+    await Deno.symlink("../sprites", join(staging, "lib", "sprites"));
+    await Deno.writeTextFile(join(staging, "sprites", "glyph.rb"), "GLYPH\n");
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "sprites/glyph.rb"\ninclude = ["sprites"]\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(mygame);
+
+    const result = await stageIntoVendor(staging, ctx(mygame), "pkg");
+
+    const glyph = join(mygame, "vendor", "pkg", "sprites", "glyph.rb");
+    assertEquals(result.require, "vendor/pkg/sprites/glyph.rb");
+    assertEquals(await Deno.readTextFile(glyph), "GLYPH\n");
+    assertEquals((await Deno.lstat(glyph)).isSymlink, false);
+    assertEquals(
+      await Deno.readTextFile(join(staging, "sprites", "glyph.rb")),
+      "GLYPH\n",
+    );
+  });
+
   it("copies a symlink package root as a symlink when nothing is included", async () => {
     if (Deno.build.os === "windows") return;
     const outside = join(tmp, "outside");

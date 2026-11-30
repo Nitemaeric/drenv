@@ -279,7 +279,9 @@ const entrypointStaged = async (
   if (rootName === ".git" || rootName === ".DS_Store") return false;
   // copyTree copies a directory symlink as a link and does not walk it, so
   // an entrypoint that only exists through that link is not in the vendor tree.
-  // The link may sit under an include, outside the package root.
+  // The link may sit under an include, outside the package root. A symlink
+  // inside the package root does not hide a real include of the same path:
+  // that include is copied over the link.
   const segments = normalized.split("/").filter((part) => part && part !== ".");
   const crossesDirectoryLink = async (base: string): Promise<boolean> => {
     let cursor = base;
@@ -290,9 +292,12 @@ const entrypointStaged = async (
     }
     return false;
   };
-  if (await crossesDirectoryLink(source)) return false;
   const inSource = join(source, normalized);
-  if (!pathEscapes(source, inSource) && await exists(inSource)) return true;
+  if (
+    !await crossesDirectoryLink(source) &&
+    !pathEscapes(source, inSource) &&
+    await exists(inSource)
+  ) return true;
   for (const rel of include) {
     // `./sprites` and `sprites/` are the sprites directory. The entrypoint is
     // normalized without a trailing slash, so the include is too.
