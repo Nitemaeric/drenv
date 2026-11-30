@@ -1,5 +1,12 @@
 import { walk } from "@std/fs";
-import { dirname, join, resolve, toFileUrl } from "@std/path";
+import {
+  dirname,
+  fromFileUrl,
+  join,
+  relative,
+  resolve,
+  toFileUrl,
+} from "@std/path";
 
 import { readLock } from "../../utils/lockfile.ts";
 import { extractParams, nodeRange } from "./analyze.ts";
@@ -13,17 +20,44 @@ export type ContentChange = { range?: { start: Pos; end: Pos }; text: string };
 
 /** UTF-16 offset of an LSP position within `text`. LSP characters are UTF-16
  * code units, which is exactly JS string indexing, so no re-encoding needed. */
+/** Index of the next `\n` or `\r`. A column must not land past that break. */
+const lineBreak = (text: string, from: number): number => {
+  const nl = text.indexOf("\n", from);
+  const cr = text.indexOf("\r", from);
+  if (nl === -1) return cr;
+  if (cr === -1) return nl;
+  return Math.min(nl, cr);
+};
+
 const offsetAt = (text: string, pos: Pos): number => {
   let lineStart = 0;
   for (let line = 0; line < pos.line; line++) {
-    const nl = text.indexOf("\n", lineStart);
-    if (nl === -1) return text.length;
-    lineStart = nl + 1;
+    const br = lineBreak(text, lineStart);
+    if (br === -1) return text.length;
+    lineStart = text[br] === "\r" && text[br + 1] === "\n" ? br + 2 : br + 1;
   }
-  const nextNl = text.indexOf("\n", lineStart);
-  const lineEnd = nextNl === -1 ? text.length : nextNl;
+  const br = lineBreak(text, lineStart);
+  const lineEnd = br === -1 ? text.length : br;
   return Math.min(lineStart + pos.character, lineEnd);
 };
+
+const unwrapParens = (node: Node | null): Node | null => {
+  let cur = node;
+  while (cur?.type === "parenthesized_statements") cur = cur.namedChild(0);
+  return cur;
+};
+
+/** `class << (self)` is still `self`. `class << (Other)` is not. */
+const singletonValue = (node: Node): Node | null =>
+  unwrapParens(node.childForFieldName("value") ?? node.namedChild(0));
+
+/** A leading `::` is absolute. `class ::Foo` is top-level `Foo`, not `Game::::Foo`. */
+const splitAbsolute = (
+  raw: string,
+): { absolute: boolean; written: string } =>
+  raw.startsWith("::")
+    ? { absolute: true, written: raw.slice(2) }
+    : { absolute: false, written: raw };
 
 export class Workspace {
   readonly defs = new Map<string, Def[]>();
@@ -34,6 +68,10 @@ export class Workspace {
   #fileTree = new Map<string, Tree>();
   /** `@type` on the assignment that starts at this line. */
   #typeTags = new Map<string, Map<number, { name?: string; type: string }>>();
+  /** Superclass text as written on that class def, not a copy from a reopen. */
+  #declaredSuper = new WeakMap<Def, string>();
+  /** Uris `scan` indexed. A later scan drops one that was deleted or skipped. */
+  #scanned = new Set<string>();
 
   constructor(ruby: Ruby) {
     this.#ruby = ruby;
@@ -80,12 +118,23 @@ export class Workspace {
     };
 
     const addDef = (name: string, loc: Def) => {
+      if (loc.kind === "class" && loc.superclass) {
+        this.#declaredSuper.set(loc, loc.superclass);
+      }
       const list = this.defs.get(name) ?? [];
       list.push(loc);
       this.defs.set(name, list);
+      // A later `class Foo < Bar` fills a bare earlier `class Foo`. A
+      // superclass that was already written is left alone.
+      if (loc.kind === "class") this.#keepSuper(list);
     };
 
-    const ATTRS = new Set(["attr_reader", "attr_writer", "attr_accessor"]);
+    const ATTRS = new Set([
+      "attr",
+      "attr_reader",
+      "attr_writer",
+      "attr_accessor",
+    ]);
 
     // `instance`: class or module body. `singleton`: one `class << self` in
     // that body, so a plain `def` is a class method. `body`: inside a method
@@ -101,6 +150,7 @@ export class Workspace {
       container: string,
       singleton: boolean,
     ) => {
+      if (name.text === "def") return;
       const doc = docAbove(method.startPosition.row);
       const tags = tagsOf(doc);
       addDef(name.text, {
@@ -130,18 +180,29 @@ export class Workspace {
         node.childForFieldName("name")
       ) {
         const name = node.childForFieldName("name")!;
+        const { absolute, written } = splitAbsolute(name.text);
+        if (!written) {
+          for (let i = 0; i < node.namedChildCount; i++) {
+            visit(node.namedChild(i)!, container, owner, mode);
+          }
+          return;
+        }
         const def: Def = {
           uri,
           range: nodeRange(name),
           kind: node.type as Def["kind"],
-          container: container || undefined,
+          container: absolute ? undefined : container || undefined,
           doc: docAbove(node.startPosition.row),
           superclass: node.type === "class"
             ? node.childForFieldName("superclass")?.namedChild(0)?.text
             : undefined,
         };
-        addDef(name.text, def);
-        const inner = container ? `${container}::${name.text}` : name.text;
+        addDef(written, def);
+        const inner = absolute
+          ? written
+          : container
+          ? `${container}::${written}`
+          : written;
         for (let i = 0; i < node.namedChildCount; i++) {
           visit(node.namedChild(i)!, inner, def, "instance");
         }
@@ -149,7 +210,7 @@ export class Workspace {
       }
 
       if (node.type === "singleton_class") {
-        const next: Mode = node.namedChild(0)?.type === "self" &&
+        const next: Mode = singletonValue(node)?.type === "self" &&
             mode === "instance"
           ? "singleton"
           : "skip";
@@ -191,58 +252,89 @@ export class Workspace {
       }
 
       // `include M` / `extend M` recorded on the enclosing namespace's Def.
-      // `include` mixes instance methods in; `extend` mixes a module's
-      // instance methods in as the class's singleton methods. `include` inside
-      // `class << self` is the singleton's include, stored as `extends`.
-      // `extend` there is not the class's `extend`.
+      // `self.include` / `self.extend` at class scope are the same call.
+      // An instance-method body is not the class. `def self` runs as the
+      // class, so its include stays. `include` inside `class << self` is the
+      // singleton's include, stored as `extends`. `extend` there is not.
+      // `extend self` publishes this module's instance methods as singletons.
       if (
-        node.type === "call" && !node.childForFieldName("receiver") && owner &&
+        node.type === "call" && owner &&
         (node.childForFieldName("method")?.text === "include" ||
           node.childForFieldName("method")?.text === "extend")
       ) {
-        const kind = node.childForFieldName("method")!.text;
-        const record = mode === "instance" || mode === "body"
-          ? kind
-          : mode === "singleton" && kind === "include"
-          ? "extend"
-          : null;
-        const argsNode = node.childForFieldName("arguments");
-        for (let i = 0; i < (argsNode?.namedChildCount ?? 0); i++) {
-          const arg = argsNode!.namedChild(i)!;
-          if (arg.type !== "constant" && arg.type !== "scope_resolution") {
-            continue;
+        const recv = node.childForFieldName("receiver");
+        if (!recv || recv.type === "self") {
+          const kind = node.childForFieldName("method")!.text;
+          const record = mode === "instance"
+            ? kind
+            : mode === "singleton" && kind === "include"
+            ? "extend"
+            : null;
+          const argsNode = node.childForFieldName("arguments");
+          for (let i = 0; record && i < (argsNode?.namedChildCount ?? 0); i++) {
+            const arg = argsNode!.namedChild(i)!;
+            if (arg.type === "self" && record === "extend") {
+              const simple = container.split("::").pop();
+              if (simple) (owner.extends ??= []).push(simple);
+              continue;
+            }
+            if (arg.type !== "constant" && arg.type !== "scope_resolution") {
+              continue;
+            }
+            const bag = record === "include"
+              ? (owner.includes ??= [])
+              : (owner.extends ??= []);
+            bag.push(arg.text);
           }
-          if (!record) continue;
-          const bag = record === "include"
-            ? (owner.includes ??= [])
-            : (owner.extends ??= []);
-          bag.push(arg.text);
         }
       }
 
-      // attr_reader :x, :y and friends define methods too.
+      // attr_reader :x, :y and friends define methods too. `attr :name, true`
+      // is a reader and a writer; bare `attr` and `attr :name, false` are
+      // readers. Writers are `name=`, matching `@!attribute [w]`.
       if (
         node.type === "call" && !node.childForFieldName("receiver") &&
         mode !== "skip" &&
         ATTRS.has(node.childForFieldName("method")?.text ?? "")
       ) {
+        const which = node.childForFieldName("method")!.text;
         const doc = docAbove(node.startPosition.row);
+        const tags = tagsOf(doc);
         const argsNode = node.childForFieldName("arguments");
+        const args: Node[] = [];
         for (let i = 0; i < (argsNode?.namedChildCount ?? 0); i++) {
-          const arg = argsNode!.namedChild(i)!;
-          if (arg.type !== "simple_symbol") continue;
-          const attrName = arg.text.slice(1);
-          const tags = tagsOf(doc);
-          addDef(attrName, {
+          args.push(argsNode!.namedChild(i)!);
+        }
+        const symbols = args.filter((arg) => arg.type === "simple_symbol");
+        const attrWriter = which === "attr" && args.length === 2 &&
+          args[0]?.type === "simple_symbol" && args[1]?.type === "true";
+        const addAttr = (methodName: string, arg: Node) => {
+          addDef(methodName, {
             uri,
             range: nodeRange(arg),
             kind: "method",
-            name: attrName,
+            name: methodName,
             container: container || undefined,
             doc,
             ...(tags ? { tags } : {}),
             ...(mode === "singleton" ? { singleton: true } : {}),
+            ...(methodName.endsWith("=")
+              ? {
+                rubyParams: [{
+                  name: methodName.slice(0, -1),
+                  label: methodName.slice(0, -1),
+                }],
+              }
+              : {}),
           });
+        };
+        for (const arg of symbols) {
+          const attrName = arg.text.slice(1);
+          const reader = which !== "attr_writer";
+          const writer = which === "attr_writer" || which === "attr_accessor" ||
+            attrWriter;
+          if (reader) addAttr(attrName, arg);
+          if (writer) addAttr(`${attrName}=`, arg);
         }
       }
 
@@ -293,12 +385,14 @@ export class Workspace {
     // Vendored packages are indexed separately (below) with twin-skips, so the
     // whole-tree walks must exclude them.
     const skipVendor = [/[/\\]vendor[/\\]/];
+    const seen = new Set<string>();
+    const skipped = new Set<string>();
     for (const root of roots) {
       // All Ruby under `mygame/` — app/, lib/, and whatever layout the project
       // chose — not just mygame/app. `app`/`lib` at the root cover library
       // repos and the case where mygame/ itself is opened as the workspace.
       for (const sub of ["mygame", "app", "lib"]) {
-        await this.#indexTree(join(root, sub), skipVendor);
+        await this.#indexTree(join(root, sub), seen, skipVendor);
       }
 
       for (const base of [join(root, "mygame"), root]) {
@@ -312,21 +406,85 @@ export class Workspace {
 
         const skips = await vendorSkips(base, indexedRoots);
         for (const entry of entries) {
-          if (entry.isDirectory && !skips.has(entry.name)) {
-            await this.#indexTree(join(vendor, entry.name));
+          if (!entry.isDirectory) continue;
+          const dir = join(vendor, entry.name);
+          if (skips.has(entry.name)) {
+            skipped.add(dir);
+            continue;
           }
+          await this.#indexTree(dir, seen);
         }
       }
+    }
+    for (const uri of this.#scanned) {
+      if (seen.has(uri)) continue;
+      if (await this.#droppedByScan(uri, skipped)) this.removeFile(uri);
+    }
+    const next = new Set(seen);
+    for (const uri of this.#scanned) {
+      if (this.#fileText.has(uri)) next.add(uri);
+    }
+    this.#scanned = next;
+  }
+
+  /** A previously scanned file is gone, or it sits in a vendor twin this scan
+   * started skipping. */
+  async #droppedByScan(uri: string, skipped: Set<string>): Promise<boolean> {
+    let path: string;
+    try {
+      path = fromFileUrl(uri);
+    } catch {
+      return false;
+    }
+    for (const dir of skipped) {
+      const rel = relative(dir, path);
+      if (rel !== "" && !rel.startsWith("..") && !rel.startsWith("/")) {
+        return true;
+      }
+    }
+    try {
+      return !(await Deno.stat(path)).isFile;
+    } catch {
+      return true;
     }
   }
 
   #dropDefs(uri: string): void {
     for (const [name, locs] of this.defs) {
       const kept = locs.filter((loc) => loc.uri !== uri);
-      if (kept.length > 0) this.defs.set(name, kept);
-      else this.defs.delete(name);
+      if (kept.length > 0) {
+        this.defs.set(name, kept);
+        this.#keepSuper(kept);
+      } else this.defs.delete(name);
     }
     this.#typeTags.delete(uri);
+  }
+
+  /** The first class def is what lookup reads. Give it the earliest written
+   * superclass when it has none. Never overwrite one that was written. */
+  #keepSuper(list: Def[]): void {
+    const groups = new Map<string, Def[]>();
+    for (const loc of list) {
+      if (loc.kind !== "class") continue;
+      const key = loc.container ?? "";
+      const group = groups.get(key) ?? [];
+      group.push(loc);
+      groups.set(key, group);
+    }
+    for (const group of groups.values()) {
+      const first = group[0];
+      if (!first || this.#declaredSuper.has(first)) continue;
+      let winner: string | undefined;
+      for (const loc of group) {
+        const declared = this.#declaredSuper.get(loc);
+        if (declared) {
+          winner = declared;
+          break;
+        }
+      }
+      if (winner) first.superclass = winner;
+      else delete first.superclass;
+    }
   }
 
   /** `@!method` and `@!attribute` in a class or module body become defs.
@@ -349,16 +507,23 @@ export class Workspace {
       let eigen = 0;
       let foreign = false;
       let inMethod = false;
+      let rooted = false;
       for (let p: Node | null = node; p; p = p.parent) {
         if (p.type === "method" || p.type === "singleton_method") {
-          inMethod = true;
+          if (!rooted) inMethod = true;
         }
         if (p.type === "singleton_class") {
-          if (p.namedChild(0)?.type !== "self") foreign = true;
+          if (rooted) continue;
+          if (singletonValue(p)?.type !== "self") foreign = true;
           else eigen++;
         } else if (p.type === "class" || p.type === "module") {
-          const name = p.childForFieldName("name")?.text;
-          if (name) parts.unshift(name);
+          if (rooted) continue;
+          const raw = p.childForFieldName("name")?.text;
+          if (!raw) continue;
+          const { absolute, written } = splitAbsolute(raw);
+          if (!written) continue;
+          parts.unshift(written);
+          if (absolute) rooted = true;
         }
       }
       if (inMethod || foreign || eigen > 1 || parts.length === 0) return null;
@@ -469,15 +634,18 @@ export class Workspace {
     close();
   }
 
-  async #indexTree(dir: string, skip: RegExp[] = []): Promise<void> {
+  async #indexTree(
+    dir: string,
+    seen: Set<string>,
+    skip: RegExp[] = [],
+  ): Promise<void> {
     try {
       for await (
         const entry of walk(dir, { exts: [".rb"], includeDirs: false, skip })
       ) {
-        this.indexFile(
-          toFileUrl(entry.path).href,
-          await Deno.readTextFile(entry.path),
-        );
+        const uri = toFileUrl(entry.path).href;
+        seen.add(uri);
+        this.indexFile(uri, await Deno.readTextFile(entry.path));
       }
     } catch {
       // Directory doesn't exist in this project shape — fine.
@@ -488,8 +656,10 @@ export class Workspace {
 const hasProjectMarker = async (dir: string): Promise<boolean> => {
   for (const marker of ["dragonruby", "dragonruby.exe", "mygame"]) {
     try {
-      await Deno.stat(join(dir, marker));
-      return true;
+      const stat = await Deno.stat(join(dir, marker));
+      // `mygame` is the game directory. A file of that name is not a project.
+      // `dragonruby` and `dragonruby.exe` are the engine binaries.
+      if (marker === "mygame" ? stat.isDirectory : true) return true;
     } catch {
       // keep looking
     }

@@ -27,6 +27,18 @@ Deno.test("lsp doctor reports dormant in a non-DragonRuby directory", async () =
   }
 });
 
+Deno.test("lsp doctor does not treat a mygame file as a project", async () => {
+  const dir = await Deno.makeTempDir({ prefix: "drenv-doctor-" });
+  try {
+    await Deno.writeTextFile(join(dir, "mygame"), "");
+    const out = await run(dir);
+    assertStringIncludes(out, "no DragonRuby project detected");
+    assert(!out.includes("✓ DragonRuby project detected"));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("lsp doctor detects a project and reports engine resolution", async () => {
   const dir = await Deno.makeTempDir({ prefix: "drenv-doctor-" });
   try {

@@ -1,5 +1,5 @@
 import { describe, it } from "@std/testing/bdd";
-import { assertEquals } from "@std/assert";
+import { assertEquals, assertThrows } from "@std/assert";
 
 import { Ruby } from "./ruby.ts";
 
@@ -42,5 +42,26 @@ describe("Ruby", () => {
     const ruby = await Ruby.init();
     const tree = ruby.parse("def broken(\n");
     assertEquals(tree.rootNode.hasError, true);
+  });
+
+  it("parses a heredoc delimiter of 255 characters", async () => {
+    const ruby = await Ruby.init();
+    const delim = "A".repeat(255);
+    const tree = ruby.parse(`x = <<~${delim}\nbody\n${delim}\n`);
+    assertEquals(tree.rootNode.hasError, false);
+    assertEquals(tree.rootNode.namedChild(0)?.type, "assignment");
+    assertEquals(
+      ruby.parse("class Ok\nend\n").rootNode.namedChild(0)?.type,
+      "class",
+    );
+  });
+
+  it("resets the parser after a 256-character heredoc delimiter throws", async () => {
+    const ruby = await Ruby.init();
+    const delim = "B".repeat(256);
+    assertThrows(() => ruby.parse(`x = <<~${delim}\nbody\n${delim}\n`));
+    const tree = ruby.parse("class Ok\nend\n");
+    assertEquals(tree.rootNode.namedChild(0)?.type, "class");
+    assertEquals(tree.rootNode.hasError, false);
   });
 });

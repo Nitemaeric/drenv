@@ -22,6 +22,13 @@ export class Ruby {
   }
 
   parse(text: string): Tree {
-    return this.#parser.parse(text)!;
+    try {
+      return this.#parser.parse(text)!;
+    } catch (error) {
+      // A heredoc end longer than the scanner accepts throws, and the wasm
+      // parser then rejects every later parse until reset.
+      this.#parser.reset();
+      throw error;
+    }
   }
 }

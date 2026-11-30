@@ -6,7 +6,10 @@ import {
 } from "@std/assert";
 
 import type { ConstResolver, Def } from "./types.ts";
-import { YardRenderer } from "./yard.ts";
+import { Ruby } from "./ruby.ts";
+import { Resolver } from "./resolve.ts";
+import { Workspace } from "./workspace.ts";
+import { parseTypeTag, tagsOf, YardRenderer } from "./yard.ts";
 
 const def = (uri: string, line: number): Def => ({
   uri,
@@ -243,5 +246,85 @@ describe("YardRenderer cache", () => {
     assertEquals(y.render("plain"), "plain");
     y.clear();
     assertEquals(y.render("plain"), "plain");
+  });
+
+  it("does not keep a stale link after the index moves", async () => {
+    const ruby = await Ruby.init();
+    const ws = new Workspace(ruby);
+    const y = new YardRenderer(new Resolver(ws));
+    const raw = "@return [Enemy] the foe";
+    assertEquals(y.render(raw), "**Returns** (`Enemy`) the foe");
+    ws.indexFile("file:///enemy.rb", "class Enemy\nend\n");
+    assertStringIncludes(y.render(raw), "file:///enemy.rb#L1");
+    ws.removeFile("file:///enemy.rb");
+    assertEquals(y.render(raw), "**Returns** (`Enemy`) the foe");
+  });
+});
+
+describe("YardRenderer.renderType — brackets", () => {
+  it("does not split commas inside <> {} () []", () => {
+    const y = new YardRenderer(new StubResolver({ Widget: anim }));
+    assertEquals(
+      y.renderType("Hash{String => Widget, Sidebar}", ""),
+      "`Hash{String => Widget, Sidebar}`",
+    );
+    assertEquals(
+      y.renderType("Array<Hud, Sidebar>, nil", ""),
+      "`Array<Hud, Sidebar>`, `nil`",
+    );
+    assertEquals(y.renderType("(A, B), C", ""), "`(A, B)`, `C`");
+    assertEquals(
+      y.renderType("Widget, Array<Widget, Sidebar>", ""),
+      "[`Widget`](file:///animation.rb#L5), `Array<Widget, Sidebar>`",
+    );
+  });
+});
+
+describe("YARD tag types", () => {
+  it("types splat, kwrest, and block params as bare locals", () => {
+    assertEquals(
+      tagsOf(
+        "@param *args [Array] rest\n@param **kwargs [Hash] kw\n@param &block [Proc] blk",
+      )?.params,
+      [
+        { name: "args", type: "Array" },
+        { name: "kwargs", type: "Hash" },
+        { name: "block", type: "Proc" },
+      ],
+    );
+  });
+
+  it("keeps a type when a newline sits inside the brackets", () => {
+    const tags = tagsOf(
+      [
+        "@param [Enemy",
+        "] foe the foe",
+        "@return [Array<",
+        "Enemy",
+        ">]",
+        "@overload spawn(foe)",
+        "  @param [Enemy",
+        "  ] foe",
+        "  @return [Enemy",
+        "  ]",
+      ].join("\n"),
+    );
+    assertEquals(tags?.params, [{ name: "foe", type: "Enemy" }]);
+    assertEquals(tags?.returns, "Array<Enemy>");
+    assertEquals(tags?.overloads[0]?.params[0]?.type, "Enemy");
+    assertEquals(tags?.overloads[0]?.returns, "Enemy");
+    assertEquals(parseTypeTag("@type [Enemy\n] hero"), {
+      type: "Enemy",
+      name: "hero",
+    });
+    assertEquals(
+      parseTypeTag("@type [Enemy\n\n] hero"),
+      null,
+    );
+    const y = new YardRenderer(new StubResolver());
+    assertEquals(
+      y.render("@return [Enemy\n] the foe"),
+      "**Returns** (`Enemy`) the foe",
+    );
   });
 });

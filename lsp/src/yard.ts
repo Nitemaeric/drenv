@@ -8,9 +8,31 @@ const constLink = (path: string, hit: Def): string =>
 export class YardRenderer {
   #resolver: ConstResolver;
   #cache = new Map<string, string>();
+  /** namespaceIndex map → epoch. A new map means Workspace.generation moved. */
+  #epochs = new WeakMap<object, number>();
+  #nextEpoch = 1;
 
   constructor(resolver: ConstResolver) {
     this.#resolver = resolver;
+  }
+
+  /** Cache generation. A resolver that exposes `generation` wins. The real
+   * resolver rebuilds `namespaceIndex` whenever `Workspace.generation` moves,
+   * so that map's identity is the generation. */
+  #indexGeneration(): number {
+    const resolver = this.#resolver as ConstResolver & {
+      generation?: number;
+      namespaceIndex?: () => object;
+    };
+    if (typeof resolver.generation === "number") return resolver.generation;
+    if (typeof resolver.namespaceIndex !== "function") return 0;
+    const map = resolver.namespaceIndex();
+    let epoch = this.#epochs.get(map);
+    if (epoch === undefined) {
+      epoch = this.#nextEpoch++;
+      this.#epochs.set(map, epoch);
+    }
+    return epoch;
   }
 
   /** RDoc inline code markup (`+foo+`) → markdown backticks. */
@@ -21,7 +43,7 @@ export class YardRenderer {
   /** Renders a YARD type list (`[Animation, nil]`), linking each alternative
    * that resolves to a workspace class or module. */
   renderType(type: string, container: string): string {
-    return type.split(",").map((part) => {
+    return splitTop(type).map((part) => {
       const t = part.trim();
       const hit = CONST_PATH.test(t)
         ? this.#resolver.resolveConst(t, container)
@@ -45,9 +67,10 @@ export class YardRenderer {
   /** Renders a raw comment block (plain or YARD-tagged) as markdown. Constant
    * references resolve relative to `container`, the doc's enclosing namespace. */
   render(raw: string, container = ""): string {
-    const cacheKey = `${container}\u0000${raw}`;
+    const cacheKey = `${this.#indexGeneration()}\u0000${container}\u0000${raw}`;
     const cached = this.#cache.get(cacheKey);
     if (cached) return cached;
+    raw = joinTypeLines(raw);
 
     const intro: string[] = [];
     const params: string[] = [];
@@ -61,7 +84,8 @@ export class YardRenderer {
 
     const typed = (rest: string): string => {
       const r = rest.match(/^(?:\[([^\]]*)\])?\s*(.*)$/);
-      return `${r?.[1] ? `(${this.renderType(r[1], container)}) ` : ""}${
+      const type = r?.[1] ? normType(r[1]) : "";
+      return `${type ? `(${this.renderType(type, container)}) ` : ""}${
         this.inlineMd(r?.[2] ?? "")
       }`;
     };
@@ -195,6 +219,49 @@ const readBracket = (s: string): string | null => {
   return null;
 };
 
+const normType = (type: string): string =>
+  type
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/([<{\[(]) /g, "$1")
+    .replace(/ ([>}\])])/g, "$1");
+
+const bareParam = (name: string): string => name.replace(/^[&*]+/, "") || name;
+
+const bracketDepth = (s: string): number => {
+  let depth = 0;
+  for (const ch of s) {
+    if (ch === "[") depth++;
+    else if (ch === "]") depth--;
+  }
+  return depth;
+};
+
+/** A newline inside `[...]` stays part of the type. A blank line does not. */
+const joinTypeLines = (raw: string): string => {
+  const lines = raw.split("\n");
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (/^@(?:param|return|type)\b/.test(line.trim())) {
+      while (bracketDepth(line) > 0 && i + 1 < lines.length) {
+        const next = lines[i + 1];
+        if (next.trim() === "" || next.trim().startsWith("@")) break;
+        i++;
+        line += ` ${next.trim()}`;
+      }
+    }
+    out.push(line);
+  }
+  return out.join("\n");
+};
+
+const bracketType = (rest: string): string | undefined => {
+  const type = readBracket(rest.trim());
+  if (type === null) return undefined;
+  return normType(type) || undefined;
+};
+
 /** Commas inside `<>` `{}` `()` `[]` stay in the piece. `=>` is not a closer. */
 const splitTop = (s: string): string[] => {
   const parts: string[] = [];
@@ -232,13 +299,15 @@ export const armPaths = (type: string): string[] => {
 export const parseTypeTag = (
   doc: string,
 ): { name?: string; type: string } | null => {
-  for (const line of doc.split("\n")) {
+  for (const line of joinTypeLines(doc).split("\n")) {
     const rest = line.replace(/^@type\s+/, "");
     if (rest === line) continue;
     const type = readBracket(rest);
     if (type === null) continue;
+    const norm = normType(type);
+    if (!norm) continue;
     const name = rest.slice(type.length + 2).trim().match(/^(\S+)/)?.[1];
-    return name ? { type, name } : { type };
+    return name ? { type: norm, name } : { type: norm };
   }
   return null;
 };
@@ -252,7 +321,11 @@ const splitParam = (
     const after = rest.slice(type.length + 2).trim();
     const name = after.match(/^(\S+)/)?.[1];
     if (!name) return null;
-    return { name, type, text: after.slice(name.length).trim() };
+    return {
+      name,
+      type: normType(type),
+      text: after.slice(name.length).trim(),
+    };
   }
   const name = rest.match(/^(\S+)/)?.[1];
   if (!name) return null;
@@ -260,7 +333,11 @@ const splitParam = (
   if (!after.startsWith("[")) return { name, text: after };
   const type = readBracket(after);
   if (type === null) return { name, text: after };
-  return { name, type, text: after.slice(type.length + 2).trim() };
+  return {
+    name,
+    type: normType(type),
+    text: after.slice(type.length + 2).trim(),
+  };
 };
 
 const sigParams = (inner: string): YardSig["params"] =>
@@ -301,15 +378,16 @@ const parseYard = (raw: string): YardTags => {
   const overloads: YardSig[] = [];
   let current: YardSig | null = null;
 
-  for (const line of raw.split("\n")) {
+  for (const line of joinTypeLines(raw).split("\n")) {
     if (current && (line.startsWith(" ") || line.trim() === "")) {
       const tag = line.trim().match(/^@(param|return)\b\s*(.*)$/);
       if (!tag) continue;
       if (tag[1] === "return") {
-        current.returns = readBracket(tag[2].trim()) ?? undefined;
+        current.returns = bracketType(tag[2]);
       } else {
         const p = splitParam(tag[2]);
-        const slot = p && current.params.find((x) => x.name === p.name);
+        const slot = p &&
+          current.params.find((x) => bareParam(x.name) === bareParam(p.name));
         if (slot && p?.type) slot.type = p.type;
       }
       continue;
@@ -324,10 +402,15 @@ const parseYard = (raw: string): YardTags => {
     current = null;
     const tag = line.match(/^@(param|return)\b\s*(.*)$/);
     if (!tag) continue;
-    if (tag[1] === "return") returns = readBracket(tag[2].trim()) ?? undefined;
+    if (tag[1] === "return") returns = bracketType(tag[2]);
     else {
       const p = splitParam(tag[2]);
-      if (p) params.push({ name: p.name, ...(p.type ? { type: p.type } : {}) });
+      if (p) {
+        params.push({
+          name: bareParam(p.name),
+          ...(p.type ? { type: p.type } : {}),
+        });
+      }
     }
   }
   return {

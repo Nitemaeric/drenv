@@ -4,6 +4,7 @@ import { join, toFileUrl } from "@std/path";
 
 import { writeLock } from "../../utils/lockfile.ts";
 import { Ruby } from "./ruby.ts";
+import { Resolver } from "./resolve.ts";
 import {
   detectProjectDirs,
   detectWorkspaceEngine,
@@ -295,6 +296,21 @@ describe("Workspace.applyEdits", () => {
     assert(!ws.fileTree(uri)!.rootNode.hasError);
   });
 
+  it("inserts on a CR-only line instead of appending", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(uri, "ab\rcd\n");
+    ws.applyEdits(uri, [
+      {
+        range: {
+          start: { line: 0, character: 100 },
+          end: { line: 0, character: 100 },
+        },
+        text: "X",
+      },
+    ]);
+    assertEquals(ws.fileText(uri), "abX\rcd\n");
+  });
+
   it("applies a ranged deletion", () => {
     const ws = new Workspace(ruby);
     ws.indexFile(uri, "class A\n  def go\n  end\nend\n");
@@ -566,6 +582,57 @@ describe("Workspace.scan", () => {
       await Deno.remove(root, { recursive: true });
     }
   });
+
+  it("drops defs for a deleted .rb file", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      const write = async (rel: string, text: string) => {
+        const path = join(root, rel);
+        await Deno.mkdir(join(path, ".."), { recursive: true });
+        await Deno.writeTextFile(path, text);
+      };
+      await write("mygame/app/game.rb", "class Game\nend\n");
+      await write("mygame/app/old.rb", "class Old\nend\n");
+      const ws = new Workspace(ruby);
+      await ws.scan([root], new Set());
+      assert(ws.defs.has("Game"));
+      assert(ws.defs.has("Old"));
+      await Deno.remove(join(root, "mygame", "app", "old.rb"));
+      await ws.scan([root], new Set());
+      assert(ws.defs.has("Game"));
+      assertFalse(ws.defs.has("Old"));
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+
+  it("drops defs for a vendored twin it starts skipping", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      const write = async (rel: string, text: string) => {
+        const path = join(root, rel);
+        await Deno.mkdir(join(path, ".."), { recursive: true });
+        await Deno.writeTextFile(path, text);
+      };
+      await write("mygame/vendor/shared/thing.rb", "class Twin\nend\n");
+      await write("mygame/vendor/plugin/plug.rb", "class Plugin\nend\n");
+      const ws = new Workspace(ruby);
+      await ws.scan([root], new Set());
+      assert(ws.defs.has("Twin"));
+      assert(ws.defs.has("Plugin"));
+
+      const source = join(root, "mygame", "shared-src");
+      await writeLock(
+        join(root, "mygame", "drenv.lock"),
+        lockWith([{ name: "shared", source: "path:./shared-src" }]),
+      );
+      await ws.scan([root], new Set([source]));
+      assertFalse(ws.defs.has("Twin"));
+      assert(ws.defs.has("Plugin"));
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
 });
 
 describe("detectWorkspaceEngine", () => {
@@ -603,6 +670,280 @@ describe("detectWorkspaceEngine", () => {
       assertEquals(await detectWorkspaceEngine(root, [root]), null);
     } finally {
       await Deno.remove(root, { recursive: true });
+    }
+  });
+});
+
+describe("Workspace.indexFile mixins, attrs, and names", () => {
+  it("does not record include or extend inside an instance method", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Host",
+        "  include Shown",
+        "  if cond",
+        "    include Also",
+        "  end",
+        "  def boot",
+        "    include Hidden",
+        "    extend AlsoHidden",
+        "    self.include StillHidden",
+        "  end",
+        "  def self.start",
+        "    include Kept",
+        "  end",
+        "  self.include Extra",
+        "  self.extend ExtraS",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("Host")![0].includes, [
+      "Shown",
+      "Also",
+      "Kept",
+      "Extra",
+    ]);
+    assertEquals(ws.defs.get("Host")![0].extends, ["ExtraS"]);
+  });
+
+  it("records extend self as the module's singleton methods", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module Talk",
+        "  def hi",
+        "  end",
+        "  def self.boot",
+        "  end",
+        "  extend self",
+        "end",
+        "module Game",
+        "  module Voice",
+        "    def say",
+        "    end",
+        "    extend self",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("Talk")![0].extends, ["Talk"]);
+    assertEquals(ws.defs.get("Voice")![0].extends, ["Voice"]);
+    const r = new Resolver(ws);
+    assertEquals(
+      r.methodsOf("Talk", { singleton: true }).map((d) => d.name),
+      ["boot", "hi"],
+    );
+    assertEquals(
+      r.methodsOf("Game::Voice", { singleton: true }).map((d) => d.name),
+      ["say"],
+    );
+  });
+
+  it("treats class << (self) as class << self and skips class << Other", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Host",
+        "  class << (self)",
+        "    def reset",
+        "    end",
+        "  end",
+        "  class << ((self))",
+        "    def twice",
+        "    end",
+        "  end",
+        "  class << (Other)",
+        "    def no",
+        "    end",
+        "  end",
+        "  class << Other",
+        "    def no2",
+        "    end",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("reset")![0].singleton, true);
+    assertEquals(ws.defs.get("reset")![0].container, "Host");
+    assertEquals(ws.defs.get("twice")![0].singleton, true);
+    assertEquals(ws.defs.get("no"), undefined);
+    assertEquals(ws.defs.get("no2"), undefined);
+  });
+
+  it("indexes class ::Foo as top-level Foo", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module Game",
+        "  class ::Foo",
+        "    def hi",
+        "    end",
+        "    class Bar",
+        "    end",
+        "  end",
+        "  module ::Mod",
+        "  end",
+        "  class ::A::B",
+        "  end",
+        "  class Foo::Baz",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("Foo")![0].container, undefined);
+    assertEquals(ws.defs.get("Foo")![0].kind, "class");
+    assertEquals(ws.defs.get("hi")![0].container, "Foo");
+    assertEquals(ws.defs.get("Bar")![0].container, "Foo");
+    assertEquals(ws.defs.get("Mod")![0].container, undefined);
+    assertEquals(ws.defs.get("Mod")![0].kind, "module");
+    assertEquals(ws.defs.get("A::B")![0].container, undefined);
+    assertEquals(ws.defs.get("Foo::Baz")![0].container, "Game");
+    assertEquals(ws.defs.get("::Foo"), undefined);
+  });
+
+  it("indexes attr, attr_writer, and attr_accessor writers as name=", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Hero",
+        "  attr :hp",
+        "  attr :mp, false",
+        "  attr :name, true",
+        "  attr_reader :lvl",
+        "  attr_writer :atk",
+        "  attr_accessor :spd",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    for (const name of ["hp", "mp", "name", "lvl", "spd"]) {
+      assertEquals(ws.defs.get(name)![0].kind, "method");
+      assertEquals(ws.defs.get(name)![0].container, "Hero");
+    }
+    assertEquals(ws.defs.get("hp="), undefined);
+    assertEquals(ws.defs.get("mp="), undefined);
+    assertEquals(ws.defs.get("lvl="), undefined);
+    assertEquals(ws.defs.get("atk"), undefined);
+    for (const name of ["name=", "atk=", "spd="]) {
+      const def = ws.defs.get(name)![0];
+      assertEquals(def.name, name);
+      assertEquals(def.container, "Hero");
+      assertEquals(def.rubyParams, [{
+        name: name.slice(0, -1),
+        label: name.slice(0, -1),
+      }]);
+    }
+  });
+
+  it("does not index a method named def", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Host",
+        "  def def",
+        "  end",
+        "  def self.def",
+        "  end",
+        "  def ok",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(ws.defs.get("def"), undefined);
+    assertEquals(ws.defs.get("ok")![0].container, "Host");
+  });
+
+  it("keeps a later superclass and does not replace one already set", () => {
+    const ws = new Workspace(ruby);
+    const a = "file:///workspace/a.rb";
+    const b = "file:///workspace/b.rb";
+    ws.indexFile(
+      a,
+      ["class Bar", "  def hi", "  end", "end", "class Foo", "end", ""].join(
+        "\n",
+      ),
+    );
+    ws.indexFile(b, "class Foo < Bar\nend\n");
+    assertEquals(ws.defs.get("Foo")![0].superclass, "Bar");
+    const r = new Resolver(ws);
+    assertEquals(r.ancestors("Foo"), ["Foo", "Bar"]);
+    assertEquals(r.methodsOf("Foo").map((d) => d.name), ["hi"]);
+
+    ws.indexFile(a, "class Foo < Baz\nend\nclass Bar\n  def hi\n  end\nend\n");
+    ws.indexFile(b, "class Foo < Bar\nend\n");
+    assertEquals(ws.defs.get("Foo")![0].superclass, "Baz");
+
+    ws.indexFile(b, "class Foo < Qux\nend\n");
+    assertEquals(ws.defs.get("Foo")![0].superclass, "Baz");
+    ws.indexFile(b, "class Foo\nend\n");
+    assertEquals(ws.defs.get("Foo")![0].superclass, "Baz");
+  });
+
+  it("adopts a superclass from a later file and drops it when that file changes", () => {
+    const ws = new Workspace(ruby);
+    const a = "file:///workspace/a.rb";
+    const b = "file:///workspace/b.rb";
+    ws.indexFile(a, "class Foo\nend\n");
+    ws.indexFile(b, "class Foo < Bar\nend\n");
+    assertEquals(ws.defs.get("Foo")![0].superclass, "Bar");
+    ws.indexFile(b, "class Foo < Baz\nend\n");
+    assertEquals(ws.defs.get("Foo")![0].superclass, "Baz");
+    ws.indexFile(b, "class Foo\nend\n");
+    assertEquals(
+      ws.defs.get("Foo")!.every((d) => d.superclass === undefined),
+      true,
+    );
+  });
+
+  it("keeps a newline inside @type and detaches on a blank line", () => {
+    const ws = new Workspace(ruby);
+    const src = [
+      "# @type [Enemy",
+      "# ]",
+      "x = 1",
+      "",
+      "# @type [Enemy]",
+      "",
+      "y = 2",
+      "",
+    ].join("\n");
+    ws.indexFile(uri, src);
+    assertEquals(ws.typeTag(uri, 2), { type: "Enemy" });
+    assertEquals(ws.typeTag(uri, 6), null);
+  });
+});
+
+describe("project markers", () => {
+  it("requires mygame to be a directory and still accepts engine binaries", async () => {
+    const dir = await Deno.makeTempDir();
+    try {
+      await Deno.writeTextFile(join(dir, "mygame"), "");
+      assertEquals(await detectProjectDirs(dir), []);
+      await Deno.writeTextFile(join(dir, "dragonruby"), "");
+      assertEquals(await detectProjectDirs(dir), [dir]);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+
+  it("treats a dragonruby.exe file as a marker", async () => {
+    const dir = await Deno.makeTempDir();
+    try {
+      await Deno.writeTextFile(join(dir, "dragonruby.exe"), "");
+      assertEquals(await detectProjectDirs(dir), [dir]);
+    } finally {
+      await Deno.remove(dir, { recursive: true });
     }
   });
 });
