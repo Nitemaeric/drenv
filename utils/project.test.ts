@@ -78,6 +78,15 @@ describe("findProject", () => {
     assertEquals(fromInner.root, join(tmp, "game", "mygame", "extra"));
   });
 
+  it("walks through a mygame directly inside mygame to the outer game", async () => {
+    await ensureDir(join(tmp, "game", "mygame", "mygame", "app"));
+    const project = await findProject(
+      join(tmp, "game", "mygame", "mygame", "app"),
+    );
+    assertEquals(project.root, join(tmp, "game"));
+    assertEquals(project.mygame, join(tmp, "game", "mygame"));
+  });
+
   it("does not treat a file named mygame as the game directory", async () => {
     await Deno.writeTextFile(join(tmp, "mygame"), "not a directory\n");
     await assertRejects(

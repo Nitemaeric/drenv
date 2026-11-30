@@ -67,7 +67,9 @@ export const findProject = async (
     // reached by walking up is skipped when an outer game already exists.
     // A file named `mygame` is not the game folder. Only a directory is.
     if (basename(dir) === "mygame" && await isDirectory(dir)) {
-      if (dir === origin || !ancestorNamedMygame(dirname(dir))) {
+      // `ancestorNamedMygame` already starts at the parent. Passing `dir`
+      // sees an outer `mygame` (`game/mygame/mygame/app` → `game`).
+      if (dir === origin || !ancestorNamedMygame(dir)) {
         return project(dirname(dir));
       }
     }
