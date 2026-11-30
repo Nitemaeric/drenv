@@ -983,6 +983,94 @@ describe("stageIntoVendor escapes", () => {
     );
   });
 
+  it("rejects a package root named .git before removing vendor", async () => {
+    const staging = join(tmp, "staging-git-root");
+    await ensureDir(join(staging, "nested", ".git"));
+    await Deno.writeTextFile(join(staging, "nested", ".git", "config"), "GIT\n");
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "nested/.git"\nentrypoint = "config"\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    const vendor = join(mygame, "vendor", "pkg");
+    await ensureDir(vendor);
+    await Deno.writeTextFile(join(vendor, "sentinel.txt"), "SENT");
+
+    await assertRejects(
+      () => stageIntoVendor(staging, ctx(mygame), "pkg"),
+      Error,
+      "not found",
+    );
+    assertEquals(await Deno.readTextFile(join(vendor, "sentinel.txt")), "SENT");
+    assertEquals(await exists(join(vendor, "config")), false);
+  });
+
+  it("rejects a package root that is a .DS_Store directory before removing vendor", async () => {
+    const staging = join(tmp, "staging-ds-root");
+    await ensureDir(join(staging, ".DS_Store"));
+    await Deno.writeTextFile(join(staging, ".DS_Store", "config"), "DS\n");
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = ".DS_Store"\nentrypoint = "config"\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    const vendor = join(mygame, "vendor", "pkg");
+    await ensureDir(vendor);
+    await Deno.writeTextFile(join(vendor, "sentinel.txt"), "SENT");
+
+    await assertRejects(
+      () => stageIntoVendor(staging, ctx(mygame), "pkg"),
+      Error,
+      "not found",
+    );
+    assertEquals(await Deno.readTextFile(join(vendor, "sentinel.txt")), "SENT");
+  });
+
+  it("copies a normal entrypoint when an ancestor directory is named .git", async () => {
+    const staging = join(tmp, ".git", "modules", "pkg");
+    await ensureDir(staging);
+    await Deno.writeTextFile(join(staging, "lib.rb"), "LIB\n");
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "."\nentrypoint = "lib.rb"\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(mygame);
+
+    await stageIntoVendor(staging, ctx(mygame), "pkg");
+    assertEquals(
+      await Deno.readTextFile(join(mygame, "vendor", "pkg", "lib.rb")),
+      "LIB\n",
+    );
+  });
+
+  it("keeps the previous vendor copy when the entrypoint is only inside a directory symlink", async () => {
+    if (Deno.build.os === "windows") return;
+    const staging = join(tmp, "staging-link");
+    const outside = join(tmp, "outside-link");
+    await ensureDir(staging);
+    await ensureDir(outside);
+    await Deno.writeTextFile(join(outside, "secret.rb"), "SECRET\n");
+    await Deno.symlink("../outside-link", join(staging, "linked"));
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "."\nentrypoint = "linked/secret.rb"\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    const vendor = join(mygame, "vendor", "pkg");
+    await ensureDir(vendor);
+    await Deno.writeTextFile(join(vendor, "sentinel.txt"), "SENT");
+
+    await assertRejects(
+      () => stageIntoVendor(staging, ctx(mygame), "pkg"),
+      Error,
+      "not found",
+    );
+    assertEquals(await Deno.readTextFile(join(vendor, "sentinel.txt")), "SENT");
+    assertEquals(await exists(join(vendor, "linked", "secret.rb")), false);
+    assertEquals(await Deno.readTextFile(join(outside, "secret.rb")), "SECRET\n");
+  });
+
   it("copies a symlink package root as a symlink when nothing is included", async () => {
     if (Deno.build.os === "windows") return;
     const outside = join(tmp, "outside");
@@ -1005,5 +1093,28 @@ describe("stageIntoVendor escapes", () => {
     const dest = join(mygame, "vendor", "pkg");
     assertEquals((await Deno.lstat(dest)).isSymlink, true);
     assertEquals(await Deno.readTextFile(join(outside, "keep.txt")), "KEEP");
+  });
+
+  it("vendors an entrypoint that lives in an include path starting with ./", async () => {
+    const staging = join(tmp, "staging-dot-include");
+    await ensureDir(join(staging, "lib"));
+    await ensureDir(join(staging, "sprites"));
+    await Deno.writeTextFile(join(staging, "sprites", "glyph.rb"), "GLYPH\n");
+    await Deno.writeTextFile(
+      join(staging, "drenv.toml"),
+      '[package]\nroot = "lib"\nentrypoint = "sprites/glyph.rb"\ninclude = ["./sprites"]\n',
+    );
+    const mygame = join(tmp, "game", "mygame");
+    await ensureDir(mygame);
+
+    const result = await stageIntoVendor(staging, ctx(mygame), "pkg");
+
+    assertEquals(result.require, "vendor/pkg/sprites/glyph.rb");
+    assertEquals(
+      await Deno.readTextFile(
+        join(mygame, "vendor", "pkg", "sprites", "glyph.rb"),
+      ),
+      "GLYPH\n",
+    );
   });
 });

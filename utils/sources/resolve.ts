@@ -1,5 +1,5 @@
 import { ensureDir, exists, walk } from "@std/fs";
-import { isAbsolute, join, normalize, relative } from "@std/path";
+import { basename, isAbsolute, join, normalize, relative } from "@std/path";
 import { parse } from "@std/toml";
 
 import {
@@ -136,7 +136,7 @@ export type StageResult = {
 
 // Same skips as copyTree: `.git` and `.DS_Store` are not copied, so they must
 // not keep a path dep dirty.
-const SHAPE_SKIP = [/(^|[\\/])\.DS_Store$/, /(^|[\\/])\.git([\\/]|$)/];
+
 
 const fileShape = async (path: string): Promise<string> => {
   const info = await Deno.stat(path);
@@ -180,13 +180,10 @@ const filesetShape = async (
     if (part.prefix) records.set(part.prefix, "d");
 
     for await (
-      const entry of walk(part.path, {
-        skip: SHAPE_SKIP,
-        followSymlinks: false,
-      })
+      const entry of walk(part.path, { followSymlinks: false })
     ) {
       const rel = relative(part.path, entry.path).replaceAll("\\", "/");
-      if (!rel || rel === ".") continue;
+      if (!rel || rel === "." || copySkips(rel)) continue;
       const key = part.prefix ? `${part.prefix}/${rel}` : rel;
       if (entry.isSymlink) {
         records.set(key, await symlinkShape(entry.path));
@@ -276,10 +273,34 @@ const entrypointStaged = async (
   // require path of `.git/config` would remove the previous vendor copy and
   // then leave the file out.
   if (copySkips(normalized)) return false;
+  // The package root itself is the skipped directory. Its children have
+  // relative names (`config`) that do not mention `.git`, but copyTree is
+  // still walking a tree we do not vendor.
+  const rootName = basename(source);
+  if (rootName === ".git" || rootName === ".DS_Store") return false;
+  // copyTree copies a directory symlink as a link and does not walk it, so
+  // an entrypoint that only exists through that link is not in the vendor tree.
+  const segments = normalized.split("/").filter((part) => part && part !== ".");
+  let cursor = source;
+  for (const segment of segments.slice(0, -1)) {
+    cursor = join(cursor, segment);
+    const info = await Deno.lstat(cursor).catch(() => null);
+    if (info?.isSymlink) return false;
+  }
   const inSource = join(source, normalized);
   if (!pathEscapes(source, inSource) && await exists(inSource)) return true;
   for (const rel of include) {
-    if (normalized !== rel && !normalized.startsWith(`${rel}/`)) continue;
+    // `./sprites` is the sprites directory. The entrypoint is normalized, so
+    // the include has to be normalized before the prefix check.
+    const included = normalize(rel).replaceAll("\\", "/");
+    if (
+      included === "" ||
+      isAbsolute(included) ||
+      included.split("/").includes("..")
+    ) continue;
+    if (normalized !== included && !normalized.startsWith(`${included}/`)) {
+      continue;
+    }
     const inStaging = join(staging, normalized);
     if (!pathEscapes(staging, inStaging) && await exists(inStaging)) {
       return true;
