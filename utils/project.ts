@@ -36,6 +36,18 @@ const isDirectory = async (path: string): Promise<boolean> => {
   }
 };
 
+/** True when a parent directory is itself named `mygame`. */
+const ancestorNamedMygame = (dir: string): boolean => {
+  let parent = dirname(dir);
+  while (parent !== dir) {
+    if (basename(parent) === "mygame") return true;
+    const next = dirname(parent);
+    if (next === parent) break;
+    parent = next;
+  }
+  return false;
+};
+
 /**
  * Walks up from `start` to find a DragonRuby project — a directory containing a
  * `mygame/` directory. A directory named `mygame` is the game folder, not the
@@ -53,7 +65,12 @@ export const findProject = async (
     if (basename(dir) === "mygame") {
       return project(dirname(dir));
     }
-    if (await isDirectory(join(dir, "mygame"))) {
+    // A nested `mygame` inside a game (`game/mygame/extra/mygame`) is not a
+    // second project. Keep walking so the ancestor named `mygame` wins.
+    if (
+      await isDirectory(join(dir, "mygame")) &&
+      !ancestorNamedMygame(dir)
+    ) {
       return project(dir);
     }
 

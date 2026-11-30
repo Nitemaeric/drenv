@@ -268,52 +268,187 @@ const tableHeaderParts = (line: string): string[] | null => {
   return null;
 };
 
-/** Key of a `name = ...` assignment, or null. */
-const assignmentKey = (line: string): string | null => {
+type Assign = { parts: string[]; eq: number };
+
+/** Dotted key of a `name = ...` assignment, or null. `"foo.bar"` is one part. */
+const readAssignment = (line: string): Assign | null => {
   let i = 0;
   while (isSpace(line[i])) i++;
   if (line[i] === undefined || line[i] === "#") return null;
-  const key = readKey(line, i);
-  if (!key) return null;
-  i = key.end;
-  while (isSpace(line[i])) i++;
+
+  const parts: string[] = [];
+  while (true) {
+    const key = readKey(line, i);
+    if (!key) return null;
+    parts.push(key.value);
+    i = key.end;
+    while (isSpace(line[i])) i++;
+    if (line[i] === ".") {
+      i++;
+      while (isSpace(line[i])) i++;
+      continue;
+    }
+    break;
+  }
   if (line[i] !== "=") return null;
-  return key.value;
+  return { parts, eq: i };
+};
+
+type Ml = '"' | "'";
+
+/** Tracks a `"""` or `'''` that opens or closes on this line. */
+const advanceMl = (line: string, open: Ml | null): Ml | null => {
+  let i = 0;
+  let state = open;
+  while (i < line.length) {
+    if (state) {
+      const delim = state === '"' ? '"""' : "'''";
+      const idx = line.indexOf(delim, i);
+      if (idx < 0) return state;
+      i = idx + 3;
+      state = null;
+      continue;
+    }
+    const basic = line.indexOf('"""', i);
+    const literal = line.indexOf("'''", i);
+    if (basic < 0 && literal < 0) return null;
+    if (literal < 0 || (basic >= 0 && basic < literal)) {
+      i = basic + 3;
+      state = '"';
+    } else {
+      i = literal + 3;
+      state = "'";
+    }
+  }
+  return state;
+};
+
+/** Exclusive end line of the value that starts after `eq` on `start`. */
+const valueEnd = (lines: string[], start: number, eq: number): number => {
+  let ml: Ml | null = null;
+  let depth = 0;
+  for (let lineNo = start; lineNo < lines.length; lineNo++) {
+    const line = lines[lineNo];
+    let i = lineNo === start ? eq + 1 : 0;
+    while (i < line.length) {
+      if (ml) {
+        const delim = ml === '"' ? '"""' : "'''";
+        const idx = line.indexOf(delim, i);
+        if (idx < 0) break;
+        i = idx + 3;
+        ml = null;
+        if (depth === 0) return lineNo + 1;
+        continue;
+      }
+      const c = line[i];
+      if (c === " " || c === "\t" || c === "\r") {
+        i++;
+        continue;
+      }
+      if (c === "#" && depth === 0) return lineNo + 1;
+      if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+        ml = line.startsWith('"""', i) ? '"' : "'";
+        i += 3;
+        continue;
+      }
+      if (c === '"' || c === "'") {
+        i++;
+        if (c === "'") {
+          while (i < line.length && line[i] !== "'") i++;
+          if (i < line.length) i++;
+        } else {
+          while (i < line.length) {
+            if (line[i] === "\\") {
+              i += 2;
+              continue;
+            }
+            if (line[i] === '"') {
+              i++;
+              break;
+            }
+            i++;
+          }
+        }
+        if (depth === 0) return lineNo + 1;
+        continue;
+      }
+      if (c === "{" || c === "[") {
+        depth++;
+        i++;
+        continue;
+      }
+      if (c === "}" || c === "]") {
+        if (depth > 0) depth--;
+        i++;
+        if (depth === 0) return lineNo + 1;
+        continue;
+      }
+      i++;
+      if (depth === 0) return lineNo + 1;
+    }
+    if (!ml && depth === 0) return lineNo + 1;
+  }
+  return lines.length;
 };
 
 /**
- * Locates a `[dependencies.name]` block or one inline `name = ...` entry under
- * a bare `[dependencies]` table. The name must match exactly.
+ * Every range that declares `name`: a `[dependencies.name]` header and its
+ * subtables, plus dotted keys and inline tables under a bare `[dependencies]`.
+ * A quoted key `"foo.bar"` matches only that exact name.
  */
-const findDependencyRange = (
+const dependencyRanges = (
   lines: string[],
   name: string,
-): { start: number; end: number } | null => {
+): { start: number; end: number }[] => {
+  const ranges: { start: number; end: number }[] = [];
+  let ml: Ml | null = null;
   let inDependencies = false;
+  let blockStart: number | null = null;
+
+  const closeBlock = (end: number) => {
+    if (blockStart === null) return;
+    ranges.push({ start: blockStart, end });
+    blockStart = null;
+  };
 
   for (let i = 0; i < lines.length; i++) {
-    const header = tableHeaderParts(lines[i]);
-    if (header) {
-      inDependencies = header.length === 1 && header[0] === "dependencies";
-      if (
-        header.length === 2 && header[0] === "dependencies" &&
-        header[1] === name
-      ) {
-        let end = i + 1;
-        while (end < lines.length && !lines[end].trim().startsWith("[")) {
-          end++;
-        }
-        return { start: i, end };
-      }
+    const line = lines[i];
+    if (ml) {
+      ml = advanceMl(line, ml);
       continue;
     }
 
-    if (inDependencies && assignmentKey(lines[i]) === name) {
-      return { start: i, end: i + 1 };
+    const header = tableHeaderParts(line);
+    if (header) {
+      closeBlock(i);
+      inDependencies = header.length === 1 && header[0] === "dependencies";
+      if (header[0] === "dependencies" && header[1] === name) {
+        blockStart = i;
+      }
+      ml = advanceMl(line, ml);
+      continue;
     }
+
+    if (blockStart !== null) {
+      ml = advanceMl(line, ml);
+      continue;
+    }
+
+    if (inDependencies) {
+      const assign = readAssignment(line);
+      if (assign && assign.parts[0] === name) {
+        const end = valueEnd(lines, i, assign.eq);
+        ranges.push({ start: i, end });
+        i = end - 1;
+        continue;
+      }
+    }
+
+    ml = advanceMl(line, ml);
   }
 
-  return null;
+  closeBlock(lines.length);
+  return ranges;
 };
 
 /** Collapses blank lines at the removal point only, not elsewhere in the file. */
@@ -339,13 +474,16 @@ export const removeDependencyFromManifest = async (
   name: string,
 ): Promise<void> => {
   const lines = (await Deno.readTextFile(path)).split("\n");
-  const range = findDependencyRange(lines, name);
-  if (!range) {
+  const ranges = dependencyRanges(lines, name);
+  if (ranges.length === 0) {
     throw new InvalidManifest(`dependency '${name}' is not in the manifest`);
   }
 
-  lines.splice(range.start, range.end - range.start);
-  collapseRemovalGap(lines, range.start);
+  for (let i = ranges.length - 1; i >= 0; i--) {
+    const range = ranges[i];
+    lines.splice(range.start, range.end - range.start);
+    collapseRemovalGap(lines, range.start);
+  }
 
   await Deno.writeTextFile(path, `${lines.join("\n").trimEnd()}\n`);
 };

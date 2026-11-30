@@ -48,4 +48,17 @@ describe("findProject", () => {
     assertEquals(fromApp.root, join(tmp, "game"));
     assertEquals(fromApp.mygame, join(tmp, "game", "mygame"));
   });
+
+  it("uses the outer game when a nested directory contains mygame", async () => {
+    await ensureDir(join(tmp, "game", "mygame", "extra", "mygame"));
+
+    const fromExtra = await findProject(
+      join(tmp, "game", "mygame", "extra"),
+    );
+    assertEquals(fromExtra.root, join(tmp, "game"));
+    assertEquals(fromExtra.mygame, join(tmp, "game", "mygame"));
+
+    const fromApp = await findProject(join(tmp, "game", "mygame", "app"));
+    assertEquals(fromApp.root, join(tmp, "game"));
+  });
 });

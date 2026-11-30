@@ -269,4 +269,102 @@ describe("manifest add/remove", () => {
     assertStringIncludes(text, kept);
     assertEquals(text.includes("[dependencies.foo]"), false);
   });
+
+  it("removes dotted keys and leaves the sibling", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies]",
+        'foo.path = "../foo"',
+        'foo.entrypoint = "a.rb"',
+        'bar.path = "../bar"',
+        "",
+      ].join("\n"),
+    );
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+    assertEquals(text.includes("../foo"), false);
+    assertStringIncludes(text, "../bar");
+  });
+
+  it("removes a multiline inline table and leaves bar", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies]",
+        "foo = {",
+        ' path = "../foo"',
+        " }",
+        'bar = { path = "../bar" }',
+        "",
+      ].join("\n"),
+    );
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+    assertEquals(text.includes("../foo"), false);
+    assertStringIncludes(text, 'bar = { path = "../bar" }');
+  });
+
+  it("removes a dependency header and its subtables", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies.foo]",
+        'path = "../foo"',
+        "",
+        "[dependencies.foo.bar]",
+        'path = "../nested"',
+        "",
+        "[dependencies.baz]",
+        'path = "../baz"',
+        "",
+      ].join("\n"),
+    );
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "baz",
+    ]);
+    assertEquals(text.includes("../nested"), false);
+    assertEquals(text.includes("../foo"), false);
+    assertStringIncludes(text, "../baz");
+  });
+
+  it("does not end a block at a header inside a multiline string", async () => {
+    await Deno.writeTextFile(
+      path,
+      [
+        "[dependencies.foo]",
+        'path = """',
+        "../foo",
+        "[note]",
+        '"""',
+        "",
+        "[dependencies.bar]",
+        'path = "../bar"',
+        "",
+      ].join("\n"),
+    );
+
+    await removeDependencyFromManifest(path, "foo");
+
+    const text = await Deno.readTextFile(path);
+    assertEquals(parseManifest(text).dependencies.map((dep) => dep.name), [
+      "bar",
+    ]);
+    assertEquals(text.includes("[note]"), false);
+    assertStringIncludes(text, "../bar");
+  });
 });
