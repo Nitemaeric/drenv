@@ -8,6 +8,8 @@ import {
 } from "@std/assert";
 import { join } from "@std/path";
 
+import { parse } from "@std/toml";
+
 import { InvalidManifest, parseManifest } from "./manifest.ts";
 import {
   addDependencyToManifest,
@@ -758,5 +760,77 @@ describe("manifest add/remove", () => {
     ]);
     assertStringIncludes(kept, "../foo");
     assert(!kept.includes("../bar"), kept);
+  });
+
+  it("keeps the next dependency when its header follows a value on the same line", async () => {
+    const textIn = [
+      "[dependencies.foo]",
+      'path = "../foo" [dependencies.bar]',
+      'path = "../bar"',
+      "",
+    ].join("\n");
+    parse(textIn);
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: { bar: { path: "../bar" } },
+    });
+  });
+
+  it("keeps a later header that shares a line with an earlier header", async () => {
+    const textIn = [
+      '[dependencies.foo] path = "../foo" [dependencies.bar] path = "../bar"',
+      "",
+    ].join("\n");
+    parse(textIn);
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: { bar: { path: "../bar" } },
+    });
+  });
+
+  it("keeps the next dependency when a multiline string closes on that header's line", async () => {
+    const textIn = [
+      "[dependencies.foo]",
+      'path = """',
+      "hello",
+      '""" [dependencies.bar]',
+      'path = "../bar"',
+      "",
+    ].join("\n");
+    parse(textIn);
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: { bar: { path: "../bar" } },
+    });
+  });
+
+  it("does not treat an array element as the dependencies table", async () => {
+    const textIn = [
+      "[package]",
+      "include = [",
+      '  ["dependencies"]',
+      "]",
+      'foo = "keep-this-string"',
+      "",
+      "[dependencies.foo]",
+      'path = "../foo"',
+      "",
+      "[dependencies.bar]",
+      'path = "../bar"',
+      "",
+    ].join("\n");
+    parse(textIn);
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      package: {
+        include: [["dependencies"]],
+        foo: "keep-this-string",
+      },
+      dependencies: { bar: { path: "../bar" } },
+    });
   });
 });

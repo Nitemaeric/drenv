@@ -235,11 +235,15 @@ const readKey = (
   return { value: line.slice(start, i), end: i };
 };
 
-/** Dotted parts of a table header, or null when the line is not one.
- * `[[bin]]` is an array-of-tables header: it ends the current block and is
- * not itself `[dependencies]`. */
-const tableHeaderParts = (line: string): string[] | null => {
-  let i = 0;
+/** Dotted parts of a table header starting at `from`, or null.
+ * `end` is the column after the closing bracket. A key or another header may
+ * follow on the same line. `[[bin]]` ends the current block and is not
+ * `[dependencies]`. */
+const tableHeaderParts = (
+  line: string,
+  from = 0,
+): { parts: string[]; end: number } | null => {
+  let i = from;
   while (isSpace(line[i])) i++;
   if (line[i] !== "[") return null;
   i++;
@@ -261,7 +265,7 @@ const tableHeaderParts = (line: string): string[] | null => {
         const rest = line.slice(i);
         if (!readAssignment(rest) && !tableHeaderParts(rest)) return null;
       }
-      return parts.length > 0 ? parts : null;
+      return parts.length > 0 ? { parts, end: i } : null;
     }
 
     const part = readKey(line, i);
@@ -510,104 +514,94 @@ const dependencyRanges = (lines: string[], name: string): Range[] => {
   let ml: Ml | null = null;
   let inTable = false;
   let inDependencies = false;
-  let blockStart: number | null = null;
+  let blockStart: { line: number; col: number } | null = null;
 
-  const closeBlock = (end: number) => {
+  const closeBlock = (endLine: number, endCol: number) => {
     if (blockStart === null) return;
     ranges.push({
-      startLine: blockStart,
-      startCol: 0,
-      endLine: end,
-      endCol: 0,
+      startLine: blockStart.line,
+      startCol: blockStart.col,
+      endLine,
+      endCol,
     });
     blockStart = null;
   };
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
+  const matchesAssignment = (parts: string[]): boolean => {
+    if (inDependencies && parts[0] === name) return true;
+    // `dependencies.foo.path = ".."` is a root key. @std/toml accepts it,
+    // and it is not under a `[dependencies]` header.
+    return !inTable && parts[0] === "dependencies" && parts[1] === name;
+  };
+
+  let i = 0;
+  let resumeCol = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
     if (ml) {
       ml = advanceMl(line, ml);
+      i++;
+      resumeCol = 0;
       continue;
     }
 
-    // A value can contain a line that looks like a header. `["sprites"]`
-    // inside `include = [` is an array element, not `[sprites]`.
-    if (blockStart !== null) {
-      const assign = readAssignment(line);
-      if (assign) {
-        const end = valueEnd(lines, i, assign.eq);
-        if (end.line > i) i = end.line - 1;
+    let col = resumeCol;
+    resumeCol = 0;
+    let jumped = false;
+    while (col < line.length) {
+      while (isSpace(line[col])) col++;
+      if (col >= line.length || line[col] === "#") break;
+
+      // A value can contain a line that looks like a header. `["sprites"]`
+      // and `["dependencies"]` inside `include = [` are array elements.
+      // Those lines are skipped by `valueEnd`, so a `[` here is a header.
+      if (line[col] === "[") {
+        const header = tableHeaderParts(line, col);
+        if (!header) break;
+        closeBlock(i, col);
+        inTable = true;
+        inDependencies = header.parts.length === 1 &&
+          header.parts[0] === "dependencies";
+        if (
+          header.parts[0] === "dependencies" && header.parts[1] === name
+        ) {
+          blockStart = { line: i, col };
+        }
+        col = header.end;
         continue;
       }
-    }
 
-    const header = tableHeaderParts(line);
-    if (header) {
-      closeBlock(i);
-      inTable = true;
-      inDependencies = header.length === 1 && header[0] === "dependencies";
-      if (header[0] === "dependencies" && header[1] === name) {
-        blockStart = i;
+      const assign = readAssignment(line, col);
+      if (!assign) break;
+      const end = valueEnd(lines, i, assign.eq);
+      if (matchesAssignment(assign.parts)) {
+        ranges.push({
+          startLine: i,
+          startCol: col,
+          endLine: end.line,
+          endCol: end.col,
+        });
       }
-      ml = advanceMl(line, ml);
-      continue;
-    }
-
-    if (blockStart !== null) {
-      ml = advanceMl(line, ml);
-      continue;
-    }
-
-    // `foo = { ... } bar = { ... }` is two dependencies. A match records only
-    // its own span so the other key stays on the line.
-    const pushAssignments = (
-      matches: (parts: string[]) => boolean,
-    ): boolean => {
-      let col = 0;
-      let consumedTo = i;
-      let saw = false;
-      while (col < line.length) {
-        const assign = readAssignment(line, col);
-        if (!assign) break;
-        saw = true;
-        const end = valueEnd(lines, i, assign.eq);
-        if (matches(assign.parts)) {
-          ranges.push({
-            startLine: i,
-            startCol: col,
-            endLine: end.line,
-            endCol: end.col,
-          });
-        }
-        if (end.line > i) {
-          consumedTo = end.line - 1;
-          break;
-        }
+      if (end.line === i) {
         if (end.col <= col) break;
         col = end.col;
+        continue;
       }
-      if (consumedTo > i) i = consumedTo;
-      return saw;
-    };
-
-    if (inDependencies) {
-      if (pushAssignments((parts) => parts[0] === name)) continue;
+      // The value runs onto a later line. A header may share the closing
+      // line (`""" [dependencies.bar]`), so resume there instead of at
+      // column 0.
+      if (end.col > 0) resumeCol = end.col;
+      i = end.line;
+      jumped = true;
+      break;
     }
 
-    // `dependencies.foo.path = ".."` is a root key. @std/toml accepts it, and
-    // it is not under a `[dependencies]` header.
-    if (!inTable) {
-      if (
-        pushAssignments((parts) =>
-          parts[0] === "dependencies" && parts[1] === name
-        )
-      ) continue;
-    }
-
+    if (jumped) continue;
     ml = advanceMl(line, ml);
+    i++;
   }
 
-  closeBlock(lines.length);
+  closeBlock(lines.length, 0);
   return ranges;
 };
 
