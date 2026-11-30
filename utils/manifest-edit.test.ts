@@ -1017,6 +1017,40 @@ describe("manifest add/remove", () => {
     });
   });
 
+  it("keeps a dependency whose name uses a six-digit \\U escape", async () => {
+    const textIn = [
+      "[dependencies.foo]",
+      'path = "../foo"',
+      "",
+      '[dependencies."\\U01F600"]',
+      'path = "../e"',
+      "",
+      '[dependencies."\\U0001F600"]',
+      'path = "../f"',
+      "",
+      '[dependencies."\\u0041"]',
+      'path = "../a"',
+      "",
+    ].join("\n");
+    assertEquals(parse(textIn), {
+      dependencies: {
+        foo: { path: "../foo" },
+        "😀": { path: "../e" },
+        "Ƕ00": { path: "../f" },
+        A: { path: "../a" },
+      },
+    });
+    await Deno.writeTextFile(path, textIn);
+    await removeDependencyFromManifest(path, "foo");
+    assertEquals(parse(await Deno.readTextFile(path)), {
+      dependencies: {
+        "😀": { path: "../e" },
+        "Ƕ00": { path: "../f" },
+        A: { path: "../a" },
+      },
+    });
+  });
+
   it("keeps an array-of-tables header jammed against a bare value", async () => {
     const textIn = [
       "[dependencies.foo]",

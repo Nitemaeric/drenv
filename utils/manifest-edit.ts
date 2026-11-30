@@ -211,10 +211,14 @@ const readQuoted = (
       continue;
     }
     if (n === "u" || n === "U") {
-      const len = n === "u" ? 4 : 8;
+      // `@std/toml` reads `\u` as four hex digits and `\U` as six.
+      // `\U01F600` is U+1F600. Eight digits would swallow the next two.
+      const len = n === "u" ? 4 : 6;
       const hex = line.slice(i + 1, i + 1 + len);
       if (!new RegExp(`^[0-9A-Fa-f]{${len}}$`).test(hex)) return null;
-      value += String.fromCodePoint(Number.parseInt(hex, 16));
+      const code = Number.parseInt(hex, 16);
+      if (code > 0x10ffff) return null;
+      value += String.fromCodePoint(code);
       i += 1 + len;
       continue;
     }
