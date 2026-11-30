@@ -550,6 +550,38 @@ describe("Resolver.methodsOf", () => {
     assertEquals(r.methodsOf("Host2").map((d) => d.name), ["from_baz"]);
   });
 
+  it("inherits the last statement inside the superclass parentheses", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Foo",
+        "  def from_foo",
+        "  end",
+        "end",
+        "class Baz",
+        "  def from_baz",
+        "  end",
+        "end",
+        "class Host < (((Foo))",
+        "::Baz)",
+        "end",
+        "class HostSemi < ((Foo); ::Baz)",
+        "end",
+        "class HostJoin < ((Foo) ::Bar; ::Baz)",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(ws.defs.get("Host")![0].superclass, "::Baz");
+    assertEquals(r.methodsOf("Host").map((d) => d.name), ["from_baz"]);
+    assertEquals(ws.defs.get("HostSemi")![0].superclass, "::Baz");
+    assertEquals(r.methodsOf("HostSemi").map((d) => d.name), ["from_baz"]);
+    assertEquals(ws.defs.get("HostJoin")![0].superclass, "::Baz");
+    assertEquals(r.methodsOf("HostJoin").map((d) => d.name), ["from_baz"]);
+  });
+
   it("mixes in an included module's instance methods (include)", () => {
     const ws = new Workspace(ruby);
     ws.indexFile(

@@ -343,11 +343,16 @@ export const unwrapParens = (node: Node | null | undefined): Node | null => {
 
 /** Constant path text, or null when a segment is a call.
  * `(Game)::Host` is `Game::Host`. `Game::(Host)` is a call, not that path.
- * `(((Foo::Bar)) ::Baz)` keeps the `::Baz` that shares those parentheses. */
+ * `(((Foo::Bar)) ::Baz)` keeps the `::Baz` that shares those parentheses.
+ * `((Foo); ::Baz)` is a statement list, so the value is `::Baz`. */
 export const constantPath = (node: Node | null | undefined): string | null => {
   if (node?.type === "parenthesized_statements" && node.namedChildCount > 1) {
-    const joined = joinSpaced(node.namedChild(0), node.namedChild(1));
-    if (joined) return joined;
+    // A third child is another statement (`(Foo) ::Bar; ::Baz`), not more path.
+    if (node.namedChildCount === 2) {
+      const joined = joinSpaced(node.namedChild(0), node.namedChild(1));
+      if (joined) return joined;
+    }
+    return constantPath(node.namedChild(node.namedChildCount - 1));
   }
   const cur = unwrapParens(node);
   if (!cur) return null;
