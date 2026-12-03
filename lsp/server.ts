@@ -203,11 +203,18 @@ export default async function lsp() {
         // event for it, including deletes — dropping a live overlay would leave
         // hover/completion with empty content until the next didChange.
         if (openUris.has(uri)) continue;
-        if (type === 3) {
+        // A file the scan would not index (a vendored twin, a file outside
+        // the scanned trees) stays out, as it would after a restart.
+        if (
+          type === 3 || !await ctx.ws.wouldScan(uri, roots, indexedRoots)
+        ) {
           ctx.ws.removeFile(uri);
         } else {
           try {
-            ctx.ws.indexFile(uri, await readWatchedFile(fromFileUrl(uri)));
+            ctx.ws.indexFromDisk(
+              uri,
+              await readWatchedFile(fromFileUrl(uri)),
+            );
           } catch {
             ctx.ws.removeFile(uri);
           }
@@ -245,16 +252,20 @@ export default async function lsp() {
     for (const u of openUris) await publishDiagnostics(u);
   };
 
-  // Closing a buffer with an on-disk twin re-reads it (dropping the unsaved
-  // overlay); a buffer with no file on disk is removed entirely — references
-  // scans every fileText entry.
+  // Closing a buffer the scan would index re-reads it from disk (dropping the
+  // unsaved overlay); any other buffer is removed entirely — references scans
+  // every fileText entry, and a vendored twin must not come back.
   const didClose = async (uri: string) => {
     openUris.delete(uri);
     clientUris.delete(uri);
     if (!ctx) return;
+    if (!await ctx.ws.wouldScan(uri, roots, indexedRoots)) {
+      ctx.ws.removeFile(uri);
+      return;
+    }
     try {
       const text = await Deno.readTextFile(fromFileUrl(uri));
-      ctx.ws.indexFile(uri, text);
+      ctx.ws.indexFromDisk(uri, text);
     } catch {
       ctx.ws.removeFile(uri);
     }

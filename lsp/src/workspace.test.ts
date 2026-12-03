@@ -795,6 +795,78 @@ describe("Workspace.scan", () => {
   });
 });
 
+describe("Workspace.wouldScan", () => {
+  it("agrees with scan on what it indexes", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      const write = async (rel: string, text: string) => {
+        const path = join(root, rel);
+        await Deno.mkdir(join(path, ".."), { recursive: true });
+        await Deno.writeTextFile(path, text);
+      };
+      const files: Record<string, boolean> = {
+        "mygame/app/main.rb": true,
+        "mygame/scenes/title.rb": true,
+        "lib/helper.rb": true,
+        "app/thing.rb": true,
+        "mygame/vendor/plugin/plug.rb": true,
+        "vendor/plugin/deep/plug.rb": true,
+        "mygame/vendor/shared/thing.rb": false,
+        "mygame/vendor/loose.rb": false,
+        "mygame/app/vendor/x.rb": false,
+        "scratch/notes.rb": false,
+        "mygame/app/notes.txt": false,
+      };
+      for (const rel of Object.keys(files)) await write(rel, "def x; end\n");
+      const source = join(root, "mygame", "shared-src");
+      await writeLock(
+        join(root, "mygame", "drenv.lock"),
+        lockWith([{ name: "shared", source: "path:./shared-src" }]),
+      );
+      const indexed = new Set([source]);
+      const ws = new Workspace(ruby);
+      await ws.scan([root], indexed);
+      const scanned = new Set(ws.fileUris());
+      for (const [rel, want] of Object.entries(files)) {
+        const uri = canonicalUri(toFileUrl(join(root, rel)).href);
+        assertEquals(scanned.has(uri), want, `scan: ${rel}`);
+        assertEquals(
+          await ws.wouldScan(uri, [root], indexed),
+          want,
+          `wouldScan: ${rel}`,
+        );
+      }
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+
+  it("lets a later scan drop a file indexed from disk that became a twin", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      const path = join(root, "mygame", "vendor", "shared", "thing.rb");
+      await Deno.mkdir(join(root, "mygame", "app"), { recursive: true });
+      const ws = new Workspace(ruby);
+      await ws.scan([root], new Set());
+      // `drenv bundle` writes the package; a watch event indexes it before
+      // the lock names its source.
+      await Deno.mkdir(join(path, ".."), { recursive: true });
+      await Deno.writeTextFile(path, "class Twin\nend\n");
+      ws.indexFromDisk(canonicalUri(toFileUrl(path).href), "class Twin\nend\n");
+      assert(ws.defs.has("Twin"));
+      const source = join(root, "mygame", "shared-src");
+      await writeLock(
+        join(root, "mygame", "drenv.lock"),
+        lockWith([{ name: "shared", source: "path:./shared-src" }]),
+      );
+      await ws.scan([root], new Set([source]));
+      assertFalse(ws.defs.has("Twin"));
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+});
+
 describe("canonicalUri", () => {
   it("gives every client spelling of a file the scan's spelling", () => {
     const scanned = "file:///home/me/my%20game%20(v2)/sp+ace.rb";

@@ -766,6 +766,53 @@ check(
       d.uri.split("/").slice(-3).join("/")
     ).join(" | "),
 );
+
+// Peeking at the twin and closing it, or a watch event for it (what
+// `drenv bundle` causes), must not bring it back into the index.
+const twinUri = toFileUrl(
+  join(mono, "demo", "mygame", "vendor", "thing", "thing.rb"),
+).href;
+const twinAt = {
+  textDocument: { uri: toFileUrl(monoMain).href },
+  position: { line: 2, character: 4 },
+};
+const twinShort = (defs: { uri: string }[] | null) =>
+  (defs ?? []).map((d) => d.uri.split("/").slice(-3).join("/")).join(" | ");
+await monoSession.notify("textDocument/didOpen", {
+  textDocument: {
+    uri: twinUri,
+    languageId: "ruby",
+    version: 1,
+    text: "def source_thing args\nend\n",
+  },
+});
+await monoSession.notify("textDocument/didClose", {
+  textDocument: { uri: twinUri },
+});
+const twinClosed = await monoSession.request("textDocument/definition", twinAt);
+check(
+  "monorepo: closing the vendored twin leaves the lib/ source only",
+  twinClosed?.length === 1 && twinClosed[0].uri.includes("/lib/thing.rb"),
+  twinShort(twinClosed),
+);
+await monoSession.notify("workspace/didChangeWatchedFiles", {
+  changes: [
+    { uri: twinUri, type: 2 },
+    {
+      uri: toFileUrl(join(mono, "demo", "mygame", "drenv.lock")).href,
+      type: 2,
+    },
+  ],
+});
+const twinWatched = await monoSession.request(
+  "textDocument/definition",
+  twinAt,
+);
+check(
+  "monorepo: a watch event for the vendored twin leaves the lib/ source only",
+  twinWatched?.length === 1 && twinWatched[0].uri.includes("/lib/thing.rb"),
+  twinShort(twinWatched),
+);
 await monoSession.close();
 await Deno.remove(mono, { recursive: true }).catch(() => {});
 

@@ -1,9 +1,11 @@
 import {
   dirname,
   fromFileUrl,
+  isAbsolute,
   join,
   relative,
   resolve,
+  SEPARATOR_PATTERN,
   toFileUrl,
 } from "@std/path";
 
@@ -83,6 +85,8 @@ export const canonicalUri = (uri: string): string => {
     return uri;
   }
 };
+
+const SKIP_VENDOR = [/[/\\]vendor[/\\]/];
 
 export class Workspace {
   readonly defs = new Map<string, Def[]>();
@@ -438,7 +442,7 @@ export class Workspace {
   async scan(roots: string[], indexedRoots: Set<string>): Promise<void> {
     // Vendored packages are indexed separately (below) with twin-skips, so the
     // whole-tree walks must exclude them.
-    const skipVendor = [/[/\\]vendor[/\\]/];
+    const skipVendor = SKIP_VENDOR;
     const seen = new Set<string>();
     const skipped = new Set<string>();
     for (const root of roots) {
@@ -479,6 +483,53 @@ export class Workspace {
       if (this.#fileText.has(uri)) next.add(uri);
     }
     this.#scanned = next;
+  }
+
+  /** Indexes a file read from disk outside `scan` (a watch event, a closed
+   * buffer). A later scan drops it like one it found itself. */
+  indexFromDisk(uri: string, text: string): void {
+    this.indexFile(uri, text);
+    this.#scanned.add(uri);
+  }
+
+  /** Whether `scan` would index this file as it is on disk now: a `.rb` in a
+   * scanned tree, outside a vendored twin. Document sync and watch events ask
+   * this before they put a file they read from disk into the index. */
+  async wouldScan(
+    uri: string,
+    roots: string[],
+    indexedRoots: Set<string>,
+  ): Promise<boolean> {
+    let path: string;
+    try {
+      path = fromFileUrl(uri);
+    } catch {
+      return false;
+    }
+    if (!path.endsWith(".rb")) return false;
+    const inside = (dir: string) => {
+      const rel = relative(dir, path);
+      return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)
+        ? rel
+        : null;
+    };
+    for (const root of roots) {
+      for (const sub of ["mygame", "app", "lib"]) {
+        if (
+          inside(join(root, sub)) && !SKIP_VENDOR.some((re) => re.test(path))
+        ) {
+          return true;
+        }
+      }
+      for (const base of [join(root, "mygame"), root]) {
+        const rel = inside(join(base, "vendor"));
+        const parts = rel?.split(SEPARATOR_PATTERN) ?? [];
+        if (parts.length < 2) continue;
+        const skips = await vendorSkips(base, indexedRoots, false);
+        if (!skips.has(parts[0])) return true;
+      }
+    }
+    return false;
   }
 
   /** A previously scanned file is gone, or it sits in a vendor twin this scan
@@ -807,6 +858,7 @@ export const detectWorkspaceEngine = async (
 export const vendorSkips = async (
   base: string,
   indexedRoots: Set<string>,
+  log = true,
 ): Promise<Set<string>> => {
   const skips = new Set<string>();
   const lock = await readLock(join(base, "drenv.lock")).catch(() => null);
@@ -816,6 +868,7 @@ export const vendorSkips = async (
     const source = resolve(base, dep.source.slice("path:".length));
     if (indexedRoots.has(source)) {
       skips.add(dep.name);
+      if (!log) continue;
       console.error(
         `drenv-lsp: '${dep.name}' vendored from workspace source ${source} — indexing the source only`,
       );
