@@ -78,6 +78,8 @@ export class YardRenderer {
     const raises: string[] = [];
     const extras: string[] = [];
     const examples: string[][] = [];
+    const overloads: { signature: string; body: string[] }[] = [];
+    let overload: string[] | null = null;
     let returns = "";
     let example: string[] | null = null;
     let continuation: { arr: string[]; quote: boolean } | null = null;
@@ -102,6 +104,14 @@ export class YardRenderer {
           continue;
         }
         example = null;
+      }
+      // Same extent as `parseYard`: indented lines belong to the overload.
+      if (overload) {
+        if (line.startsWith(" ") || line.trim() === "") {
+          overload.push(line);
+          continue;
+        }
+        overload = null;
       }
 
       const tag = line.match(/^@(\w+)\s*(.*)$/);
@@ -170,6 +180,10 @@ export class YardRenderer {
           extras.push(`> **Deprecated.** ${this.inlineMd(rest)}`);
           continuation = { arr: extras, quote: true };
           break;
+        case "overload":
+          overload = [];
+          overloads.push({ signature: rest.trim(), body: overload });
+          break;
         case "see":
           extras.push(this.#seeLink(rest, container));
           break;
@@ -181,6 +195,11 @@ export class YardRenderer {
     const sections = [intro.join("\n").trim()];
     if (params.length) sections.push(`**Parameters**\n${params.join("\n")}`);
     if (returns) sections.push(`**Returns** ${returns}`);
+    for (const { signature, body } of overloads) {
+      const title = signature ? ` \`${signature}\`` : "";
+      const own = this.render(dedent(body), container);
+      sections.push(`**Overload**${title}${own ? `\n\n${own}` : ""}`);
+    }
     if (yields.length) sections.push(yields.join("\n"));
     if (raises.length) {
       sections.push(raises.map((r) => `**Raises** ${r}`).join("\n\n"));
@@ -230,6 +249,14 @@ const normType = (type: string): string =>
     .trim()
     .replace(/([<{\[(]) /g, "$1")
     .replace(/ ([>}\])])/g, "$1");
+
+/** Strips the indent every non-blank line shares. */
+const dedent = (lines: string[]): string => {
+  const indents = lines.filter((l) => l.trim() !== "")
+    .map((l) => l.length - l.trimStart().length);
+  const cut = indents.length ? Math.min(...indents) : 0;
+  return lines.map((l) => l.slice(cut)).join("\n");
+};
 
 const bareParam = (name: string): string => name.replace(/^[&*]+/, "") || name;
 

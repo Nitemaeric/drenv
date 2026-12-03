@@ -58,7 +58,8 @@ Show every method the engine or the project can actually reach.
 - [x] Leading comments rendered as markdown, with RDoc `+code+`. `shipped`
 - [x] YARD rendered on hover: `@param`, `@return`, `@yield`, `@yieldparam`,
       `@yieldreturn`, `@raise`, `@note`, `@deprecated`, `@see`, `@example`.
-      Constant paths link when the workspace defines them. `shipped`
+      Constant paths link when the workspace defines them. Each `@overload`
+      renders as its own signature with its own tags. `shipped`
 - [x] A parameter hover shows its `@param` line. `shipped`
 - [x] `@overload` is a set of signatures, chosen by argument count. `shipped`
 - [x] `@!method` / `@!attribute` carry their own doc. `shipped`

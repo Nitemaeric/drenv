@@ -165,6 +165,58 @@ describe("YardRenderer.render — tags", () => {
   });
 });
 
+describe("YardRenderer.render — @overload", () => {
+  const y = () => new YardRenderer(new StubResolver({ Animation: anim }));
+
+  it("renders each overload as a signature with its own tags", () => {
+    const out = y().render(
+      [
+        "Moves.",
+        "@overload move(x, y)",
+        "  @param x [Integer] across",
+        "    from the left",
+        "  @param y [Integer]",
+        "  @return [void]",
+        "@overload move(anim)",
+        "  Follows an animation.",
+        "",
+        "  @param anim [Animation]",
+        "@note Either way.",
+      ].join("\n"),
+    );
+    assertEquals(
+      out,
+      "Moves.\n\n" +
+        "**Overload** `move(x, y)`\n\n" +
+        "**Parameters**\n" +
+        "- `x` (`Integer`) — across from the left\n" +
+        "- `y` (`Integer`)\n\n" +
+        "**Returns** (`void`) \n\n" +
+        "**Overload** `move(anim)`\n\n" +
+        "Follows an animation.\n\n" +
+        "**Parameters**\n" +
+        "- `anim` ([`Animation`](file:///animation.rb#L5))\n\n" +
+        "> **Note:** Either way.",
+    );
+  });
+
+  it("keeps the method's own tags apart from a bare overload", () => {
+    assertEquals(
+      y().render("@param a [Integer]\n@overload go()\n@return [Boolean]"),
+      "**Parameters**\n- `a` (`Integer`)\n\n" +
+        "**Returns** (`Boolean`) \n\n" +
+        "**Overload** `go()`",
+    );
+  });
+
+  it("keeps an example inside its overload", () => {
+    assertEquals(
+      y().render("@overload go(n)\n  @example\n    go 1\nAfter."),
+      "After.\n\n**Overload** `go(n)`\n\n```ruby\ngo 1\n```",
+    );
+  });
+});
+
 describe("YardRenderer.render — indented continuations", () => {
   it("joins a @param continuation inline (no blockquote)", () => {
     const y = new YardRenderer(new StubResolver());

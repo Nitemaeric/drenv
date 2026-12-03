@@ -251,7 +251,8 @@ export class YardRenderer {
 Behavior extracted verbatim: `@param`/`@return`/`@yield`/`@yieldparam`/
 `@yieldreturn`/`@raise`/`@note`/`@deprecated`/`@see`/`@example`, unknown-tag
 italics, indented continuations (blockquote-aware), RDoc `+code+` → backticks,
-namespace-relative constant links (`renderType`, `seeLink`).
+namespace-relative constant links (`renderType`, `seeLink`). Lines indented
+under `@overload` render as that overload's own block.
 
 To match the spike, `server.ts` does NOT call `clear()` on reindex — the render
 cache persists for the process lifetime (cached constant links may go stale
