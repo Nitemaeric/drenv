@@ -77,7 +77,11 @@ Show every method the engine or the project can actually reach.
 - [x] User methods. A method with no own or inherited `@param` / `@return` stays
       quiet. Engine signatures stay exact. `shipped`
 - [x] `@param` names and types on that signature. `shipped`
-- [x] `@overload` picked by argument count when one variant fits. Zero or
+- [x] Bare calls and `self.` calls: the method `self` reaches in the enclosing
+      class chain, then a top-level def. `shipped`
+- [x] Help ends at the closing paren. An enclosing call takes over. `shipped`
+- [x] `@overload` picked by argument count when one variant fits. Past the last
+      comma, the variant must have room for the argument being typed. Zero or
       several fits stay quiet. `shipped`
 
 ## Navigation
@@ -164,7 +168,8 @@ In:
 - `@!method` and `@!attribute` become definitions: completion, hover, and
   definition.
 - `@overload` supplies signature help when the argument count selects one
-  variant. When it does not, signature help stays quiet.
+  variant. A cursor past the last comma counts the argument being typed. When no
+  single variant is selected, signature help stays quiet.
 - A method with no `@param` or `@return` inherits them from the nearest ancestor
   method of the same name and the same singleton bit.
 - `Factory.` lists singleton methods (own, inherited, `extend`). `class << self`

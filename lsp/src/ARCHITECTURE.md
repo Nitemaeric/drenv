@@ -357,7 +357,11 @@ perf hints are all version-independent and keep firing with an empty engine.
   local narrowing (method-scoped references), context narrowing, plain
   `{uri, range}` payloads (strip Def extras).
 - `signature.ts`: `signatureHelp(ctx, uri, pos)` — tree-based active param for
-  engine methods and for user methods.
+  engine methods and for user methods. The call is the innermost one the cursor
+  is still inside: past a closing `)` the enclosing call takes over. A
+  receiver-less call and `self.x` resolve like a call on `self` (enclosing class
+  chain on the instance or singleton side, then a top-level def). An `@overload`
+  is chosen for the argument being typed, not only the ones written.
 - `diagnostics.ts`: `diagnostics(ctx, uri): unknown[]` — syntax errors,
   validity, arity, kwargs, duck shapes, perf hints. Validity/arity/kwargs/shape
   fire only when both `engine.validityReceivers.has(recv)` AND `engine.api` has
