@@ -1,17 +1,30 @@
 // Scripted LSP client for the spike: drives a server binary over stdio and
-// asserts the core surface works. Usage:
+// asserts the core surface works. Usage, from the repo root:
 //   deno run -A lsp/client-test.ts <command> [args...]
 // e.g. deno run -A lsp/client-test.ts deno run -A main.ts lsp
 //      deno run -A lsp/client-test.ts ./builds/drenv lsp
 import { ensureDir } from "@std/fs";
 import { join } from "@std/path";
-import { toFileUrl } from "@std/path";
+import { resolve, toFileUrl } from "@std/path";
 
-const [cmd, ...args] = Deno.args;
-if (!cmd) {
+const [command, ...commandArgs] = Deno.args;
+if (!command) {
   console.error("usage: client-test.ts <server command...>");
   Deno.exit(2);
 }
+
+// The server runs inside a temp project, so paths written relative to this
+// directory are resolved first. A bare command name stays a PATH lookup.
+const isScript = (arg: string): boolean => {
+  if (arg.startsWith("-") || !/[\\/]|\.[cm]?[jt]sx?$/.test(arg)) return false;
+  try {
+    return Deno.statSync(arg).isFile;
+  } catch {
+    return false;
+  }
+};
+const cmd = /[\\/]/.test(command) ? resolve(command) : command;
+const args = commandArgs.map((arg) => isScript(arg) ? resolve(arg) : arg);
 
 // --- fixture project ---------------------------------------------------------
 

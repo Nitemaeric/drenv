@@ -274,7 +274,7 @@ Files: `lsp/server.ts` (server), `lsp/client-test.ts` (scripted protocol client
 
 - Branch: `main` — modular server (`lsp/src/*`), client tests, Zed + VS Code
   extensions, this plan.
-- 65/65 scripted checks
+- 65/65 scripted checks, from the repo root
   (`deno run -A lsp/client-test.ts deno run -A main.ts lsp`).
 - Binary cost: +~2.2 MB WASM (74 MB total). Parse: ~7 ms/file. Engine index
   build: sub-second (uncached).
