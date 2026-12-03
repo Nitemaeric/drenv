@@ -45,7 +45,9 @@ export const definition = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
     }
   }
 
-  const found = ws.defs.get(word) ?? [];
+  const found = (ws.defs.get(word) ?? []).filter((d) =>
+    !resolver.outOfReach(uri, node, d)
+  );
 
   let narrowed = found;
   if (found.length > 1) {

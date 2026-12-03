@@ -525,6 +525,37 @@ describe("signatureHelp — calls on self, closed calls, overloads", () => {
     assertEquals(sig("missing"), null);
   });
 
+  it("does not sign a module's singleton method through extend or include", () => {
+    const sig = fresh(
+      "mixin.rb",
+      [
+        "module Walk",
+        "  # @param a [Integer]",
+        "  def self.helper(a, b); end",
+        "end",
+        "class Base",
+        "  # @param a [Integer]",
+        "  def self.create(a, b); end",
+        "end",
+        "class Kid < Base",
+        "  extend Walk",
+        "  include Walk",
+        "  def run; helper(1, «bare»); end",
+        "end",
+        "Kid.helper(1, «extended»)",
+        "Kid.new.helper(1, «included»)",
+        "Walk.helper(1, «own»)",
+        "Kid.create(1, «inherited»)",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(sig("bare"), null);
+    assertEquals(sig("extended"), null);
+    assertEquals(sig("included"), null);
+    assertEquals(sig("own"), "Walk.helper(a: Integer, b) @1");
+    assertEquals(sig("inherited"), "Kid.create(a: Integer, b) @1");
+  });
+
   it("ends at the closing paren and hands over to the enclosing call", () => {
     const sig = fresh(
       "closed.rb",

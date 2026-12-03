@@ -297,6 +297,52 @@ describe("hover — receiver-typed method (one hop)", () => {
     assertStringIncludes(inst, "**Talk#walk**");
   });
 
+  it("keeps a module's own singleton methods off a class that mixes it in", () => {
+    // Ruby: `extend Walk` gives Kid Walk's instance methods (Kid.walk), not
+    // Walk.helper; `include Walk` does not give Kid.new.helper. A
+    // superclass's singleton methods are inherited (Kid.create).
+    const src = [
+      "module Walk", // 0
+      "  def self.helper(a); end", // 1
+      "  def walk; end", // 2
+      "  def self.other; helper(1); end", // 3
+      "end", // 4
+      "class Base", // 5
+      "  def self.create; end", // 6
+      "end", // 7
+      "class Kid < Base", // 8
+      "  extend Walk", // 9
+      "  include Walk", // 10
+      "  def run; helper(1); end", // 11
+      "end", // 12
+      "Kid.helper(1)", // 13
+      "Kid.new.helper(1)", // 14
+      "Walk.helper(1)", // 15
+      "Kid.create", // 16
+      "Kid.walk", // 17
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "kid.rb": src });
+    const show = (line: number, needle: string) =>
+      value(hover(ctx, uri("kid.rb"), at(src, needle, line)));
+    const jump = (line: number, needle: string) =>
+      definition(ctx, uri("kid.rb"), at(src, needle, line)).map((l) =>
+        l.range.start.line
+      );
+    for (const line of [11, 13, 14]) {
+      assertEquals(show(line, "helper"), "", `hover line ${line}`);
+      assertEquals(jump(line, "helper"), [], `definition line ${line}`);
+    }
+    assertStringIncludes(show(15, "helper"), "**Walk.helper**");
+    assertEquals(jump(15, "helper"), [1]);
+    assertStringIncludes(show(3, "helper"), "**Walk.helper**");
+    assertEquals(jump(3, "helper"), [1]);
+    assertStringIncludes(show(16, "create"), "**Base.create**");
+    assertEquals(jump(16, "create"), [6]);
+    assertStringIncludes(show(17, "walk"), "**Walk#walk**");
+    assertEquals(jump(17, "walk"), [2]);
+  });
+
   it("pins Animation.play to the class method when both defs exist", () => {
     const src = [
       "class Animation",

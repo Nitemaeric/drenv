@@ -103,6 +103,10 @@ Show every method the engine or the project can actually reach.
 - [x] A call on a typed or constant receiver jumps to the one override Ruby
       calls, the same def hover names: `include`s before the superclass, and
       `extend` for `Kid.walk`. `shipped`
+- [x] A module's `def self.helper` stays on the module: `Kid.helper` through
+      `extend Walk` and `Kid.new.helper` through `include Walk` hover, jump,
+      complete and sign nothing. A superclass's `Kid.create` still does.
+      `shipped`
 - [x] References. Locals and parameters stay inside the method. `name`, `name?`,
       `name!`, and `name=` stay apart. An operator method lists its definitions
       and the syntax that calls it. `shipped`

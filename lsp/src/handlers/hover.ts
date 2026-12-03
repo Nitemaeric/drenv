@@ -207,8 +207,11 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     }
   }
 
-  // Workspace definition?
-  const found = ws.defs.get(word);
+  // Workspace definition? Not one the call cannot reach (`Kid.helper` is not
+  // the `def self.helper` of a module `Kid` extends).
+  const found = ws.defs.get(word)?.filter((f) =>
+    !resolver.outOfReach(uri, nodeAt, f)
+  );
   if (found?.length) {
     const rel = (u: string) => fromFileUrl(u).split("/").slice(-2).join("/");
     const qualified = (f: Def) => qualifiedName(f, word);

@@ -932,6 +932,30 @@ export class Resolver implements ConstResolver {
       : this.nearestMethods(at.cls, name, !at.singleton);
   }
 
+  /** A module's `def self.x` is answered only by that module: `extend` and
+   * `include` hand on its instance methods, never these. True when the call
+   * of `def` at `node` (`recv.x`, `self.x` or a bare `x`) cannot reach it, so
+   * a word match must not stand in for dispatch. A receiver that does not
+   * type keeps it. */
+  outOfReach(uri: string, node: Node | null | undefined, def: Def): boolean {
+    if (!node || !def.singleton || !def.container) return false;
+    if (this.namespaceIndex().get(def.container)?.kind !== "module") {
+      return false;
+    }
+    if (node.type !== "identifier") return false;
+    const call = node.parent?.type === "call" &&
+        node.parent.childForFieldName("method")?.id === node.id
+      ? node.parent
+      : null;
+    const recv = unwrapParens(call?.childForFieldName("receiver") ?? null);
+    if (call && recv && recv.type !== "self") {
+      const at = this.receiverClass(uri, recv);
+      return !!at && !(at.singleton && at.cls === def.container);
+    }
+    // `x` or `self.x`: only code in the module itself has it as `self`.
+    return this.enclosingNamespace(node) !== def.container;
+  }
+
   /** `@param` type for `param`, and the namespace of the method that wrote it.
    * The def's own tag wins, even with no type. Otherwise the nearest ancestor
    * method of the same name and singleton bit. Match is by parameter name. */

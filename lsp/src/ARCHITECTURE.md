@@ -304,6 +304,11 @@ export class Resolver implements ConstResolver {
    * both read this, so they name the same override (`extend` before the
    * superclass for `Kid.walk`). */
   callTargets(uri: string, recv: Node, name: string): Def[];
+  /** A module's `def self.x` that the call at `node` cannot reach: only the
+   * module itself answers to it, never a class that `extend`s or `include`s
+   * it. Hover and definition drop these from their word-match fallback, as
+   * completion and signature help already do. */
+  outOfReach(uri: string, node: Node | null | undefined, def: Def): boolean;
   /** Bare-call candidate ranking: enclosing class + its ancestry (superclass
    * chain and includes), then same-file; null when no tier hits. */
   contextCandidates(uri: string, pos: Pos, found: Def[]): Def[] | null;
