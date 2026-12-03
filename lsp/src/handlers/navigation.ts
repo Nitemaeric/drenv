@@ -1,5 +1,5 @@
 import { nodeRange } from "../analyze.ts";
-import { constantPath, unwrapParens } from "../resolve.ts";
+import { constantPath } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Def, Loc, Pos, Range } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
