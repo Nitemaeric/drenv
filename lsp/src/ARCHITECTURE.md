@@ -326,7 +326,9 @@ perf hints are all version-independent and keep firing with an empty engine.
   Order matters — preserve the spike's branch order.
 - `navigation.ts`: `definition(ctx, uri, pos)`, `references(ctx, uri, pos)` —
   local narrowing (method-scoped references), context narrowing, plain
-  `{uri, range}` payloads (strip Def extras).
+  `{uri, range}` payloads (strip Def extras). References match the word as text,
+  with `name`, `name?`, `name!`, and `name=` distinct; setters (`name=`) and
+  operator methods are read from the tree (definitions and calling syntax).
 - `signature.ts`: `signatureHelp(ctx, uri, pos)` — tree-based active param for
   engine methods and for user methods.
 - `diagnostics.ts`: `diagnostics(ctx, uri): unknown[]` — syntax errors,

@@ -84,7 +84,9 @@ Show every method the engine or the project can actually reach.
       parameters. `shipped`
 - [x] `Factory.build` jumps to `def self.build` when the name is unique.
       `shipped`
-- [x] References. Locals and parameters stay inside the method. `shipped`
+- [x] References. Locals and parameters stay inside the method. `name`, `name?`,
+      `name!`, and `name=` stay apart. An operator method lists its definitions
+      and the syntax that calls it. `shipped`
 - [ ] References match the word, not the resolution. Accepted until a semantic
       pass is cheaper than the false positives it removes. `partial`
 - [ ] Workspace symbol search. `later` (ruby-lsp, Solargraph, Sorbet)

@@ -625,3 +625,142 @@ describe("references", () => {
     assertEquals(references(ctx, uri("a.rb"), { line: 4, character: 0 }), []);
   });
 });
+
+describe("references — names and operators", () => {
+  /** `line:start-end` of every reference to `needle` on `line`. */
+  const refs = (ctx: Ctx, src: string, needle: string, line: number) =>
+    references(ctx, uri("r.rb"), {
+      line,
+      character: src.split("\n")[line].indexOf(needle),
+    }).map((l) =>
+      `${l.range.start.line}:${l.range.start.character}-${l.range.end.character}`
+    );
+  const lines = (out: string[]) => out.map((s) => Number(s.split(":")[0]));
+  const check = (src: string, needle: string, line: number) =>
+    lines(refs(ctxOf({ "r.rb": src }), src, needle, line));
+
+  const NAMES = [
+    "class N", // 0
+    "  def name; end", // 1
+    "  def name?; end", // 2
+    "  def name!; end", // 3
+    "  def name=(v); end", // 4
+    "end", // 5
+    "n.name", // 6
+    "n.name?", // 7
+    "n.name!", // 8
+    "n.name = 1", // 9
+    "n.name=(2)", // 10
+    "n.name += 1", // 11
+    "n.name, other = 1, 2", // 12
+    "send(:name=, 3)", // 13
+    "n.name!=n", // 14
+  ].join("\n");
+
+  it("keeps name, name?, name! and name= apart", () => {
+    assertEquals(check(NAMES, "name", 1), [1, 6, 11, 14]);
+    assertEquals(check(NAMES, "name?", 2), [2, 7]);
+    assertEquals(check(NAMES, "name!", 3), [3, 8]);
+    for (const line of [4, 9, 10, 12, 13]) {
+      assertEquals(check(NAMES, "name", line), [4, 9, 10, 11, 12, 13]);
+    }
+    // `n.name!=n` is `!=`, so the cursor on it names `name`.
+    assertEquals(check(NAMES, "name", 14), [1, 6, 11, 14]);
+  });
+
+  it("counts attr_writer and attr_accessor as definitions of name=", () => {
+    const src = [
+      "class A", // 0
+      "  attr_reader :hp", // 1
+      "  attr_writer :hp", // 2
+      "  attr_accessor :hp", // 3
+      "end", // 4
+      "a.hp = 1", // 5
+    ].join("\n");
+    assertEquals(check(src, "hp", 5), [2, 3, 5]);
+  });
+
+  it("keeps an unspaced assignment as a use of a local", () => {
+    const src = "def go\n  total=0\n  total!=1\n  total\nend\n";
+    assertEquals(check(src, "total", 3), [1, 2, 3]);
+  });
+
+  it("matches a global exactly, punctuation included", () => {
+    const src = "$score = 1\n$scores = 2\nputs $score\nputs $!, $!\n";
+    assertEquals(check(src, "score", 0), [0, 2]);
+    assertEquals(check(src, "!", 3), [3, 3]);
+  });
+
+  const OPS = [
+    "class V", // 0
+    "  def +(o); end", // 1
+    "  def -(o); end", // 2
+    "  def -@; end", // 3
+    "  def |(o); end", // 4
+    "  def [](i); end", // 5
+    "  def []=(i, v); end", // 6
+    "  def <=>(o); end", // 7
+    "  def ==(o); end", // 8
+    "  def !; end", // 9
+    "  def *(o); end", // 10
+    "  alias plus +", // 11
+    "end", // 12
+    "a + b # + in a comment", // 13
+    "a.+(b)", // 14
+    "a += 1", // 15
+    "[1].inject(:+)", // 16
+    "each { |x| x | 1 }", // 17
+    "a - -b", // 18
+    "a -= -1", // 19
+    "a[0]", // 20
+    "a[0] = 1", // 21
+    "a[0] += 1", // 22
+    "a <=> b", // 23
+    "a == b || a === b", // 24
+    "!a && not_this", // 25
+    "puts(*a, a * b, a ** b)", // 26
+    'x = "+ | [] <=>"', // 27
+  ].join("\n");
+
+  it("finds an operator's definitions and call sites only", () => {
+    assertEquals(check(OPS, "+", 1), [1, 11, 13, 14, 15, 16, 22]);
+    assertEquals(check(OPS, "|", 4), [4, 17]);
+    assertEquals(check(OPS, "<=>", 7), [7, 23]);
+    assertEquals(check(OPS, "==", 8), [8, 24]);
+    assertEquals(check(OPS, "!", 9), [9, 25]);
+    assertEquals(check(OPS, "*", 10), [10, 26]);
+    assertEquals(check(OPS, "[]", 5), [5, 20, 22]);
+    assertEquals(check(OPS, "[]=", 6), [6, 21, 22]);
+  });
+
+  it("separates binary minus from unary minus", () => {
+    assertEquals(check(OPS, "-", 2), [2, 18, 19]);
+    assertEquals(check(OPS, "-@", 3), [3, 18]);
+    assertEquals(check(OPS, "-b", 18), [3, 18]);
+  });
+
+  it("ranges each operator hit over the operator", () => {
+    const ctx = ctxOf({ "r.rb": OPS });
+    const out = refs(ctx, OPS, "+", 1);
+    assertEquals(out, [
+      "1:6-7",
+      "11:13-14",
+      "13:2-3",
+      "14:2-3",
+      "15:2-3",
+      "16:12-13",
+      "22:5-6",
+    ]);
+  });
+
+  it("returns nothing for control-flow operators", () => {
+    assertEquals(check(OPS, "||", 24), []);
+    assertEquals(check(OPS, "&&", 25), []);
+  });
+
+  it("does not count empty? as a reference to empty", () => {
+    const src = "def empty; end\ndef empty?; end\nempty\nempty?\n";
+    assertEquals(check(src, "empty", 2), [0, 2]);
+    assertEquals(check(src, "empty", 3), [1, 3]);
+  });
+});
