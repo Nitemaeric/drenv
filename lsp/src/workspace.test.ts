@@ -618,6 +618,38 @@ describe("vendorSkips", () => {
   });
 });
 
+describe("Workspace.indexFile when the parser throws", () => {
+  it("keeps text, tree and defs in step, and recovers on the next parse", () => {
+    const ws = new Workspace(ruby);
+    const uri = "file:///p/main.rb";
+    const good = ws.indexFile(uri, "def ok; end\n");
+    assert(ws.defs.has("ok"));
+    assertEquals(ws.parseError(uri), undefined);
+
+    // The parser throws on a heredoc identifier this long.
+    const id = "A".repeat(300);
+    const bad = `def gone; end\nX = <<~${id}\n  hi\n${id}\n`;
+    ws.indexFile(uri, bad);
+    assertEquals(ws.fileText(uri), bad);
+    const tree = ws.fileTree(uri)!;
+    // A blank tree, not the last good one read against the new text.
+    assert(tree !== good);
+    assertEquals(tree.rootNode.namedChildCount, 0);
+    assertFalse(ws.defs.has("ok"));
+    assertFalse(ws.defs.has("gone"));
+    assert(ws.parseError(uri));
+
+    ws.indexFile(uri, "def back; end\n");
+    assertEquals(ws.parseError(uri), undefined);
+    assert(ws.defs.has("back"));
+    assertEquals(ws.fileTree(uri)!.rootNode.text, "def back; end\n");
+
+    ws.indexFile(uri, bad);
+    ws.removeFile(uri);
+    assertEquals(ws.parseError(uri), undefined);
+  });
+});
+
 describe("Workspace.scan", () => {
   it("indexes app/lib and vendored packages, skipping twins", async () => {
     const root = await Deno.makeTempDir();

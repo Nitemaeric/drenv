@@ -101,6 +101,8 @@ export class Workspace {
   #declaredSuper = new WeakMap<Def, string>();
   /** Uris `scan` indexed. A later scan drops one that was deleted or skipped. */
   #scanned = new Set<string>();
+  /** Uris whose last text the parser threw on, with the error. */
+  #parseErrors = new Map<string, string>();
 
   constructor(ruby: Ruby) {
     this.#ruby = ruby;
@@ -118,6 +120,12 @@ export class Workspace {
     return this.#fileText.keys();
   }
 
+  /** Set while the file's current text is one the parser throws on; its tree
+   * is then blank and it has no defs. */
+  parseError(uri: string): string | undefined {
+    return this.#parseErrors.get(uri);
+  }
+
   /** `@type` attached to the assignment on this line, if the comment names it
    * or names no variable. */
   typeTag(uri: string, line: number): { name?: string; type: string } | null {
@@ -127,7 +135,18 @@ export class Workspace {
   indexFile(uri: string, text: string): Tree {
     this.generation++;
     this.#fileText.set(uri, text);
-    const tree = this.#ruby.parse(text);
+    let tree: Tree;
+    try {
+      tree = this.#ruby.parse(text);
+      this.#parseErrors.delete(uri);
+    } catch (error) {
+      // Text, tree and defs must stay in step: index a blank text of the same
+      // shape, so the file has no defs and every position in it is valid.
+      console.error(`drenv-lsp: could not parse ${uri}:`, error);
+      this.#parseErrors.set(uri, String(error));
+      text = text.replace(/[^\r\n]/g, " ");
+      tree = this.#ruby.parse(text);
+    }
     this.#fileTree.set(uri, tree);
     const lines = text.split("\n");
 
@@ -437,6 +456,7 @@ export class Workspace {
     this.#dropDefs(uri);
     this.#fileText.delete(uri);
     this.#fileTree.delete(uri);
+    this.#parseErrors.delete(uri);
   }
 
   async scan(roots: string[], indexedRoots: Set<string>): Promise<void> {
@@ -740,7 +760,7 @@ export class Workspace {
   }
 
   /** A missing or unreadable directory, or a `.rb` that cannot be read or
-   * indexed (an editor lock symlink, a parser failure), skips only itself. */
+   * indexed (an editor lock symlink), skips only itself. */
   async #indexTree(
     dir: string,
     seen: Set<string>,

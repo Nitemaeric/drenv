@@ -161,8 +161,12 @@ export class Workspace {
   /** The spike's indexFile visitor: containers, method/class/module defs,
    * attr_reader/writer/accessor symbol defs, superclass capture, `include`/
    * `extend` module-name capture on the enclosing namespace, line-walk docAbove
-   * (comments are NOT reliable tree siblings). */
+   * (comments are NOT reliable tree siblings). If the parser throws, the text
+   * is still stored, the tree is that of a blank text of the same lines, the
+   * file has no defs, and `parseError(uri)` is set until a parse succeeds;
+   * diagnostics then report only that the file cannot be parsed. */
   indexFile(uri: string, text: string): Tree;
+  parseError(uri: string): string | undefined;
   /** Drops `fileText`/`fileTree` for `uri` and bumps `generation`. New
    * behavior (no spike caller): used by didClose and watch events for a file
    * that is gone or that `wouldScan` rejects — see server.ts. */
@@ -182,7 +186,7 @@ export class Workspace {
    * plus a top-level `app`/`lib`, excluding `vendor/`; then the vendored
    * packages under `<root>/mygame/vendor` and `<root>/vendor`, skipping twins
    * computed per vendor base (missing dirs are swallowed; an unreadable dir or
-   * an unreadable/unparseable file skips only itself). `fileText`/
+   * file skips only itself). `fileText`/
    * `fileTree` cover every scanned on-disk file, not just open buffers.
    * `indexedRoots` is the `resolve()`-normalized set of all indexed roots — it
    * must include the workspace root passed to the server plus every detected

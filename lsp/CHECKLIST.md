@@ -98,6 +98,8 @@ Show every method the engine or the project can actually reach.
 Warn only where the server owns the whole surface.
 
 - [x] Syntax errors from the tree. `shipped`
+- [x] A file the parser throws on gets one error and no defs, not a stale tree.
+      `shipped`
 - [x] Unknown method, arity, keywords, and duck shapes for `Geometry` and
       `Easing` only. `shipped`
 - [x] Performance hints from the engine guide, at Information. `shipped`
