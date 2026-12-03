@@ -170,6 +170,20 @@ const literalSplatHash = (node: Node): Node | null => {
 export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return [];
+  if (ctx.ws.parseError(uri) !== undefined) {
+    // The tree is blank (see Workspace.indexFile); nothing else to check.
+    return [{
+      range: {
+        start: { line: 0, character: 0 },
+        end: { line: 0, character: 0 },
+      },
+      severity: 1,
+      source: "drenv",
+      message:
+        "the Ruby parser cannot read this file (an over-long heredoc name?); " +
+        "it has no definitions, hover or completion until it parses",
+    }];
+  }
   const out: unknown[] = [];
   const severityAt: SeverityAt = tickReachability(ctx.ws);
 

@@ -187,18 +187,36 @@ export class Workspace {
   fileTree(uri: string): Tree | undefined;
   fileUris(): Iterable<string>;
   /** The spike's indexFile visitor: containers, method/class/module defs,
+   * value constants (`MAX = 3`, `A, B = …`, `X ||= …` in a namespace body or
+   * at top level; kind `constant`, resolved like a class by `resolveConst`),
    * attr_reader/writer/accessor symbol defs, superclass capture, `include`/
    * `extend` module-name capture on the enclosing namespace, line-walk docAbove
-   * (comments are NOT reliable tree siblings). */
+   * (comments are NOT reliable tree siblings). If the parser throws, the text
+   * is still stored, the tree is that of a blank text of the same lines, the
+   * file has no defs, and `parseError(uri)` is set until a parse succeeds;
+   * diagnostics then report only that the file cannot be parsed. */
   indexFile(uri: string, text: string): Tree;
+  parseError(uri: string): string | undefined;
   /** Drops `fileText`/`fileTree` for `uri` and bumps `generation`. New
-   * behavior (no spike caller): used by didClose only for buffers with no
-   * on-disk copy — see server.ts. */
+   * behavior (no spike caller): used by didClose and watch events for a file
+   * that is gone or that `wouldScan` rejects — see server.ts. */
   removeFile(uri: string): void;
+  /** Whether `scan` would index this uri as the disk stands now (a `.rb` in a
+   * scanned tree, not in a vendored twin). didClose and watch events ask it
+   * before re-reading a file, so a closed or rewritten twin stays out. */
+  wouldScan(
+    uri: string,
+    roots: string[],
+    indexedRoots: Set<string>,
+  ): Promise<boolean>;
+  /** `indexFile` for a file read from disk outside `scan`; a later scan drops
+   * it like one it found itself (deleted, or now in a skipped twin). */
+  indexFromDisk(uri: string, text: string): void;
   /** Indexes all `.rb` under each root's `mygame/` (app/, lib/, or any layout)
    * plus a top-level `app`/`lib`, excluding `vendor/`; then the vendored
    * packages under `<root>/mygame/vendor` and `<root>/vendor`, skipping twins
-   * computed per vendor base (missing dirs are swallowed). `fileText`/
+   * computed per vendor base (missing dirs are swallowed; an unreadable dir or
+   * file skips only itself). `fileText`/
    * `fileTree` cover every scanned on-disk file, not just open buffers.
    * `indexedRoots` is the `resolve()`-normalized set of all indexed roots — it
    * must include the workspace root passed to the server plus every detected
@@ -421,14 +439,21 @@ inside the `initialize` handler (they need `rootUri`/`rootPath`); `Ruby.init` is
 the only pre-loop setup. With no project markers the server goes dormant:
 respond with empty `capabilities` and a `serverInfo.version` whose string
 contains `"dormant"` (client-test asserts on it). didOpen/didChange reindex +
-publish diagnostics. didClose (new behavior, not in the spike) re-reads the uri
-from disk and re-indexes it if it still exists, calling `removeFile` only for
-buffers with no on-disk twin — closing a still-on-disk file must not drop its
-defs or `fileText` (references scans every `fileText` entry). **Every request/
-notification is wrapped in try/catch: a handler failure logs to stderr and
-answers `null` (never an LSP error object) — it must never kill the server.**
-Unknown methods: respond `null` to requests, ignore notifications. Preserve the
-spike's initialize response shape.
+publish diagnostics for a Ruby document only (`languageId` `ruby` or a `.rb`
+path); any other non-manifest document (a README) is ignored. didClose (new
+behavior, not in the spike) re-reads the uri from disk and re-indexes it if it
+still exists and `wouldScan` accepts it, calling `removeFile` otherwise —
+closing a still-on-disk file must not drop its defs or `fileText` (references
+scans every `fileText` entry), and closing a vendored twin or a file outside the
+scanned trees must not leave it indexed. Watch events for a `.rb` apply the same
+`wouldScan` test. **Every request or notification is wrapped in try/catch: a
+handler failure logs to stderr and answers `null` (never an LSP error object) —
+it must never kill the server.** Unknown methods: respond `null` to requests,
+ignore notifications. Preserve the spike's initialize response shape. Every uri
+the client sends (document sync, watch events, request params) is mapped through
+`canonicalUri`, the spelling `scan` writes, so one file is one index entry;
+diagnostics and locations for an open document use the spelling the client
+opened it with.
 
 ## Fleet contracts (P2 + P3)
 

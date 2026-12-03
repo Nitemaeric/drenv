@@ -91,7 +91,8 @@ Show every method the engine or the project can actually reach.
 ## Navigation
 
 - [x] Definition for methods, lexically resolved constants, locals, and
-      parameters. `shipped`
+      parameters. Constants include values (`MAX = 3`, `Point = Struct.new(…)`),
+      bare or as `Kid::MAX`, with hover. `shipped`
 - [x] Constants follow Ruby's cref: compact `class Game::Enemy` is one scope, so
       `Player` there is `::Player`; then the innermost scope's ancestors, then
       top level. Hover and definition agree. `shipped`
@@ -116,6 +117,8 @@ Warn only where the server owns the whole surface.
 
 - [x] Syntax errors from the tree. A dot left at the end of a line is underlined
       at the dot, not across the code it would swallow. `shipped`
+- [x] A file the parser throws on gets one error and no defs, not a stale tree.
+      `shipped`
 - [x] Unknown method, arity, keywords, and duck shapes for `Geometry` and
       `Easing` only. A method the project defines on either module is never
       warned, and completes after `Geometry.`. `shipped`

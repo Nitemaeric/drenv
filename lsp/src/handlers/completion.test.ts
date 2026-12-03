@@ -298,6 +298,26 @@ describe("completion", () => {
     assert(!labels.includes("scroll_bg"));
   });
 
+  it("offers a value constant as a bare name, with the Constant kind", () => {
+    const u = "file:///test/value-const.rb";
+    const src = [
+      "class Board",
+      "  SIZE = 8",
+      "  def tick args",
+      "    x", // <- completing here
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    ctx.ws.indexFile(u, src);
+    const items = completion(ctx, u, { line: 3, character: 5 }) as {
+      label: string;
+      kind: number;
+    }[];
+    assertEquals(items.find((i) => i.label === "SIZE")?.kind, 21);
+    assertEquals(items.find((i) => i.label === "Board")?.kind, 7);
+  });
+
   it("completes core methods on a local typed by a literal (enemies = [])", () => {
     const items = completion(ctx, TYPED_URI, afterDot(TYPED, "enemies"));
     const labels = labelsOf(items);

@@ -1,10 +1,11 @@
-import { walk } from "@std/fs";
 import {
   dirname,
   fromFileUrl,
+  isAbsolute,
   join,
   relative,
   resolve,
+  SEPARATOR_PATTERN,
   toFileUrl,
 } from "@std/path";
 
@@ -65,6 +66,28 @@ const splitAbsolute = (
     ? { absolute: true, written: raw.slice(2) }
     : { absolute: false, written: raw };
 
+/** One spelling per file, the one the scan writes. Clients percent-encode
+ * `(`, `)` and `+`, and VS Code on Windows sends `file:///c%3A/` for `C:`.
+ * Any other scheme is returned as is. */
+export const canonicalUri = (uri: string): string => {
+  if (!uri.startsWith("file:")) return uri;
+  try {
+    const url = new URL(uri);
+    const path = decodeURIComponent(url.pathname)
+      .replace(/^\/([a-zA-Z]):/, (_, drive) => `/${drive.toUpperCase()}:`);
+    // What `toFileUrl` writes for this path, on any platform.
+    const out = new URL("file:///");
+    out.host = url.host;
+    out.pathname = path.replace(/%/g, "%25").replace(/\\/g, "%5C")
+      .replace(/[\t\n\v\f\r]/g, (c) => encodeURIComponent(c));
+    return out.href;
+  } catch {
+    return uri;
+  }
+};
+
+const SKIP_VENDOR = [/[/\\]vendor[/\\]/];
+
 export class Workspace {
   readonly defs = new Map<string, Def[]>();
   generation = 0;
@@ -78,6 +101,8 @@ export class Workspace {
   #declaredSuper = new WeakMap<Def, string>();
   /** Uris `scan` indexed. A later scan drops one that was deleted or skipped. */
   #scanned = new Set<string>();
+  /** Uris whose last text the parser threw on, with the error. */
+  #parseErrors = new Map<string, string>();
 
   constructor(ruby: Ruby) {
     this.#ruby = ruby;
@@ -101,6 +126,12 @@ export class Workspace {
     return this.#fileText.keys();
   }
 
+  /** Set while the file's current text is one the parser throws on; its tree
+   * is then blank and it has no defs. */
+  parseError(uri: string): string | undefined {
+    return this.#parseErrors.get(uri);
+  }
+
   /** `@type` attached to the assignment on this line, if the comment names it
    * or names no variable. */
   typeTag(uri: string, line: number): { name?: string; type: string } | null {
@@ -110,7 +141,18 @@ export class Workspace {
   indexFile(uri: string, text: string): Tree {
     this.generation++;
     this.#fileText.set(uri, text);
-    const tree = this.#ruby.parseRepaired(text);
+    let tree: Tree;
+    try {
+      tree = this.#ruby.parseRepaired(text);
+      this.#parseErrors.delete(uri);
+    } catch (error) {
+      // Text, tree and defs must stay in step: index a blank text of the same
+      // shape, so the file has no defs and every position in it is valid.
+      console.error(`drenv-lsp: could not parse ${uri}:`, error);
+      this.#parseErrors.set(uri, String(error));
+      text = text.replace(/[^\r\n]/g, " ");
+      tree = this.#ruby.parse(text);
+    }
     this.#fileTree.set(uri, tree);
     const lines = text.split("\n");
 
@@ -379,6 +421,40 @@ export class Workspace {
         }
       }
 
+      // `MAX = 3`, `Point = Struct.new(...)`, `A, B = 1, 2` and `MAX ||= 3` in
+      // a namespace body or at top level define constants there. Ruby rejects
+      // one in a method body.
+      if (
+        (node.type === "assignment" || node.type === "operator_assignment") &&
+        mode === "instance"
+      ) {
+        const left = node.childForFieldName("left");
+        const targets = left?.type === "left_assignment_list"
+          ? left.namedChildren
+          : [left];
+        for (const target of targets) {
+          const nameNode = target?.type === "scope_resolution"
+            ? target.childForFieldName("name")
+            : target;
+          const path = nameNode?.type === "constant"
+            ? constantPath(target)
+            : null;
+          if (!path) continue;
+          const { absolute, written } = splitAbsolute(path);
+          const scope = written.split("::").slice(0, -1).join("::");
+          const owner = absolute
+            ? scope
+            : [container, scope].filter(Boolean).join("::");
+          addDef(nameNode!.text, {
+            uri,
+            range: nodeRange(nameNode!),
+            kind: "constant",
+            container: owner || undefined,
+            doc: docAbove(node.startPosition.row),
+          });
+        }
+      }
+
       if (node.type === "assignment" || node.type === "operator_assignment") {
         const tag = parseTypeTag(docAbove(node.startPosition.row) ?? "");
         if (tag) {
@@ -420,12 +496,13 @@ export class Workspace {
     this.#dropDefs(uri);
     this.#fileText.delete(uri);
     this.#fileTree.delete(uri);
+    this.#parseErrors.delete(uri);
   }
 
   async scan(roots: string[], indexedRoots: Set<string>): Promise<void> {
     // Vendored packages are indexed separately (below) with twin-skips, so the
     // whole-tree walks must exclude them.
-    const skipVendor = [/[/\\]vendor[/\\]/];
+    const skipVendor = SKIP_VENDOR;
     const seen = new Set<string>();
     const skipped = new Set<string>();
     for (const root of roots) {
@@ -466,6 +543,53 @@ export class Workspace {
       if (this.#fileText.has(uri)) next.add(uri);
     }
     this.#scanned = next;
+  }
+
+  /** Indexes a file read from disk outside `scan` (a watch event, a closed
+   * buffer). A later scan drops it like one it found itself. */
+  indexFromDisk(uri: string, text: string): void {
+    this.indexFile(uri, text);
+    this.#scanned.add(uri);
+  }
+
+  /** Whether `scan` would index this file as it is on disk now: a `.rb` in a
+   * scanned tree, outside a vendored twin. Document sync and watch events ask
+   * this before they put a file they read from disk into the index. */
+  async wouldScan(
+    uri: string,
+    roots: string[],
+    indexedRoots: Set<string>,
+  ): Promise<boolean> {
+    let path: string;
+    try {
+      path = fromFileUrl(uri);
+    } catch {
+      return false;
+    }
+    if (!path.endsWith(".rb")) return false;
+    const inside = (dir: string) => {
+      const rel = relative(dir, path);
+      return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)
+        ? rel
+        : null;
+    };
+    for (const root of roots) {
+      for (const sub of ["mygame", "app", "lib"]) {
+        if (
+          inside(join(root, sub)) && !SKIP_VENDOR.some((re) => re.test(path))
+        ) {
+          return true;
+        }
+      }
+      for (const base of [join(root, "mygame"), root]) {
+        const rel = inside(join(base, "vendor"));
+        const parts = rel?.split(SEPARATOR_PATTERN) ?? [];
+        if (parts.length < 2) continue;
+        const skips = await vendorSkips(base, indexedRoots, false);
+        if (!skips.has(parts[0])) return true;
+      }
+    }
+    return false;
   }
 
   /** A previously scanned file is gone, or it sits in a vendor twin this scan
@@ -675,21 +799,36 @@ export class Workspace {
     close();
   }
 
+  /** A missing or unreadable directory, or a `.rb` that cannot be read or
+   * indexed (an editor lock symlink), skips only itself. */
   async #indexTree(
     dir: string,
     seen: Set<string>,
     skip: RegExp[] = [],
   ): Promise<void> {
+    let entries: Deno.DirEntry[];
     try {
-      for await (
-        const entry of walk(dir, { exts: [".rb"], includeDirs: false, skip })
-      ) {
-        const uri = toFileUrl(entry.path).href;
-        seen.add(uri);
-        this.indexFile(uri, await Deno.readTextFile(entry.path));
-      }
+      entries = await Array.fromAsync(Deno.readDir(dir));
     } catch {
-      // Directory doesn't exist in this project shape — fine.
+      return;
+    }
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (skip.some((re) => re.test(path))) continue;
+      // Symlinked directories are not followed, as with `walk`.
+      if (entry.isDirectory) {
+        await this.#indexTree(path, seen, skip);
+        continue;
+      }
+      if (!entry.name.endsWith(".rb")) continue;
+      const uri = canonicalUri(toFileUrl(path).href);
+      try {
+        this.indexFile(uri, await Deno.readTextFile(path));
+        seen.add(uri);
+      } catch (error) {
+        this.removeFile(uri);
+        console.error(`drenv-lsp: skipped ${path}:`, error);
+      }
     }
   }
 }
@@ -779,6 +918,7 @@ export const detectWorkspaceEngine = async (
 export const vendorSkips = async (
   base: string,
   indexedRoots: Set<string>,
+  log = true,
 ): Promise<Set<string>> => {
   const skips = new Set<string>();
   const lock = await readLock(join(base, "drenv.lock")).catch(() => null);
@@ -788,6 +928,7 @@ export const vendorSkips = async (
     const source = resolve(base, dep.source.slice("path:".length));
     if (indexedRoots.has(source)) {
       skips.add(dep.name);
+      if (!log) continue;
       console.error(
         `drenv-lsp: '${dep.name}' vendored from workspace source ${source} — indexing the source only`,
       );

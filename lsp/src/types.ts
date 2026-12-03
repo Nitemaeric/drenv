@@ -24,7 +24,7 @@ export type YardTags = {
 /** A workspace definition. */
 export type Def = Loc & {
   container?: string; // enclosing namespace, "Conjuration::Animation"
-  kind?: "method" | "class" | "module";
+  kind?: "method" | "class" | "module" | "constant"; // `constant`: `MAX = 3`
   doc?: string; // raw comment block, rendered lazily
   /** Method name. Set on method defs so inheritance can match without the map key. */
   name?: string;

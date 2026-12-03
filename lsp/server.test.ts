@@ -32,6 +32,8 @@ type Session = {
   notify: (method: string, params: unknown) => Promise<void>;
   // deno-lint-ignore no-explicit-any
   responses: () => any[];
+  // deno-lint-ignore no-explicit-any
+  inbound: () => any[];
   close: () => Promise<void>;
 };
 
@@ -117,6 +119,7 @@ const openSession = (cwd: string): Session => {
     notify: (method, params) => send({ jsonrpc: "2.0", method, params }),
     responses: () =>
       inbound.filter((m) => m.id !== undefined && m.method === undefined),
+    inbound: () => inbound,
     close: async () => {
       await send({ jsonrpc: "2.0", method: "exit", params: null });
       try {
@@ -130,6 +133,122 @@ const openSession = (cwd: string): Session => {
 };
 
 const beat = () => new Promise((r) => setTimeout(r, 400));
+
+Deno.test("a buffer the parser throws on still gets diagnostics and recovers", async () => {
+  const root = await Deno.makeTempDir({ prefix: "drenv-lsp-server-" });
+  try {
+    await ensureDir(join(root, "mygame", "app"));
+    const mainPath = join(root, "mygame", "app", "main.rb");
+    await Deno.writeTextFile(mainPath, "def ok; end\n");
+    const mainUri = toFileUrl(mainPath).href;
+
+    const sess = openSession(root);
+    await sess.request("initialize", {
+      processId: null,
+      rootUri: toFileUrl(root).href,
+      capabilities: {},
+    });
+    await sess.notify("textDocument/didOpen", {
+      textDocument: {
+        uri: mainUri,
+        languageId: "ruby",
+        version: 1,
+        text: "def ok; end\n",
+      },
+    });
+    // deno-lint-ignore no-explicit-any
+    const published = (): any[] =>
+      // deno-lint-ignore no-explicit-any
+      sess.inbound().filter((m: any) =>
+        m.method === "textDocument/publishDiagnostics" &&
+        m.params.uri === mainUri
+      );
+    await beat();
+    const clean = published().length;
+
+    // The parser throws on a heredoc identifier this long.
+    const id = "A".repeat(300);
+    await sess.notify("textDocument/didChange", {
+      textDocument: { uri: mainUri, version: 2 },
+      contentChanges: [{ text: `X = <<~${id}\n  hi\n${id}\n` }],
+    });
+    await beat();
+    const bad = published();
+    assertEquals(bad.length, clean + 1, "the edit must still publish");
+    assertEquals(bad.at(-1).params.diagnostics.length, 1);
+    assert(bad.at(-1).params.diagnostics[0].message.includes("parser"));
+
+    await sess.notify("textDocument/didChange", {
+      textDocument: { uri: mainUri, version: 3 },
+      contentChanges: [{ text: "def back; end\nback\n" }],
+    });
+    // deno-lint-ignore no-explicit-any
+    const def: any = await sess.request("textDocument/definition", {
+      textDocument: { uri: mainUri },
+      position: { line: 1, character: 1 },
+    });
+    assertEquals(def?.length, 1);
+    assertEquals(published().at(-1).params.diagnostics, []);
+
+    await sess.close();
+  } finally {
+    await Deno.remove(root, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("a document that is not Ruby stays out of the Ruby index", async () => {
+  const root = await Deno.makeTempDir({ prefix: "drenv-lsp-server-" });
+  try {
+    await ensureDir(join(root, "mygame", "app"));
+    const mainPath = join(root, "mygame", "app", "main.rb");
+    const MAIN = "def tick args\n  readme_only\nend\n";
+    await Deno.writeTextFile(mainPath, MAIN);
+    const mainUri = toFileUrl(mainPath).href;
+    const readmeUri = toFileUrl(join(root, "README.md")).href;
+
+    const sess = openSession(root);
+    await sess.request("initialize", {
+      processId: null,
+      rootUri: toFileUrl(root).href,
+      capabilities: {},
+    });
+    await sess.notify("textDocument/didOpen", {
+      textDocument: {
+        uri: readmeUri,
+        languageId: "markdown",
+        version: 1,
+        text: "# Title\n\ndef readme_only\nend\n\nSome `code`: def (\n",
+      },
+    });
+    await sess.notify("textDocument/didChange", {
+      textDocument: { uri: readmeUri, version: 2 },
+      contentChanges: [{ text: "def readme_only\nend\n(\n" }],
+    });
+    await sess.notify("textDocument/didOpen", {
+      textDocument: {
+        uri: mainUri,
+        languageId: "ruby",
+        version: 1,
+        text: MAIN,
+      },
+    });
+    // deno-lint-ignore no-explicit-any
+    const def: any = await sess.request("textDocument/definition", {
+      textDocument: { uri: mainUri },
+      position: { line: 1, character: 4 },
+    });
+    assertEquals(def, []);
+    const readmeDiagnostics = sess.inbound().filter((m) =>
+      m.method === "textDocument/publishDiagnostics" &&
+      m.params.uri === readmeUri && m.params.diagnostics.length > 0
+    );
+    assertEquals(readmeDiagnostics, []);
+
+    await sess.close();
+  } finally {
+    await Deno.remove(root, { recursive: true }).catch(() => {});
+  }
+});
 
 Deno.test("didChangeWatchedFiles Deleted preserves an open buffer's overlay", async () => {
   const root = await Deno.makeTempDir({ prefix: "drenv-lsp-server-" });

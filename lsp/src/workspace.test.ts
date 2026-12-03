@@ -6,6 +6,7 @@ import { writeLock } from "../../utils/lockfile.ts";
 import { Ruby } from "./ruby.ts";
 import { Resolver } from "./resolve.ts";
 import {
+  canonicalUri,
   detectProjectDirs,
   detectWorkspaceEngine,
   vendorSkips,
@@ -739,6 +740,78 @@ describe("vendorSkips", () => {
   });
 });
 
+describe("Workspace.indexFile value constants", () => {
+  it("indexes constants a namespace body or the top level assigns", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      "file:///p/c.rb",
+      [
+        "TOP = 1",
+        "module Game",
+        "  MAX = 3",
+        "  Point = Struct.new(:x, :y)",
+        "  A, Ui::B = 1, 2",
+        "  SEEN ||= {}",
+        "  ::ROOT = 0",
+        "  class << self",
+        "    EIGEN = 1",
+        "  end",
+        "  def run",
+        "    local = 1",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const consts = [...ws.defs].flatMap(([name, locs]) =>
+      locs.filter((l) => l.kind === "constant").map((l) =>
+        `${l.container ? `${l.container}::` : ""}${name}@${l.range.start.line}`
+      )
+    ).sort();
+    assertEquals(consts, [
+      "Game::A@4",
+      "Game::MAX@2",
+      "Game::Point@3",
+      "Game::SEEN@5",
+      "Game::Ui::B@4",
+      "ROOT@6",
+      "TOP@0",
+    ]);
+  });
+});
+
+describe("Workspace.indexFile when the parser throws", () => {
+  it("keeps text, tree and defs in step, and recovers on the next parse", () => {
+    const ws = new Workspace(ruby);
+    const uri = "file:///p/main.rb";
+    const good = ws.indexFile(uri, "def ok; end\n");
+    assert(ws.defs.has("ok"));
+    assertEquals(ws.parseError(uri), undefined);
+
+    // The parser throws on a heredoc identifier this long.
+    const id = "A".repeat(300);
+    const bad = `def gone; end\nX = <<~${id}\n  hi\n${id}\n`;
+    ws.indexFile(uri, bad);
+    assertEquals(ws.fileText(uri), bad);
+    const tree = ws.fileTree(uri)!;
+    // A blank tree, not the last good one read against the new text.
+    assert(tree !== good);
+    assertEquals(tree.rootNode.namedChildCount, 0);
+    assertFalse(ws.defs.has("ok"));
+    assertFalse(ws.defs.has("gone"));
+    assert(ws.parseError(uri));
+
+    ws.indexFile(uri, "def back; end\n");
+    assertEquals(ws.parseError(uri), undefined);
+    assert(ws.defs.has("back"));
+    assertEquals(ws.fileTree(uri)!.rootNode.text, "def back; end\n");
+
+    ws.indexFile(uri, bad);
+    ws.removeFile(uri);
+    assertEquals(ws.parseError(uri), undefined);
+  });
+});
+
 describe("Workspace.scan", () => {
   it("indexes app/lib and vendored packages, skipping twins", async () => {
     const root = await Deno.makeTempDir();
@@ -816,6 +889,54 @@ describe("Workspace.scan", () => {
     }
   });
 
+  it("skips only a .rb it cannot read or parse, not the rest of the tree", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      const write = async (rel: string, text: string) => {
+        const path = join(root, rel);
+        await Deno.mkdir(join(path, ".."), { recursive: true });
+        await Deno.writeTextFile(path, text);
+      };
+      await write("mygame/app/a.rb", "def a_one; end\n");
+      await write("mygame/app/m.rb", "def m_two; end\n");
+      await write("mygame/app/z/z.rb", "def z_three; end\n");
+      const all = ["a_one", "m_two", "z_three"];
+      const names = async () => {
+        const ws = new Workspace(ruby);
+        await ws.scan([root], new Set());
+        return all.filter((name) => ws.defs.has(name));
+      };
+      assertEquals(await names(), all);
+
+      // The parser throws on a heredoc identifier this long.
+      const id = "A".repeat(300);
+      await write("mygame/app/b.rb", `X = <<~${id}\n  hi\n${id}\n`);
+      assertEquals(await names(), all);
+
+      // Emacs leaves a dangling `.#name.rb` link beside a modified buffer.
+      // Creating a symlink needs extra rights on Windows.
+      const linked = await Deno.symlink(
+        "user@host.1234:17000",
+        join(root, "mygame", "app", ".#m.rb"),
+      ).then(() => true, () => false);
+      if (linked) assertEquals(await names(), all);
+
+      // An unreadable directory skips only itself.
+      const locked = join(root, "mygame", "app", "locked");
+      await write("mygame/app/locked/l.rb", "def l_four; end\n");
+      if (Deno.build.os !== "windows" && Deno.uid() !== 0) {
+        await Deno.chmod(locked, 0o000);
+        try {
+          assertEquals(await names(), all);
+        } finally {
+          await Deno.chmod(locked, 0o755);
+        }
+      }
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+
   it("drops defs for a deleted .rb file", async () => {
     const root = await Deno.makeTempDir();
     try {
@@ -862,6 +983,129 @@ describe("Workspace.scan", () => {
       await ws.scan([root], new Set([source]));
       assertFalse(ws.defs.has("Twin"));
       assert(ws.defs.has("Plugin"));
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+});
+
+describe("Workspace.wouldScan", () => {
+  it("agrees with scan on what it indexes", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      const write = async (rel: string, text: string) => {
+        const path = join(root, rel);
+        await Deno.mkdir(join(path, ".."), { recursive: true });
+        await Deno.writeTextFile(path, text);
+      };
+      const files: Record<string, boolean> = {
+        "mygame/app/main.rb": true,
+        "mygame/scenes/title.rb": true,
+        "lib/helper.rb": true,
+        "app/thing.rb": true,
+        "mygame/vendor/plugin/plug.rb": true,
+        "vendor/plugin/deep/plug.rb": true,
+        "mygame/vendor/shared/thing.rb": false,
+        "mygame/vendor/loose.rb": false,
+        "mygame/app/vendor/x.rb": false,
+        "scratch/notes.rb": false,
+        "mygame/app/notes.txt": false,
+      };
+      for (const rel of Object.keys(files)) await write(rel, "def x; end\n");
+      const source = join(root, "mygame", "shared-src");
+      await writeLock(
+        join(root, "mygame", "drenv.lock"),
+        lockWith([{ name: "shared", source: "path:./shared-src" }]),
+      );
+      const indexed = new Set([source]);
+      const ws = new Workspace(ruby);
+      await ws.scan([root], indexed);
+      const scanned = new Set(ws.fileUris());
+      for (const [rel, want] of Object.entries(files)) {
+        const uri = canonicalUri(toFileUrl(join(root, rel)).href);
+        assertEquals(scanned.has(uri), want, `scan: ${rel}`);
+        assertEquals(
+          await ws.wouldScan(uri, [root], indexed),
+          want,
+          `wouldScan: ${rel}`,
+        );
+      }
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+
+  it("lets a later scan drop a file indexed from disk that became a twin", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      const path = join(root, "mygame", "vendor", "shared", "thing.rb");
+      await Deno.mkdir(join(root, "mygame", "app"), { recursive: true });
+      const ws = new Workspace(ruby);
+      await ws.scan([root], new Set());
+      // `drenv bundle` writes the package; a watch event indexes it before
+      // the lock names its source.
+      await Deno.mkdir(join(path, ".."), { recursive: true });
+      await Deno.writeTextFile(path, "class Twin\nend\n");
+      ws.indexFromDisk(canonicalUri(toFileUrl(path).href), "class Twin\nend\n");
+      assert(ws.defs.has("Twin"));
+      const source = join(root, "mygame", "shared-src");
+      await writeLock(
+        join(root, "mygame", "drenv.lock"),
+        lockWith([{ name: "shared", source: "path:./shared-src" }]),
+      );
+      await ws.scan([root], new Set([source]));
+      assertFalse(ws.defs.has("Twin"));
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+});
+
+describe("canonicalUri", () => {
+  it("gives every client spelling of a file the scan's spelling", () => {
+    const scanned = "file:///home/me/my%20game%20(v2)/sp+ace.rb";
+    for (
+      const sent of [
+        scanned,
+        "file:///home/me/my%20game%20%28v2%29/sp%2Bace.rb",
+        "file:///home/me/my game (v2)/sp+ace.rb",
+      ]
+    ) assertEquals(canonicalUri(sent), scanned);
+  });
+
+  it("writes a Windows drive the way toFileUrl does", () => {
+    for (
+      const sent of [
+        "file:///c%3A/Users/me/main.rb",
+        "file:///C%3A/Users/me/main.rb",
+        "file:///c:/Users/me/main.rb",
+        "file:///C:/Users/me/main.rb",
+      ]
+    ) assertEquals(canonicalUri(sent), "file:///C:/Users/me/main.rb");
+  });
+
+  it("keeps escapes a path needs and other schemes as they are", () => {
+    assertEquals(canonicalUri("file:///a/100%25.rb"), "file:///a/100%25.rb");
+    assertEquals(canonicalUri("file:///a/b%23c.rb"), "file:///a/b%23c.rb");
+    assertEquals(
+      canonicalUri("file:///a/%E2%9C%93.rb"),
+      "file:///a/%E2%9C%93.rb",
+    );
+    assertEquals(canonicalUri("untitled:Untitled-1"), "untitled:Untitled-1");
+  });
+
+  it("is the spelling scan indexes a file under", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      const dir = join(root, "mygame", "app", "my game (v2)+");
+      await Deno.mkdir(dir, { recursive: true });
+      await Deno.writeTextFile(join(dir, "util.rb"), "def odd_path; end\n");
+      const ws = new Workspace(ruby);
+      await ws.scan([root], new Set());
+      const sent = toFileUrl(join(dir, "util.rb")).href
+        .replaceAll("(", "%28").replaceAll(")", "%29").replaceAll("+", "%2B");
+      assertEquals(ws.defs.get("odd_path")?.[0].uri, canonicalUri(sent));
+      assertEquals([...ws.fileUris()], [canonicalUri(sent)]);
     } finally {
       await Deno.remove(root, { recursive: true });
     }

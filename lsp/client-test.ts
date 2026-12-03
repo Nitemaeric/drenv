@@ -794,6 +794,53 @@ check(
       d.uri.split("/").slice(-3).join("/")
     ).join(" | "),
 );
+
+// Peeking at the twin and closing it, or a watch event for it (what
+// `drenv bundle` causes), must not bring it back into the index.
+const twinUri = toFileUrl(
+  join(mono, "demo", "mygame", "vendor", "thing", "thing.rb"),
+).href;
+const twinAt = {
+  textDocument: { uri: toFileUrl(monoMain).href },
+  position: { line: 2, character: 4 },
+};
+const twinShort = (defs: { uri: string }[] | null) =>
+  (defs ?? []).map((d) => d.uri.split("/").slice(-3).join("/")).join(" | ");
+await monoSession.notify("textDocument/didOpen", {
+  textDocument: {
+    uri: twinUri,
+    languageId: "ruby",
+    version: 1,
+    text: "def source_thing args\nend\n",
+  },
+});
+await monoSession.notify("textDocument/didClose", {
+  textDocument: { uri: twinUri },
+});
+const twinClosed = await monoSession.request("textDocument/definition", twinAt);
+check(
+  "monorepo: closing the vendored twin leaves the lib/ source only",
+  twinClosed?.length === 1 && twinClosed[0].uri.includes("/lib/thing.rb"),
+  twinShort(twinClosed),
+);
+await monoSession.notify("workspace/didChangeWatchedFiles", {
+  changes: [
+    { uri: twinUri, type: 2 },
+    {
+      uri: toFileUrl(join(mono, "demo", "mygame", "drenv.lock")).href,
+      type: 2,
+    },
+  ],
+});
+const twinWatched = await monoSession.request(
+  "textDocument/definition",
+  twinAt,
+);
+check(
+  "monorepo: a watch event for the vendored twin leaves the lib/ source only",
+  twinWatched?.length === 1 && twinWatched[0].uri.includes("/lib/thing.rb"),
+  twinShort(twinWatched),
+);
 await monoSession.close();
 await Deno.remove(mono, { recursive: true }).catch(() => {});
 
@@ -1405,6 +1452,140 @@ check(
 
 await p23Sess.close();
 await Deno.remove(p23, { recursive: true }).catch(() => {});
+
+// --- One file, one index entry ---------------------------------------------
+// VS Code percent-encodes `(`, `)` and `+`, which Deno's file URLs leave
+// literal. Both spellings are the same file.
+const spell = await Deno.makeTempDir({ prefix: "drenv-lsp-uri-" });
+const spellDir = join(spell, "mygame", "app", "my game (v2)+");
+await ensureDir(spellDir);
+const SPELL_MAIN = "def tick args\n  odd_path\nend\n";
+const SPELL_UTIL = "# Docs.\ndef odd_path\nend\n";
+const spellMainUri = toFileUrl(join(spell, "mygame", "app", "main.rb")).href;
+await Deno.writeTextFile(join(spell, "mygame", "app", "main.rb"), SPELL_MAIN);
+await Deno.writeTextFile(join(spellDir, "util.rb"), SPELL_UTIL);
+const spellUtilUri = toFileUrl(join(spellDir, "util.rb")).href
+  .replaceAll("(", "%28").replaceAll(")", "%29").replaceAll("+", "%2B");
+
+const spellSess = liveSession(spell);
+await spellSess.request("initialize", {
+  processId: null,
+  rootUri: toFileUrl(spell).href,
+  capabilities: {},
+});
+await spellSess.notify("textDocument/didOpen", {
+  textDocument: {
+    uri: spellMainUri,
+    languageId: "ruby",
+    version: 1,
+    text: SPELL_MAIN,
+  },
+});
+const spellAt = {
+  textDocument: { uri: spellMainUri },
+  position: { line: 1, character: 4 },
+  context: { includeDeclaration: true },
+};
+const spellRefsBefore =
+  (await spellSess.request("textDocument/references", spellAt))?.length;
+await spellSess.notify("textDocument/didOpen", {
+  textDocument: {
+    uri: spellUtilUri,
+    languageId: "ruby",
+    version: 1,
+    text: SPELL_UTIL,
+  },
+});
+const spellOpenDef = await spellSess.request(
+  "textDocument/definition",
+  spellAt,
+);
+const spellOpenRefs = await spellSess.request(
+  "textDocument/references",
+  spellAt,
+);
+check(
+  "uri: a percent-encoded spelling of a scanned file is indexed once",
+  spellOpenDef?.length === 1 && spellOpenRefs?.length === spellRefsBefore,
+  `definition ${spellOpenDef?.length}, references ${spellOpenRefs?.length} ` +
+    `(was ${spellRefsBefore})`,
+);
+check(
+  "uri: replies name an open document the way the client spelled it",
+  spellOpenDef?.[0]?.uri === spellUtilUri,
+  spellOpenDef?.[0]?.uri ?? "no result",
+);
+const spellSelf = await spellSess.request("textDocument/definition", {
+  textDocument: { uri: spellUtilUri },
+  position: { line: 1, character: 6 },
+});
+check(
+  "uri: a request under the client's spelling finds the document",
+  spellSelf?.length === 1 && spellSelf[0].uri === spellUtilUri,
+  JSON.stringify(spellSelf?.map((d: { uri: string }) => d.uri)),
+);
+await spellSess.notify("textDocument/didClose", {
+  textDocument: { uri: spellUtilUri },
+});
+const spellClosedDef = await spellSess.request(
+  "textDocument/definition",
+  spellAt,
+);
+check(
+  "uri: closing the encoded spelling leaves one definition",
+  spellClosedDef?.length === 1,
+  `${spellClosedDef?.length} definition(s)`,
+);
+
+// Diagnostics go to the spelling the client opened, and VS Code on Windows
+// writes the drive as `c%3A`, which the server holds as `C:`.
+await spellSess.notify("textDocument/didOpen", {
+  textDocument: {
+    uri: spellUtilUri,
+    languageId: "ruby",
+    version: 2,
+    text: "def odd_path(\n",
+  },
+});
+await beat();
+check(
+  "uri: diagnostics name an open document the way the client spelled it",
+  spellSess.diagnosticsFor(spellUtilUri).length > 0,
+  `${spellSess.diagnosticsFor(spellUtilUri).length} diag(s)`,
+);
+await spellSess.notify("textDocument/didClose", {
+  textDocument: { uri: spellUtilUri },
+});
+const winUri = "file:///c%3A/drenv-uri-test/mygame/app/win.rb";
+await spellSess.notify("textDocument/didOpen", {
+  textDocument: {
+    uri: winUri,
+    languageId: "ruby",
+    version: 1,
+    text: "def win_only(\n",
+  },
+});
+await beat();
+check(
+  "uri: a Windows c%3A document gets diagnostics under its own spelling",
+  spellSess.diagnosticsFor(winUri).length > 0,
+  `${spellSess.diagnosticsFor(winUri).length} diag(s)`,
+);
+await spellSess.notify("textDocument/didChange", {
+  textDocument: { uri: winUri, version: 2 },
+  contentChanges: [{ text: "def win_only\nend\nwin_only\n" }],
+});
+const winDef = await spellSess.request("textDocument/definition", {
+  textDocument: { uri: winUri },
+  position: { line: 2, character: 2 },
+});
+check(
+  "uri: a definition in a Windows c%3A document uses its own spelling",
+  winDef?.length === 1 && winDef[0].uri === winUri,
+  JSON.stringify(winDef?.map((d: { uri: string }) => d.uri)),
+);
+await spellSess.close();
+await Deno.remove(spell, { recursive: true }).catch(() => {});
 
 console.log(failures === 0 ? "\nALL CHECKS PASSED" : `\n${failures} FAILED`);
 Deno.exit(failures === 0 ? 0 : 1);

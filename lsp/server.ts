@@ -5,6 +5,7 @@ import { basename, fromFileUrl, resolve } from "@std/path";
 import { Connection, readMessages, type RpcMessage } from "./src/protocol.ts";
 import { Ruby } from "./src/ruby.ts";
 import {
+  canonicalUri,
   detectProjectDirs,
   detectWorkspaceEngine,
   Workspace,
@@ -31,6 +32,9 @@ export const exitStatus = (shutdownReceived: boolean): number =>
 // Only `drenv.toml` gets the manifest service; every other `.toml` is ignored,
 // and toml never enters the ruby index.
 const isToml = (uri: string) => uri.endsWith(".toml");
+// Only Ruby enters the Ruby index; a README or YAML buffer is left alone.
+const isRuby = (uri: string, languageId: unknown) =>
+  languageId === "ruby" || uri.endsWith(".rb");
 const isManifest = (uri: string) => basename(fromFileUrl(uri)) === "drenv.toml";
 
 // Apply LSP contentChanges to a plain string (manifest buffers stay out of the
@@ -106,15 +110,22 @@ export default async function lsp() {
   // Open `drenv.toml` buffers, held as raw text (never the ruby index).
   const tomlDocs = new Map<string, string>();
 
+  // Every uri is held in `canonicalUri` form, the spelling the scan writes.
+  // Replies about an open document use the spelling the client opened it with.
+  const clientUris = new Map<string, string>();
+  const toClient = (uri: string) => clientUris.get(uri) ?? uri;
+  const locsToClient = (locs: { uri: string }[]) =>
+    locs.map((loc) => ({ ...loc, uri: toClient(loc.uri) }));
+
   const publishDiagnostics = (uri: string) =>
     conn.notify("textDocument/publishDiagnostics", {
-      uri,
+      uri: toClient(uri),
       diagnostics: ctx ? diagnostics(ctx, uri) : [],
     });
 
   const publishManifest = (uri: string) =>
     conn.notify("textDocument/publishDiagnostics", {
-      uri,
+      uri: toClient(uri),
       diagnostics: manifestDiagnostics(tomlDocs.get(uri) ?? ""),
     });
 
@@ -188,18 +199,25 @@ export default async function lsp() {
     if (!ctx) return;
     let rescan = false;
     for (const ev of params?.changes ?? []) {
-      const uri: string = ev.uri;
+      const uri = canonicalUri(ev.uri);
       const type: number = ev.type; // 1 Created, 2 Changed, 3 Deleted
       if (uri.endsWith(".rb")) {
         // An open buffer's overlay is authoritative over disk; skip every watch
         // event for it, including deletes — dropping a live overlay would leave
         // hover/completion with empty content until the next didChange.
         if (openUris.has(uri)) continue;
-        if (type === 3) {
+        // A file the scan would not index (a vendored twin, a file outside
+        // the scanned trees) stays out, as it would after a restart.
+        if (
+          type === 3 || !await ctx.ws.wouldScan(uri, roots, indexedRoots)
+        ) {
           ctx.ws.removeFile(uri);
         } else {
           try {
-            ctx.ws.indexFile(uri, await readWatchedFile(fromFileUrl(uri)));
+            ctx.ws.indexFromDisk(
+              uri,
+              await readWatchedFile(fromFileUrl(uri)),
+            );
           } catch {
             ctx.ws.removeFile(uri);
           }
@@ -216,7 +234,7 @@ export default async function lsp() {
             .then((t) => manifestDiagnostics(t))
             .catch(() => []);
           await conn.notify("textDocument/publishDiagnostics", {
-            uri,
+            uri: ev.uri,
             diagnostics,
           });
         }
@@ -237,15 +255,20 @@ export default async function lsp() {
     for (const u of openUris) await publishDiagnostics(u);
   };
 
-  // Closing a buffer with an on-disk twin re-reads it (dropping the unsaved
-  // overlay); a buffer with no file on disk is removed entirely — references
-  // scans every fileText entry.
+  // Closing a buffer the scan would index re-reads it from disk (dropping the
+  // unsaved overlay); any other buffer is removed entirely — references scans
+  // every fileText entry, and a vendored twin must not come back.
   const didClose = async (uri: string) => {
     openUris.delete(uri);
+    clientUris.delete(uri);
     if (!ctx) return;
+    if (!await ctx.ws.wouldScan(uri, roots, indexedRoots)) {
+      ctx.ws.removeFile(uri);
+      return;
+    }
     try {
       const text = await Deno.readTextFile(fromFileUrl(uri));
-      ctx.ws.indexFile(uri, text);
+      ctx.ws.indexFromDisk(uri, text);
     } catch {
       ctx.ws.removeFile(uri);
     }
@@ -293,6 +316,11 @@ export default async function lsp() {
       return;
     }
 
+    const sentUri = params?.textDocument?.uri;
+    if (typeof sentUri === "string") {
+      params.textDocument.uri = canonicalUri(sentUri);
+    }
+
     switch (method) {
       case "initialize":
         return initialize(id!, params);
@@ -305,12 +333,13 @@ export default async function lsp() {
 
       case "textDocument/didOpen": {
         const uri = params.textDocument.uri;
+        clientUris.set(uri, sentUri);
         if (isToml(uri)) {
           if (isManifest(uri)) {
             tomlDocs.set(uri, params.textDocument.text);
             await publishManifest(uri);
           }
-        } else {
+        } else if (isRuby(uri, params.textDocument.languageId)) {
           openUris.add(uri);
           ctx?.ws.indexFile(uri, params.textDocument.text);
           await publishDiagnostics(uri);
@@ -331,7 +360,7 @@ export default async function lsp() {
             );
             await publishManifest(uri);
           }
-        } else if (ctx) {
+        } else if (ctx && openUris.has(uri)) {
           if (changes.length === 1 && changes[0].range === undefined) {
             ctx.ws.indexFile(uri, changes[0].text); // full-text fallback
           } else {
@@ -348,10 +377,11 @@ export default async function lsp() {
         if (isToml(uri)) {
           if (tomlDocs.delete(uri)) {
             await conn.notify("textDocument/publishDiagnostics", {
-              uri,
+              uri: sentUri,
               diagnostics: [],
             });
           }
+          clientUris.delete(uri);
         } else {
           await didClose(uri);
         }
@@ -395,13 +425,21 @@ export default async function lsp() {
       case "textDocument/definition":
         return conn.respond(
           id!,
-          ctx ? definition(ctx, params.textDocument.uri, params.position) : [],
+          ctx
+            ? locsToClient(
+              definition(ctx, params.textDocument.uri, params.position),
+            )
+            : [],
         );
 
       case "textDocument/references":
         return conn.respond(
           id!,
-          ctx ? references(ctx, params.textDocument.uri, params.position) : [],
+          ctx
+            ? locsToClient(
+              references(ctx, params.textDocument.uri, params.position),
+            )
+            : [],
         );
 
       default:
