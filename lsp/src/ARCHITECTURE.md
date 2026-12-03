@@ -344,10 +344,11 @@ exactly as the spike does — literal-receiver core completion
 (`coreMethods`/`literalClass`), syntax-error diagnostics, and array-manipulation
 perf hints are all version-independent and keep firing with an empty engine.
 
-- `completion.ts`: `completion(ctx, uri, pos): unknown[]` — engine chains,
-  literal-receiver methods (union of `coreMethods(cls)` and `methodDocs(cls)`
-  keys, with an `mruby` label fallback), workspace fallback with unambiguous
-  docs.
+- `completion.ts`: `completion(ctx, uri, pos): unknown[]` — engine chains (a
+  constant chain such as `Geometry.` also lists the singleton methods the
+  workspace index holds for that name), literal-receiver methods (union of
+  `coreMethods(cls)` and `methodDocs(cls)` keys, with an `mruby` label
+  fallback), workspace fallback with unambiguous docs.
 - `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api; instance/class
   variables (attr-doc borrowing); locals (`@param` doc extraction); def-site
   pinning; context candidates; reopened-namespace collapse; ambiguous list.
@@ -360,7 +361,11 @@ perf hints are all version-independent and keep firing with an empty engine.
 - `diagnostics.ts`: `diagnostics(ctx, uri): unknown[]` — syntax errors,
   validity, arity, kwargs, duck shapes, perf hints. Validity/arity/kwargs/shape
   fire only when both `engine.validityReceivers.has(recv)` AND `engine.api` has
-  a non-empty entry for `recv` (an unparsed receiver emits nothing). `MUTATORS`,
+  a non-empty entry for `recv` (an unparsed receiver emits nothing). A method
+  the workspace index defines on that module
+  (`module Geometry; def
+  self.my_helper`) is the project's: it is neither
+  unknown nor checked against an engine signature of the same name. `MUTATORS`,
   the fixed `PERF_GUIDE` URL, and `mutationDuringIteration` are module
   constants/functions here — syntax errors and perf hints are engine-independent
   and fire with or without an engine, as in the spike. All gating rules

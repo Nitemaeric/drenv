@@ -122,6 +122,19 @@ const engineReceiverName = (receiver: Node | null): string | null => {
   return null;
 };
 
+/** True when the workspace defines `name` on the top-level module `module`:
+ * a singleton method reachable on it (`def self.x`, `class << self`,
+ * `extend`), or a def written directly in its body, which an engine module
+ * that extends itself also answers to. */
+const definedInWorkspace = (
+  ctx: Ctx,
+  module: string,
+  name: string,
+): boolean =>
+  (ctx.ws.defs.get(name) ?? []).some((d) =>
+    d.kind === "method" && d.container === module
+  ) || ctx.resolver.nearestMethod(module, name, true) !== undefined;
+
 /** Value of a splatted expression. `((1; nil))` is nil. Empty `()` is nil
  * and comes back as null. A chain of parentheses keeps the last statement. */
 const splatValue = (node: Node | null | undefined): Node | null => {
@@ -190,8 +203,11 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
       const receiver = node.childForFieldName("receiver");
       const method = node.childForFieldName("method");
       const engineName = engineReceiverName(receiver);
+      // A method the project defines on the engine module is the project's:
+      // not unknown, and not checked against the engine's signature.
       const known = engineName !== null &&
         ctx.engine.validityReceivers.has(engineName) &&
+        !(method && definedInWorkspace(ctx, engineName, method.text)) &&
         ctx.engine.api.get(engineName);
       if (known && method && !known.some((e) => e.label === method.text)) {
         out.push({

@@ -221,6 +221,54 @@ describe("diagnostics — syntax errors", () => {
     ]]);
   });
 
+  it("does not warn about a method the project adds to an engine module", () => {
+    const text = [
+      "module Geometry",
+      "  def self.my_helper(a); end",
+      "  class << self",
+      "    def eigen_helper; end",
+      "  end",
+      "  def plain_helper; end",
+      "end",
+      "module Extra",
+      "  def from_extra; end",
+      "end",
+      "module Geometry",
+      "  extend Extra",
+      "end",
+      "module Nest",
+      "  module Geometry",
+      "    def self.nested_only; end",
+      "  end",
+      "end",
+      "def tick args",
+      "  Geometry.my_helper({ x: 1 })",
+      "  Geometry.eigen_helper",
+      "  Geometry.plain_helper",
+      "  Geometry.from_extra",
+      "  ::Geometry.my_helper(1)",
+      "  Geometry.nested_only",
+      "  Geometry.nope(1)",
+      "end",
+      "",
+    ].join("\n");
+    assertEquals(
+      messages(run(engine, text)).filter((m) => m.includes("not a method")),
+      [
+        "`nested_only` is not a method on Geometry (DragonRuby 7.11)",
+        "`nope` is not a method on Geometry (DragonRuby 7.11)",
+      ],
+    );
+  });
+
+  it("checks a project override against the project's def, not the engine's", () => {
+    // The engine's `dot(a, b)` takes two. The project's takes one.
+    const text = "module Geometry\n  def self.dot(a); end\nend\n" +
+      "Geometry.dot(1)\n";
+    assertEquals(messages(run(engine, text)), []);
+    assert(has(run(engine, "Geometry.dot(1)\n"), "expects 2"));
+  });
+
   it("still flags an error the dangling dot did not cause", () => {
     const diags = run(engine, "def foo(\n  k.\nend\n");
     assert(has(diags, "syntax error"), messages(diags).join(" | "));

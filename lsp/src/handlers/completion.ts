@@ -64,12 +64,21 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     const qualified = /[\w)\]]\s*::$/.test(before);
     const entries = qualified ? undefined : engine.api.get(chain);
     if (entries) {
-      return entries.map((e) => ({
+      const items: unknown[] = entries.map((e) => ({
         label: e.label,
         kind: 2, // Method
         detail: e.signature,
         documentation: { kind: "markdown", value: e.doc },
       }));
+      // The project can reopen an engine module (`module Geometry; def
+      // self.my_helper`). Those methods are on the same receiver.
+      if (/^[A-Z]\w*$/.test(chain)) {
+        const seen = new Set(entries.map((e) => e.label));
+        for (const item of methodCompletions(ctx, chain, true)) {
+          if (!seen.has((item as { label: string }).label)) items.push(item);
+        }
+      }
+      return items;
     }
   }
 

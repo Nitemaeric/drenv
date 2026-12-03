@@ -173,6 +173,38 @@ describe("completion", () => {
     assert(labels.includes("rotate_point"));
   });
 
+  it("lists methods the project adds to an engine module after `Geometry.`", () => {
+    const src = [
+      "module Geometry",
+      "  # My helper.",
+      "  def self.my_helper(a); end",
+      "  class << self",
+      "    def eigen_helper; end",
+      "  end",
+      "  def self.distance(a); end",
+      "end",
+      "class Unrelated",
+      "  def self.not_geometry; end",
+      "end",
+      "def tick args",
+      "  Geometry.",
+      "  1",
+      "end",
+      "",
+    ].join("\n");
+    const local: Ctx = { ...ctx, ws: new Workspace(ruby) };
+    local.resolver = new Resolver(local.ws);
+    local.yard = new YardRenderer(local.resolver);
+    const u = "file:///test/geometry_ext.rb";
+    local.ws.indexFile(u, src);
+    const labels = labelsOf(completion(local, u, { line: 12, character: 11 }));
+    assert(labels.includes("my_helper"), labels.join(","));
+    assert(labels.includes("eigen_helper"));
+    assert(!labels.includes("not_geometry"));
+    assertEquals(labels.filter((l) => l === "distance").length, 1);
+    assert(labels.includes("rotate_point"));
+  });
+
   it("carries the signature in the completion detail", () => {
     const items = completion(ctx, URI, { line: 1, character: 11 });
     const dist = items.find((i) =>

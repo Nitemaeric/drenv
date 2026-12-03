@@ -102,7 +102,8 @@ Warn only where the server owns the whole surface.
 - [x] Syntax errors from the tree. A dot left at the end of a line is underlined
       at the dot, not across the code it would swallow. `shipped`
 - [x] Unknown method, arity, keywords, and duck shapes for `Geometry` and
-      `Easing` only. `shipped`
+      `Easing` only. A method the project defines on either module is never
+      warned, and completes after `Geometry.`. `shipped`
 - [x] Performance hints from the engine guide, at Information. `shipped`
 - [x] `drenv.toml` keys and unknown keys. `shipped`
 - [ ] Core classes (`Array`, `String`, …) never get those warnings. They have
