@@ -6,6 +6,7 @@ import { writeLock } from "../../utils/lockfile.ts";
 import { Ruby } from "./ruby.ts";
 import { Resolver } from "./resolve.ts";
 import {
+  canonicalUri,
   detectProjectDirs,
   detectWorkspaceEngine,
   vendorSkips,
@@ -788,6 +789,57 @@ describe("Workspace.scan", () => {
       await ws.scan([root], new Set([source]));
       assertFalse(ws.defs.has("Twin"));
       assert(ws.defs.has("Plugin"));
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+});
+
+describe("canonicalUri", () => {
+  it("gives every client spelling of a file the scan's spelling", () => {
+    const scanned = "file:///home/me/my%20game%20(v2)/sp+ace.rb";
+    for (
+      const sent of [
+        scanned,
+        "file:///home/me/my%20game%20%28v2%29/sp%2Bace.rb",
+        "file:///home/me/my game (v2)/sp+ace.rb",
+      ]
+    ) assertEquals(canonicalUri(sent), scanned);
+  });
+
+  it("writes a Windows drive the way toFileUrl does", () => {
+    for (
+      const sent of [
+        "file:///c%3A/Users/me/main.rb",
+        "file:///C%3A/Users/me/main.rb",
+        "file:///c:/Users/me/main.rb",
+        "file:///C:/Users/me/main.rb",
+      ]
+    ) assertEquals(canonicalUri(sent), "file:///C:/Users/me/main.rb");
+  });
+
+  it("keeps escapes a path needs and other schemes as they are", () => {
+    assertEquals(canonicalUri("file:///a/100%25.rb"), "file:///a/100%25.rb");
+    assertEquals(canonicalUri("file:///a/b%23c.rb"), "file:///a/b%23c.rb");
+    assertEquals(
+      canonicalUri("file:///a/%E2%9C%93.rb"),
+      "file:///a/%E2%9C%93.rb",
+    );
+    assertEquals(canonicalUri("untitled:Untitled-1"), "untitled:Untitled-1");
+  });
+
+  it("is the spelling scan indexes a file under", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      const dir = join(root, "mygame", "app", "my game (v2)+");
+      await Deno.mkdir(dir, { recursive: true });
+      await Deno.writeTextFile(join(dir, "util.rb"), "def odd_path; end\n");
+      const ws = new Workspace(ruby);
+      await ws.scan([root], new Set());
+      const sent = toFileUrl(join(dir, "util.rb")).href
+        .replaceAll("(", "%28").replaceAll(")", "%29").replaceAll("+", "%2B");
+      assertEquals(ws.defs.get("odd_path")?.[0].uri, canonicalUri(sent));
+      assertEquals([...ws.fileUris()], [canonicalUri(sent)]);
     } finally {
       await Deno.remove(root, { recursive: true });
     }

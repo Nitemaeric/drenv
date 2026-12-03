@@ -1378,5 +1378,91 @@ check(
 await p23Sess.close();
 await Deno.remove(p23, { recursive: true }).catch(() => {});
 
+// --- One file, one index entry ---------------------------------------------
+// VS Code percent-encodes `(`, `)` and `+`, which Deno's file URLs leave
+// literal. Both spellings are the same file.
+const spell = await Deno.makeTempDir({ prefix: "drenv-lsp-uri-" });
+const spellDir = join(spell, "mygame", "app", "my game (v2)+");
+await ensureDir(spellDir);
+const SPELL_MAIN = "def tick args\n  odd_path\nend\n";
+const SPELL_UTIL = "# Docs.\ndef odd_path\nend\n";
+const spellMainUri = toFileUrl(join(spell, "mygame", "app", "main.rb")).href;
+await Deno.writeTextFile(join(spell, "mygame", "app", "main.rb"), SPELL_MAIN);
+await Deno.writeTextFile(join(spellDir, "util.rb"), SPELL_UTIL);
+const spellUtilUri = toFileUrl(join(spellDir, "util.rb")).href
+  .replaceAll("(", "%28").replaceAll(")", "%29").replaceAll("+", "%2B");
+
+const spellSess = liveSession(spell);
+await spellSess.request("initialize", {
+  processId: null,
+  rootUri: toFileUrl(spell).href,
+  capabilities: {},
+});
+await spellSess.notify("textDocument/didOpen", {
+  textDocument: {
+    uri: spellMainUri,
+    languageId: "ruby",
+    version: 1,
+    text: SPELL_MAIN,
+  },
+});
+const spellAt = {
+  textDocument: { uri: spellMainUri },
+  position: { line: 1, character: 4 },
+  context: { includeDeclaration: true },
+};
+const spellRefsBefore =
+  (await spellSess.request("textDocument/references", spellAt))?.length;
+await spellSess.notify("textDocument/didOpen", {
+  textDocument: {
+    uri: spellUtilUri,
+    languageId: "ruby",
+    version: 1,
+    text: SPELL_UTIL,
+  },
+});
+const spellOpenDef = await spellSess.request(
+  "textDocument/definition",
+  spellAt,
+);
+const spellOpenRefs = await spellSess.request(
+  "textDocument/references",
+  spellAt,
+);
+check(
+  "uri: a percent-encoded spelling of a scanned file is indexed once",
+  spellOpenDef?.length === 1 && spellOpenRefs?.length === spellRefsBefore,
+  `definition ${spellOpenDef?.length}, references ${spellOpenRefs?.length} ` +
+    `(was ${spellRefsBefore})`,
+);
+check(
+  "uri: replies name an open document the way the client spelled it",
+  spellOpenDef?.[0]?.uri === spellUtilUri,
+  spellOpenDef?.[0]?.uri ?? "no result",
+);
+const spellSelf = await spellSess.request("textDocument/definition", {
+  textDocument: { uri: spellUtilUri },
+  position: { line: 1, character: 6 },
+});
+check(
+  "uri: a request under the client's spelling finds the document",
+  spellSelf?.length === 1 && spellSelf[0].uri === spellUtilUri,
+  JSON.stringify(spellSelf?.map((d: { uri: string }) => d.uri)),
+);
+await spellSess.notify("textDocument/didClose", {
+  textDocument: { uri: spellUtilUri },
+});
+const spellClosedDef = await spellSess.request(
+  "textDocument/definition",
+  spellAt,
+);
+check(
+  "uri: closing the encoded spelling leaves one definition",
+  spellClosedDef?.length === 1,
+  `${spellClosedDef?.length} definition(s)`,
+);
+await spellSess.close();
+await Deno.remove(spell, { recursive: true }).catch(() => {});
+
 console.log(failures === 0 ? "\nALL CHECKS PASSED" : `\n${failures} FAILED`);
 Deno.exit(failures === 0 ? 0 : 1);

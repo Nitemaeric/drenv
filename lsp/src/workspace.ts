@@ -64,6 +64,26 @@ const splitAbsolute = (
     ? { absolute: true, written: raw.slice(2) }
     : { absolute: false, written: raw };
 
+/** One spelling per file, the one the scan writes. Clients percent-encode
+ * `(`, `)` and `+`, and VS Code on Windows sends `file:///c%3A/` for `C:`.
+ * Any other scheme is returned as is. */
+export const canonicalUri = (uri: string): string => {
+  if (!uri.startsWith("file:")) return uri;
+  try {
+    const url = new URL(uri);
+    const path = decodeURIComponent(url.pathname)
+      .replace(/^\/([a-zA-Z]):/, (_, drive) => `/${drive.toUpperCase()}:`);
+    // What `toFileUrl` writes for this path, on any platform.
+    const out = new URL("file:///");
+    out.host = url.host;
+    out.pathname = path.replace(/%/g, "%25").replace(/\\/g, "%5C")
+      .replace(/[\t\n\v\f\r]/g, (c) => encodeURIComponent(c));
+    return out.href;
+  } catch {
+    return uri;
+  }
+};
+
 export class Workspace {
   readonly defs = new Map<string, Def[]>();
   generation = 0;
@@ -690,7 +710,7 @@ export class Workspace {
         continue;
       }
       if (!entry.name.endsWith(".rb")) continue;
-      const uri = toFileUrl(path).href;
+      const uri = canonicalUri(toFileUrl(path).href);
       try {
         this.indexFile(uri, await Deno.readTextFile(path));
         seen.add(uri);

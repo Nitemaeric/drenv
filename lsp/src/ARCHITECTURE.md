@@ -358,7 +358,10 @@ defs or `fileText` (references scans every `fileText` entry). **Every request/
 notification is wrapped in try/catch: a handler failure logs to stderr and
 answers `null` (never an LSP error object) — it must never kill the server.**
 Unknown methods: respond `null` to requests, ignore notifications. Preserve the
-spike's initialize response shape.
+spike's initialize response shape. Every uri the client sends (document sync,
+watch events, request params) is mapped through `canonicalUri`, the spelling
+`scan` writes, so one file is one index entry; diagnostics and locations for an
+open document use the spelling the client opened it with.
 
 ## Fleet contracts (P2 + P3)
 

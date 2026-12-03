@@ -5,6 +5,7 @@ import { basename, fromFileUrl, resolve } from "@std/path";
 import { Connection, readMessages, type RpcMessage } from "./src/protocol.ts";
 import { Ruby } from "./src/ruby.ts";
 import {
+  canonicalUri,
   detectProjectDirs,
   detectWorkspaceEngine,
   Workspace,
@@ -106,15 +107,22 @@ export default async function lsp() {
   // Open `drenv.toml` buffers, held as raw text (never the ruby index).
   const tomlDocs = new Map<string, string>();
 
+  // Every uri is held in `canonicalUri` form, the spelling the scan writes.
+  // Replies about an open document use the spelling the client opened it with.
+  const clientUris = new Map<string, string>();
+  const toClient = (uri: string) => clientUris.get(uri) ?? uri;
+  const locsToClient = (locs: { uri: string }[]) =>
+    locs.map((loc) => ({ ...loc, uri: toClient(loc.uri) }));
+
   const publishDiagnostics = (uri: string) =>
     conn.notify("textDocument/publishDiagnostics", {
-      uri,
+      uri: toClient(uri),
       diagnostics: ctx ? diagnostics(ctx, uri) : [],
     });
 
   const publishManifest = (uri: string) =>
     conn.notify("textDocument/publishDiagnostics", {
-      uri,
+      uri: toClient(uri),
       diagnostics: manifestDiagnostics(tomlDocs.get(uri) ?? ""),
     });
 
@@ -188,7 +196,7 @@ export default async function lsp() {
     if (!ctx) return;
     let rescan = false;
     for (const ev of params?.changes ?? []) {
-      const uri: string = ev.uri;
+      const uri = canonicalUri(ev.uri);
       const type: number = ev.type; // 1 Created, 2 Changed, 3 Deleted
       if (uri.endsWith(".rb")) {
         // An open buffer's overlay is authoritative over disk; skip every watch
@@ -216,7 +224,7 @@ export default async function lsp() {
             .then((t) => manifestDiagnostics(t))
             .catch(() => []);
           await conn.notify("textDocument/publishDiagnostics", {
-            uri,
+            uri: ev.uri,
             diagnostics,
           });
         }
@@ -242,6 +250,7 @@ export default async function lsp() {
   // scans every fileText entry.
   const didClose = async (uri: string) => {
     openUris.delete(uri);
+    clientUris.delete(uri);
     if (!ctx) return;
     try {
       const text = await Deno.readTextFile(fromFileUrl(uri));
@@ -293,6 +302,11 @@ export default async function lsp() {
       return;
     }
 
+    const sentUri = params?.textDocument?.uri;
+    if (typeof sentUri === "string") {
+      params.textDocument.uri = canonicalUri(sentUri);
+    }
+
     switch (method) {
       case "initialize":
         return initialize(id!, params);
@@ -305,6 +319,7 @@ export default async function lsp() {
 
       case "textDocument/didOpen": {
         const uri = params.textDocument.uri;
+        clientUris.set(uri, sentUri);
         if (isToml(uri)) {
           if (isManifest(uri)) {
             tomlDocs.set(uri, params.textDocument.text);
@@ -348,10 +363,11 @@ export default async function lsp() {
         if (isToml(uri)) {
           if (tomlDocs.delete(uri)) {
             await conn.notify("textDocument/publishDiagnostics", {
-              uri,
+              uri: sentUri,
               diagnostics: [],
             });
           }
+          clientUris.delete(uri);
         } else {
           await didClose(uri);
         }
@@ -395,13 +411,21 @@ export default async function lsp() {
       case "textDocument/definition":
         return conn.respond(
           id!,
-          ctx ? definition(ctx, params.textDocument.uri, params.position) : [],
+          ctx
+            ? locsToClient(
+              definition(ctx, params.textDocument.uri, params.position),
+            )
+            : [],
         );
 
       case "textDocument/references":
         return conn.respond(
           id!,
-          ctx ? references(ctx, params.textDocument.uri, params.position) : [],
+          ctx
+            ? locsToClient(
+              references(ctx, params.textDocument.uri, params.position),
+            )
+            : [],
         );
 
       default:
