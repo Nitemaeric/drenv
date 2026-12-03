@@ -2,6 +2,7 @@ import {
   constantPath,
   CORE_CLASSES,
   enclosingMethod,
+  selfKind,
   unwrapParens,
 } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
@@ -80,6 +81,15 @@ const engineSingletonOnly = (
   return !!matches?.length && matches.every((e) => e.singleton);
 };
 
+/** True when the cursor is past the `)` that closes this call's arguments.
+ * The call is finished: its signature is no longer the one being typed. */
+const closedBefore = (call: Node, pos: Pos): boolean => {
+  const args = call.childForFieldName("arguments");
+  const close = args?.lastChild;
+  return !!close && close.type === ")" && !close.isMissing &&
+    beforeOrAt(pos, close.endPosition.row, close.endPosition.column);
+};
+
 export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return null;
@@ -91,7 +101,9 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     });
   const here = at(pos.character);
   const prev = at(pos.character - 1);
-  const node = commaCall(here) ?? commaCall(prev) ?? callFrom(prev);
+  let node = commaCall(here) ?? commaCall(prev) ?? callFrom(prev);
+  // `f.go(1, 2)|` and the block after it belong to the enclosing call, if any.
+  while (node && closedBefore(node, pos)) node = callFrom(node.parent);
   if (!node) return null;
 
   const methodNode = node.childForFieldName("method");
@@ -102,7 +114,12 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const receiverNode = node.childForFieldName("receiver");
   const receiver = receiverNode?.text;
   let method = methodNode?.text;
-  if (!receiverNode || !receiver || !method) return null;
+  if (!method) return null;
+  // `go(1, |)` is a call on `self`. The engine has no receiver-less entry.
+  if (!receiverNode || !receiver) {
+    const def = selfMethod(ctx, uri, node, method);
+    return def ? renderUser(ctx, def, node, pos, method, true) : null;
+  }
   // Cursor on `mp` in `unit.mp=(1)` signs the writer. Cursor on `=` is outside
   // the method token, so it may still see the reader.
   if (
@@ -167,6 +184,46 @@ const activeIndex = (call: Node, pos: Pos): number => {
   return active;
 };
 
+/** Index of the argument the cursor is in: the commas written before it. */
+const typedIndex = (call: Node, pos: Pos): number => {
+  const args = call.childForFieldName("arguments");
+  let n = 0;
+  for (let i = 0; i < (args?.childCount ?? 0); i++) {
+    const child = args!.child(i)!;
+    if (
+      child.type === "," &&
+      beforeOrAt(pos, child.endPosition.row, child.endPosition.column)
+    ) n++;
+  }
+  return n;
+};
+
+/** The method a call on `self` reaches from this node: the enclosing class
+ * chain (instance or singleton side, as `self` is here), then a top-level
+ * def, which every object answers to. Several top-level defs of one name in
+ * other files stay quiet. */
+const selfMethod = (
+  ctx: Ctx,
+  uri: string,
+  call: Node,
+  method: string,
+): Def | undefined => {
+  const kind = selfKind(call);
+  if (kind === "skip") return undefined;
+  const ns = ctx.resolver.enclosingNamespace(call);
+  const own = ns
+    ? ctx.resolver.nearestMethod(ns, method, kind === "singleton")
+    : undefined;
+  if (own) return own;
+  const top = (ctx.ws.defs.get(method) ?? []).filter((d) =>
+    d.kind === "method" && !d.container && !d.singleton
+  );
+  const here = top.filter((d) => d.uri === uri);
+  // A later def in the same file replaces an earlier one.
+  if (here.length > 0) return here.at(-1);
+  return top.length === 1 ? top[0] : undefined;
+};
+
 const argCount = (call: Node): number => {
   const args = call.childForFieldName("arguments");
   if (!args) return 0;
@@ -181,12 +238,43 @@ const argCount = (call: Node): number => {
 
 const formatType = (type: string): string => typeArms(type).join(", ");
 
-const fits = (sig: YardSig, count: number): boolean => {
+const arity = (sig: YardSig) => {
   const params = sig.params.filter((p) => !p.label.startsWith("&"));
-  const rest = params.some((p) => p.rest);
-  const required = params.filter((p) => !p.rest && !p.optional).length;
-  const optional = params.filter((p) => p.optional).length;
+  return {
+    rest: params.some((p) => p.rest),
+    required: params.filter((p) => !p.rest && !p.optional).length,
+    optional: params.filter((p) => p.optional).length,
+  };
+};
+
+const fits = (sig: YardSig, count: number): boolean => {
+  const { rest, required, optional } = arity(sig);
   return count >= required && (rest || count <= required + optional);
+};
+
+/** True when the overload has a parameter for `count` arguments. */
+const holds = (sig: YardSig, count: number): boolean => {
+  const { rest, required, optional } = arity(sig);
+  return rest || count <= required + optional;
+};
+
+/** The overload for the argument being typed. `move(1, |)` is typing a second
+ * argument, so `move(point)` is out even though one argument is written. A
+ * cursor past the last comma needs an overload with room for one more: when
+ * exactly one has it, that is the one. Otherwise the written arguments
+ * decide, among the overloads with room. Zero or several stay quiet. */
+const pickOverload = (
+  overloads: YardSig[],
+  call: Node,
+  pos: Pos,
+): YardSig | null => {
+  const written = argCount(call);
+  const typed = typedIndex(call, pos);
+  const needed = typed >= written && typed > 0 ? typed + 1 : written;
+  const room = overloads.filter((s) => holds(s, needed));
+  if (needed > written && room.length === 1) return room[0]!;
+  const fit = room.filter((s) => fits(s, written));
+  return fit.length === 1 ? fit[0]! : null;
 };
 
 const pieceOf = (
@@ -208,9 +296,8 @@ const renderUser = (
   let pieces: string[];
   let ret: string | undefined;
   if (overloads.length) {
-    const fit = overloads.filter((s) => fits(s, argCount(call)));
-    if (fit.length !== 1) return null;
-    const sig = fit[0]!;
+    const sig = pickOverload(overloads, call, pos);
+    if (!sig) return null;
     pieces = sig.params.map((p) => pieceOf(p.name, p.label, p.type));
     ret = sig.returns;
     if (!ret && !sig.params.some((p) => p.type)) return null;
@@ -278,7 +365,9 @@ const userSignature = (
   const { resolver } = ctx;
   let def: Def | undefined;
   const bare = unwrapParens(recv) ?? recv;
-  if (bare.type === "constant" || bare.type === "scope_resolution") {
+  if (bare.type === "self") {
+    def = selfMethod(ctx, uri, call, method);
+  } else if (bare.type === "constant" || bare.type === "scope_resolution") {
     // `(Game)::Host` and `(Foo::Bar)` name that class. `Game::(Host)` is a call.
     const path = constantPath(bare);
     const q = path

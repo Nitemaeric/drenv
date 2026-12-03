@@ -47,6 +47,8 @@ Show every method the engine or the project can actually reach.
       `@return` is one hop. A comma union completes every arm. `shipped`
 - [x] `@!method` and `@!attribute` complete, hover, and define like real defs.
       `[r]` / `[w]` / `[rw]` follow YARD. `shipped`
+- [x] A dot typed as the last statement before `end` keeps the enclosing `class`
+      / `module` in the index, so it completes like any other dot. `shipped`
 - [ ] `require` path completion. `out` — DragonRuby has no gem load path.
       Vendored libraries are indexed as source.
 - [ ] Ruby keyword snippets. `out` — the editor owns snippets. ruby-lsp and
@@ -79,7 +81,11 @@ Show every method the engine or the project can actually reach.
 - [x] User methods. A method with no own or inherited `@param` / `@return` stays
       quiet. Engine signatures stay exact. `shipped`
 - [x] `@param` names and types on that signature. `shipped`
-- [x] `@overload` picked by argument count when one variant fits. Zero or
+- [x] Bare calls and `self.` calls: the method `self` reaches in the enclosing
+      class chain, then a top-level def. `shipped`
+- [x] Help ends at the closing paren. An enclosing call takes over. `shipped`
+- [x] `@overload` picked by argument count when one variant fits. Past the last
+      comma, the variant must have room for the argument being typed. Zero or
       several fits stay quiet. `shipped`
 
 ## Navigation
@@ -108,9 +114,11 @@ Show every method the engine or the project can actually reach.
 
 Warn only where the server owns the whole surface.
 
-- [x] Syntax errors from the tree. `shipped`
+- [x] Syntax errors from the tree. A dot left at the end of a line is underlined
+      at the dot, not across the code it would swallow. `shipped`
 - [x] Unknown method, arity, keywords, and duck shapes for `Geometry` and
-      `Easing` only. `shipped`
+      `Easing` only. A method the project defines on either module is never
+      warned, and completes after `Geometry.`. `shipped`
 - [x] Performance hints from the engine guide, at Information. `shipped`
 - [x] `drenv.toml` keys and unknown keys. `shipped`
 - [ ] Core classes (`Array`, `String`, …) never get those warnings. They have
@@ -171,7 +179,8 @@ In:
 - `@!method` and `@!attribute` become definitions: completion, hover, and
   definition.
 - `@overload` supplies signature help when the argument count selects one
-  variant. When it does not, signature help stays quiet.
+  variant. A cursor past the last comma counts the argument being typed. When no
+  single variant is selected, signature help stays quiet.
 - A method with no `@param` or `@return` inherits them from the nearest ancestor
   method of the same name and the same singleton bit.
 - `Factory.` lists singleton methods (own, inherited, `extend`). `class << self`

@@ -173,6 +173,38 @@ describe("completion", () => {
     assert(labels.includes("rotate_point"));
   });
 
+  it("lists methods the project adds to an engine module after `Geometry.`", () => {
+    const src = [
+      "module Geometry",
+      "  # My helper.",
+      "  def self.my_helper(a); end",
+      "  class << self",
+      "    def eigen_helper; end",
+      "  end",
+      "  def self.distance(a); end",
+      "end",
+      "class Unrelated",
+      "  def self.not_geometry; end",
+      "end",
+      "def tick args",
+      "  Geometry.",
+      "  1",
+      "end",
+      "",
+    ].join("\n");
+    const local: Ctx = { ...ctx, ws: new Workspace(ruby) };
+    local.resolver = new Resolver(local.ws);
+    local.yard = new YardRenderer(local.resolver);
+    const u = "file:///test/geometry_ext.rb";
+    local.ws.indexFile(u, src);
+    const labels = labelsOf(completion(local, u, { line: 12, character: 11 }));
+    assert(labels.includes("my_helper"), labels.join(","));
+    assert(labels.includes("eigen_helper"));
+    assert(!labels.includes("not_geometry"));
+    assertEquals(labels.filter((l) => l === "distance").length, 1);
+    assert(labels.includes("rotate_point"));
+  });
+
   it("carries the signature in the completion detail", () => {
     const items = completion(ctx, URI, { line: 1, character: 11 });
     const dist = items.find((i) =>
@@ -1247,6 +1279,173 @@ describe("completion — core new and class-side bare names", () => {
     assert(!game.includes("inner_sing"), game.join(","));
     for (const name of ["game_inner", "game_plain", "game_space"]) {
       assert(plain.includes(name), plain.join(","));
+    }
+  });
+});
+
+describe("completion — a dot on the last line of a method", () => {
+  // `§` is the cursor. Each case is run twice: as written, where the dot is
+  // the last thing before `end`, and with one more statement after it.
+  const labelsAt = (marked: string): string[] => {
+    const ws = new Workspace(ruby);
+    const resolver = new Resolver(ws);
+    const local: Ctx = {
+      ws,
+      resolver,
+      yard: new YardRenderer(resolver),
+      engine: ctx.engine,
+    };
+    const u = "file:///test/last_line.rb";
+    const before = marked.slice(0, marked.indexOf("§")).split("\n");
+    ws.indexFile(u, marked.replace("§", ""));
+    return labelsOf(
+      completion(local, u, {
+        line: before.length - 1,
+        character: before.at(-1)!.length,
+      }),
+    ).sort();
+  };
+  const withNext = (marked: string): string =>
+    marked.replace("§\n", "§\n      later\n");
+
+  const KID = (body: string) =>
+    [
+      "class Kid",
+      "  def a; end",
+      "  def self.make; end",
+      "  def initialize",
+      "    @k = Kid.new",
+      "  end",
+      "  def run",
+      "    k = Kid.new",
+      `    ${body}§`,
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+
+  const NESTED = (body: string) =>
+    [
+      "module Game",
+      "  class Player",
+      "    def hp; end",
+      "  end",
+      "  class Enemy < Player",
+      "    def atk; end",
+      "  end",
+      "  module UI",
+      "    class Player",
+      "      def draw; end",
+      "    end",
+      "    def self.make",
+      `      ${body}§`,
+      "    end",
+      "  end",
+      "end",
+      "class Player",
+      "  def top; end",
+      "end",
+      "",
+    ].join("\n");
+
+  const COMPACT = (body: string) =>
+    [
+      "module Game",
+      "  class Player",
+      "    def hp; end",
+      "  end",
+      "end",
+      "class Game::Enemy < Game::Player",
+      "  def atk; end",
+      "  def self.spawn; end",
+      "  def more",
+      "    e = Game::Enemy.new",
+      `    ${body}§`,
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+
+  const EIGEN = (body: string) =>
+    [
+      "class Factory",
+      "  def piece; end",
+      "  class << self",
+      "    def build; end",
+      "    def make",
+      "      f = Factory.new",
+      `      ${body}§`,
+      "    end",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+
+  const MODULE = (body: string) =>
+    [
+      "module Tools",
+      "  def self.sharpen; end",
+      "  def self.run",
+      `    ${body}§`,
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+
+  const cases: [string, string, string[]][] = [
+    ["class: self.", KID("self."), ["a", "initialize", "run"]],
+    ["class: Kid.", KID("Kid."), ["make"]],
+    ["class: @k.", KID("@k."), ["a", "initialize", "run"]],
+    ["class: k.", KID("k."), ["a", "initialize", "run"]],
+    ["class: k&.", KID("k&."), ["a", "initialize", "run"]],
+    ["class: y = k.", KID("y = k."), ["a", "initialize", "run"]],
+    ["class: puts k.", KID("puts k."), ["a", "initialize", "run"]],
+    ["class: y = Kid.new(1).", KID("y = Kid.new(1)."), [
+      "a",
+      "initialize",
+      "run",
+    ]],
+    ["class: y = (k).", KID("y = (k)."), ["a", "initialize", "run"]],
+    ["nested: Enemy.new local", NESTED("p = Enemy.new; p."), ["atk", "hp"]],
+    ["nested: lexical Player", NESTED("p = Player.new; p."), ["draw"]],
+    ["nested: Game::Player", NESTED("p = Game::Player.new; p."), ["hp"]],
+    ["nested: ::Player", NESTED("p = ::Player.new; p."), ["top"]],
+    ["nested: self. in def self", NESTED("self."), ["make"]],
+    ["compact: self.", COMPACT("self."), ["atk", "hp", "more"]],
+    ["compact: e.", COMPACT("e."), ["atk", "hp", "more"]],
+    ["compact: Game::Enemy.", COMPACT("Game::Enemy."), ["spawn"]],
+    ["class << self: self.", EIGEN("self."), ["build", "make"]],
+    ["class << self: f.", EIGEN("f."), ["piece"]],
+    ["class << self: Factory.", EIGEN("Factory."), ["build", "make"]],
+    ["module: self.", MODULE("self."), ["run", "sharpen"]],
+    ["module: Tools.", MODULE("Tools."), ["run", "sharpen"]],
+  ];
+
+  for (const [name, marked, expected] of cases) {
+    it(name, () => {
+      assertEquals(labelsAt(withNext(marked)), expected);
+      assertEquals(labelsAt(marked), expected);
+    });
+  }
+
+  it("keeps the bare list of the enclosing class after `Kid::`", () => {
+    const labels = labelsAt(KID("Kid::"));
+    assert(labels.includes("Kid"));
+    assert(labels.includes("a"));
+  });
+
+  it("completes a dot before `else`, `}` and a trailing comment", () => {
+    const wrap = (lines: string[]) =>
+      ["class Kid", "  def a; end", "  def run", ...lines, "  end", "end", ""]
+        .join("\n");
+    for (
+      const lines of [
+        ["    if a", "      self.§", "    else", "      1", "    end"],
+        ["    [1].each { |x| self.§", "    }"],
+        ["    self.§ # todo", "", "    # more"],
+      ]
+    ) {
+      assertEquals(labelsAt(wrap(lines)), ["a", "run"], lines.join("/"));
     }
   });
 });

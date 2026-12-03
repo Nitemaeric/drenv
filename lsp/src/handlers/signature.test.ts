@@ -178,7 +178,7 @@ describe("signatureHelp", () => {
     const line = FIXTURE.split("\n")[overArgLine];
     const sig: Sig = signatureHelp(ctx, URI, {
       line: overArgLine,
-      character: line.length, // past every argument
+      character: line.length - 1, // past every argument, before the `)`
     });
     assertEquals(sig.signatures[0].parameters.length, 3);
     assertEquals(sig.activeParameter, 2);
@@ -416,6 +416,205 @@ describe("signatureHelp", () => {
     assertEquals(
       at("(:: Geometry).distance").signatures[0].label,
       "(:: Geometry).distance(point_one, point_two)",
+    );
+  });
+});
+
+describe("signatureHelp — calls on self, closed calls, overloads", () => {
+  const fresh = (name: string, marked: string) => {
+    const ws = new Workspace(ruby);
+    const resolver = new Resolver(ws);
+    const local: Ctx = {
+      ws,
+      resolver,
+      yard: new YardRenderer(resolver),
+      engine: ctx.engine,
+    };
+    const uri = `file:///test/${name}`;
+    const marks = new Map<string, { line: number; character: number }>();
+    let text = "";
+    let last = 0;
+    for (const m of marked.matchAll(/«(\w+)»/g)) {
+      text += marked.slice(last, m.index);
+      const lines = text.split("\n");
+      marks.set(m[1]!, {
+        line: lines.length - 1,
+        character: lines.at(-1)!.length,
+      });
+      last = m.index! + m[0].length;
+    }
+    ws.indexFile(uri, text + marked.slice(last));
+    return (mark: string): string | null => {
+      const sig: Sig = signatureHelp(local, uri, marks.get(mark)!);
+      return sig ? `${sig.signatures[0].label} @${sig.activeParameter}` : null;
+    };
+  };
+
+  const SELF = [
+    "# @param kind [Symbol]",
+    "# @param n [Integer]",
+    "# @return [Array]",
+    "def spawn(kind, n = 1); end",
+    "def untyped(a, b); end",
+    "class Base",
+    "  # @param speed [Integer]",
+    "  def inherited(speed, extra); end",
+    "end",
+    "class Foo < Base",
+    "  # @param a [Integer]",
+    "  # @param b [String]",
+    "  def go(a, b); end",
+    "  # @param name [String]",
+    "  def self.build(name, opts); end",
+    "  # @param other [Foo]",
+    "  def self.go(other); end",
+    "  def run",
+    "    go(1, «bare»)",
+    "    go 1, «command»2",
+    "    self.go(1, «self»)",
+    "    spawn(:x, «top»)",
+    "    inherited(1, «inherited»)",
+    "    untyped(1, «untyped»)",
+    "    build(1, «wrong_side»)",
+    "    missing(1, «missing»)",
+    "  end",
+    "  def self.make",
+    "    build(1, «class_bare»)",
+    "    self.build(1, «class_self»)",
+    "    go(«class_go»)",
+    "    spawn(:x, «class_top»)",
+    "  end",
+    "  class << self",
+    "    def eigen",
+    "      build(1, «eigen»)",
+    "    end",
+    "  end",
+    "  build(«body»)",
+    "end",
+    "spawn(:x, «script»)",
+    "",
+  ].join("\n");
+
+  it("signs a bare call and `self.` with the method `self` reaches", () => {
+    const sig = fresh("self.rb", SELF);
+    assertEquals(sig("bare"), "go(a: Integer, b: String) @1");
+    assertEquals(sig("command"), "go(a: Integer, b: String) @1");
+    assertEquals(sig("self"), "self.go(a: Integer, b: String) @1");
+    assertEquals(sig("inherited"), "inherited(speed: Integer, extra) @1");
+    // A class method, the eigenclass and the class body call the class side.
+    assertEquals(sig("class_bare"), "build(name: String, opts) @1");
+    assertEquals(sig("class_self"), "self.build(name: String, opts) @1");
+    assertEquals(sig("class_go"), "go(other: Foo) @0");
+    assertEquals(sig("eigen"), "build(name: String, opts) @1");
+    assertEquals(sig("body"), "build(name: String, opts) @0");
+  });
+
+  it("signs a top-level def from a method, a class method and the script", () => {
+    const sig = fresh("self.rb", SELF);
+    const label = "spawn(kind: Symbol, n: Integer) → Array @1";
+    assertEquals(sig("top"), label);
+    assertEquals(sig("class_top"), label);
+    assertEquals(sig("script"), label);
+  });
+
+  it("stays quiet for an untyped, unreachable or unknown bare call", () => {
+    const sig = fresh("self.rb", SELF);
+    assertEquals(sig("untyped"), null);
+    // `build` is a class method. An instance method cannot call it bare.
+    assertEquals(sig("wrong_side"), null);
+    assertEquals(sig("missing"), null);
+  });
+
+  it("ends at the closing paren and hands over to the enclosing call", () => {
+    const sig = fresh(
+      "closed.rb",
+      [
+        "class Foo",
+        "  # @param a [Integer]",
+        "  # @param b [String]",
+        "  def go(a, b); end",
+        "  # @param x [Integer]",
+        "  # @param y [Integer]",
+        "  def wrap(x, y); end",
+        "end",
+        "def tick args",
+        "  f = Foo.new",
+        "  f.go(1, 2«inside»)«after»",
+        "  f.wrap(f.go(1, 2)«outer», 3)",
+        "  f.wrap(1, f.go(1, 2)«outer_last»)",
+        "  f.go(1, 2) do |i|",
+        "    i«block»",
+        "  end",
+        "  Geometry.distance(a, b)«engine»",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(sig("inside"), "f.go(a: Integer, b: String) @1");
+    assertEquals(sig("after"), null);
+    // Label only: at the end of an argument the active index is not locked.
+    assertEquals(
+      sig("outer")?.split(" @")[0],
+      "f.wrap(x: Integer, y: Integer)",
+    );
+    assertEquals(sig("outer_last"), "f.wrap(x: Integer, y: Integer) @1");
+    assertEquals(sig("block"), null);
+    assertEquals(sig("engine"), null);
+  });
+
+  it("picks the overload for the argument being typed", () => {
+    const sig = fresh(
+      "overload.rb",
+      [
+        "class Sprite",
+        "  # @overload move(x, y)",
+        "  #   @param x [Integer]",
+        "  #   @param y [Integer]",
+        "  # @overload move(point)",
+        "  #   @param point [Hash]",
+        "  def move(*args); end",
+        "  # @overload at(x)",
+        "  #   @param x [Integer]",
+        "  # @overload at(x, y)",
+        "  #   @param x [Integer]",
+        "  #   @param y [Integer]",
+        "  # @overload at(x, y, z)",
+        "  #   @param x [Integer]",
+        "  #   @param y [Integer]",
+        "  #   @param z [Integer]",
+        "  def at(*args); end",
+        "  def run",
+        "    move(1, «bare»)",
+        "  end",
+        "end",
+        "def tick args",
+        "  s = Sprite.new",
+        "  s.move(1, «second»)",
+        "  s.move(1«first»)",
+        "  s.move(«empty»)",
+        "  s.move(1, 2, «third»)",
+        "  s.move(1, «before»2)",
+        "  s.move(1«written», 2)",
+        "  s.at(1, «two_left»)",
+        "  s.at(1, 2, «one_left»)",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const xy = "move(x: Integer, y: Integer)";
+    assertEquals(sig("second"), `s.${xy} @1`);
+    assertEquals(sig("bare"), `${xy} @1`);
+    // Within the written arguments the count still decides.
+    assertEquals(sig("first"), "s.move(point: Hash) @0");
+    assertEquals(sig("before"), `s.${xy} @1`);
+    assertEquals(sig("written")?.split(" @")[0], `s.${xy}`);
+    // No argument, a third argument, or two overloads with room: quiet.
+    assertEquals(sig("empty"), null);
+    assertEquals(sig("third"), null);
+    assertEquals(sig("two_left"), null);
+    assertEquals(
+      sig("one_left"),
+      "s.at(x: Integer, y: Integer, z: Integer) @2",
     );
   });
 });
