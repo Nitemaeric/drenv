@@ -170,7 +170,8 @@ export class Workspace {
   /** Indexes all `.rb` under each root's `mygame/` (app/, lib/, or any layout)
    * plus a top-level `app`/`lib`, excluding `vendor/`; then the vendored
    * packages under `<root>/mygame/vendor` and `<root>/vendor`, skipping twins
-   * computed per vendor base (missing dirs are swallowed). `fileText`/
+   * computed per vendor base (missing dirs are swallowed; an unreadable dir or
+   * an unreadable/unparseable file skips only itself). `fileText`/
    * `fileTree` cover every scanned on-disk file, not just open buffers.
    * `indexedRoots` is the `resolve()`-normalized set of all indexed roots — it
    * must include the workspace root passed to the server plus every detected

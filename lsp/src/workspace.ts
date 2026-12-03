@@ -1,4 +1,3 @@
-import { walk } from "@std/fs";
 import {
   dirname,
   fromFileUrl,
@@ -669,21 +668,36 @@ export class Workspace {
     close();
   }
 
+  /** A missing or unreadable directory, or a `.rb` that cannot be read or
+   * indexed (an editor lock symlink, a parser failure), skips only itself. */
   async #indexTree(
     dir: string,
     seen: Set<string>,
     skip: RegExp[] = [],
   ): Promise<void> {
+    let entries: Deno.DirEntry[];
     try {
-      for await (
-        const entry of walk(dir, { exts: [".rb"], includeDirs: false, skip })
-      ) {
-        const uri = toFileUrl(entry.path).href;
-        seen.add(uri);
-        this.indexFile(uri, await Deno.readTextFile(entry.path));
-      }
+      entries = await Array.fromAsync(Deno.readDir(dir));
     } catch {
-      // Directory doesn't exist in this project shape — fine.
+      return;
+    }
+    for (const entry of entries) {
+      const path = join(dir, entry.name);
+      if (skip.some((re) => re.test(path))) continue;
+      // Symlinked directories are not followed, as with `walk`.
+      if (entry.isDirectory) {
+        await this.#indexTree(path, seen, skip);
+        continue;
+      }
+      if (!entry.name.endsWith(".rb")) continue;
+      const uri = toFileUrl(path).href;
+      try {
+        this.indexFile(uri, await Deno.readTextFile(path));
+        seen.add(uri);
+      } catch (error) {
+        this.removeFile(uri);
+        console.error(`drenv-lsp: skipped ${path}:`, error);
+      }
     }
   }
 }

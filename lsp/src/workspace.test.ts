@@ -694,6 +694,54 @@ describe("Workspace.scan", () => {
     }
   });
 
+  it("skips only a .rb it cannot read or parse, not the rest of the tree", async () => {
+    const root = await Deno.makeTempDir();
+    try {
+      const write = async (rel: string, text: string) => {
+        const path = join(root, rel);
+        await Deno.mkdir(join(path, ".."), { recursive: true });
+        await Deno.writeTextFile(path, text);
+      };
+      await write("mygame/app/a.rb", "def a_one; end\n");
+      await write("mygame/app/m.rb", "def m_two; end\n");
+      await write("mygame/app/z/z.rb", "def z_three; end\n");
+      const all = ["a_one", "m_two", "z_three"];
+      const names = async () => {
+        const ws = new Workspace(ruby);
+        await ws.scan([root], new Set());
+        return all.filter((name) => ws.defs.has(name));
+      };
+      assertEquals(await names(), all);
+
+      // The parser throws on a heredoc identifier this long.
+      const id = "A".repeat(300);
+      await write("mygame/app/b.rb", `X = <<~${id}\n  hi\n${id}\n`);
+      assertEquals(await names(), all);
+
+      // Emacs leaves a dangling `.#name.rb` link beside a modified buffer.
+      // Creating a symlink needs extra rights on Windows.
+      const linked = await Deno.symlink(
+        "user@host.1234:17000",
+        join(root, "mygame", "app", ".#m.rb"),
+      ).then(() => true, () => false);
+      if (linked) assertEquals(await names(), all);
+
+      // An unreadable directory skips only itself.
+      const locked = join(root, "mygame", "app", "locked");
+      await write("mygame/app/locked/l.rb", "def l_four; end\n");
+      if (Deno.build.os !== "windows" && Deno.uid() !== 0) {
+        await Deno.chmod(locked, 0o000);
+        try {
+          assertEquals(await names(), all);
+        } finally {
+          await Deno.chmod(locked, 0o755);
+        }
+      }
+    } finally {
+      await Deno.remove(root, { recursive: true });
+    }
+  });
+
   it("drops defs for a deleted .rb file", async () => {
     const root = await Deno.makeTempDir();
     try {
