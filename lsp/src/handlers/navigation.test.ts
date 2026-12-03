@@ -580,6 +580,56 @@ describe("definition", () => {
   });
 });
 
+describe("value constants", () => {
+  const src = [
+    "LIMIT = 9", // 0
+    "class Kid", // 1
+    "  # Most kids.", // 2
+    "  MAX = 3", // 3
+    "  Point = Struct.new(:x, :y)", // 4
+    "  def run", // 5
+    "    pt = Point.new(MAX, LIMIT)", // 6
+    "    pt", // 7
+    "  end", // 8
+    "end", // 9
+    "Kid::MAX", // 10
+    "MAX", // 11
+    "",
+  ].join("\n");
+  const shown = (ctx: Ctx, pos: { line: number; character: number }) =>
+    (hover(ctx, uri("consts.rb"), pos) as { contents?: { value?: string } })
+      ?.contents
+      ?.value ?? "";
+
+  it("hovers and jumps to a constant assigned in a class body", () => {
+    const ctx = ctxOf({ "consts.rb": src });
+    for (
+      const [needle, line, want, defLine] of [
+        ["MAX", 6, "**Kid::MAX**", 3],
+        ["Point", 6, "**Kid::Point**", 4],
+        ["LIMIT", 6, "**LIMIT**", 0],
+        ["MAX", 10, "**Kid::MAX**", 3],
+      ] as const
+    ) {
+      const pos = at(src, needle, line);
+      assertStringIncludes(shown(ctx, pos), want);
+      assertEquals(
+        definition(ctx, uri("consts.rb"), pos).map((loc) =>
+          loc.range.start.line
+        ),
+        [defLine],
+        `${needle} on line ${line}`,
+      );
+    }
+    assertStringIncludes(shown(ctx, at(src, "MAX", 6)), "Most kids.");
+  });
+
+  it("does not reach a nested constant from outside its namespace", () => {
+    const ctx = ctxOf({ "consts.rb": src });
+    assertEquals(definition(ctx, uri("consts.rb"), at(src, "MAX", 11)), []);
+  });
+});
+
 describe("references", () => {
   it("scopes a local's references to its method", () => {
     const src = [

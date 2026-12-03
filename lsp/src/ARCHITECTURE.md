@@ -159,6 +159,8 @@ export class Workspace {
   fileTree(uri: string): Tree | undefined;
   fileUris(): Iterable<string>;
   /** The spike's indexFile visitor: containers, method/class/module defs,
+   * value constants (`MAX = 3`, `A, B = …`, `X ||= …` in a namespace body or
+   * at top level; kind `constant`, resolved like a class by `resolveConst`),
    * attr_reader/writer/accessor symbol defs, superclass capture, `include`/
    * `extend` module-name capture on the enclosing namespace, line-walk docAbove
    * (comments are NOT reliable tree siblings). If the parser throws, the text
@@ -366,19 +368,21 @@ inside the `initialize` handler (they need `rootUri`/`rootPath`); `Ruby.init` is
 the only pre-loop setup. With no project markers the server goes dormant:
 respond with empty `capabilities` and a `serverInfo.version` whose string
 contains `"dormant"` (client-test asserts on it). didOpen/didChange reindex +
-publish diagnostics. didClose (new behavior, not in the spike) re-reads the uri
-from disk and re-indexes it if it still exists and `wouldScan` accepts it,
-calling `removeFile` otherwise — closing a still-on-disk file must not drop its
-defs or `fileText` (references scans every `fileText` entry), and closing a
-vendored twin or a file outside the scanned trees must not leave it indexed.
-Watch events for a `.rb` apply the same `wouldScan` test. **Every request/
-notification is wrapped in try/catch: a handler failure logs to stderr and
-answers `null` (never an LSP error object) — it must never kill the server.**
-Unknown methods: respond `null` to requests, ignore notifications. Preserve the
-spike's initialize response shape. Every uri the client sends (document sync,
-watch events, request params) is mapped through `canonicalUri`, the spelling
-`scan` writes, so one file is one index entry; diagnostics and locations for an
-open document use the spelling the client opened it with.
+publish diagnostics for a Ruby document only (`languageId` `ruby` or a `.rb`
+path); any other non-manifest document (a README) is ignored. didClose (new
+behavior, not in the spike) re-reads the uri from disk and re-indexes it if it
+still exists and `wouldScan` accepts it, calling `removeFile` otherwise —
+closing a still-on-disk file must not drop its defs or `fileText` (references
+scans every `fileText` entry), and closing a vendored twin or a file outside the
+scanned trees must not leave it indexed. Watch events for a `.rb` apply the same
+`wouldScan` test. **Every request or notification is wrapped in try/catch: a
+handler failure logs to stderr and answers `null` (never an LSP error object) —
+it must never kill the server.** Unknown methods: respond `null` to requests,
+ignore notifications. Preserve the spike's initialize response shape. Every uri
+the client sends (document sync, watch events, request params) is mapped through
+`canonicalUri`, the spelling `scan` writes, so one file is one index entry;
+diagnostics and locations for an open document use the spelling the client
+opened it with.
 
 ## Fleet contracts (P2 + P3)
 

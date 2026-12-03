@@ -618,6 +618,46 @@ describe("vendorSkips", () => {
   });
 });
 
+describe("Workspace.indexFile value constants", () => {
+  it("indexes constants a namespace body or the top level assigns", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      "file:///p/c.rb",
+      [
+        "TOP = 1",
+        "module Game",
+        "  MAX = 3",
+        "  Point = Struct.new(:x, :y)",
+        "  A, Ui::B = 1, 2",
+        "  SEEN ||= {}",
+        "  ::ROOT = 0",
+        "  class << self",
+        "    EIGEN = 1",
+        "  end",
+        "  def run",
+        "    local = 1",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const consts = [...ws.defs].flatMap(([name, locs]) =>
+      locs.filter((l) => l.kind === "constant").map((l) =>
+        `${l.container ? `${l.container}::` : ""}${name}@${l.range.start.line}`
+      )
+    ).sort();
+    assertEquals(consts, [
+      "Game::A@4",
+      "Game::MAX@2",
+      "Game::Point@3",
+      "Game::SEEN@5",
+      "Game::Ui::B@4",
+      "ROOT@6",
+      "TOP@0",
+    ]);
+  });
+});
+
 describe("Workspace.indexFile when the parser throws", () => {
   it("keeps text, tree and defs in step, and recovers on the next parse", () => {
     const ws = new Workspace(ruby);

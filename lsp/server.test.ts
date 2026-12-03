@@ -196,6 +196,60 @@ Deno.test("a buffer the parser throws on still gets diagnostics and recovers", a
   }
 });
 
+Deno.test("a document that is not Ruby stays out of the Ruby index", async () => {
+  const root = await Deno.makeTempDir({ prefix: "drenv-lsp-server-" });
+  try {
+    await ensureDir(join(root, "mygame", "app"));
+    const mainPath = join(root, "mygame", "app", "main.rb");
+    const MAIN = "def tick args\n  readme_only\nend\n";
+    await Deno.writeTextFile(mainPath, MAIN);
+    const mainUri = toFileUrl(mainPath).href;
+    const readmeUri = toFileUrl(join(root, "README.md")).href;
+
+    const sess = openSession(root);
+    await sess.request("initialize", {
+      processId: null,
+      rootUri: toFileUrl(root).href,
+      capabilities: {},
+    });
+    await sess.notify("textDocument/didOpen", {
+      textDocument: {
+        uri: readmeUri,
+        languageId: "markdown",
+        version: 1,
+        text: "# Title\n\ndef readme_only\nend\n\nSome `code`: def (\n",
+      },
+    });
+    await sess.notify("textDocument/didChange", {
+      textDocument: { uri: readmeUri, version: 2 },
+      contentChanges: [{ text: "def readme_only\nend\n(\n" }],
+    });
+    await sess.notify("textDocument/didOpen", {
+      textDocument: {
+        uri: mainUri,
+        languageId: "ruby",
+        version: 1,
+        text: MAIN,
+      },
+    });
+    // deno-lint-ignore no-explicit-any
+    const def: any = await sess.request("textDocument/definition", {
+      textDocument: { uri: mainUri },
+      position: { line: 1, character: 4 },
+    });
+    assertEquals(def, []);
+    const readmeDiagnostics = sess.inbound().filter((m) =>
+      m.method === "textDocument/publishDiagnostics" &&
+      m.params.uri === readmeUri && m.params.diagnostics.length > 0
+    );
+    assertEquals(readmeDiagnostics, []);
+
+    await sess.close();
+  } finally {
+    await Deno.remove(root, { recursive: true }).catch(() => {});
+  }
+});
+
 Deno.test("didChangeWatchedFiles Deleted preserves an open buffer's overlay", async () => {
   const root = await Deno.makeTempDir({ prefix: "drenv-lsp-server-" });
   try {

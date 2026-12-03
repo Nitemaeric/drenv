@@ -415,6 +415,40 @@ export class Workspace {
         }
       }
 
+      // `MAX = 3`, `Point = Struct.new(...)`, `A, B = 1, 2` and `MAX ||= 3` in
+      // a namespace body or at top level define constants there. Ruby rejects
+      // one in a method body.
+      if (
+        (node.type === "assignment" || node.type === "operator_assignment") &&
+        mode === "instance"
+      ) {
+        const left = node.childForFieldName("left");
+        const targets = left?.type === "left_assignment_list"
+          ? left.namedChildren
+          : [left];
+        for (const target of targets) {
+          const nameNode = target?.type === "scope_resolution"
+            ? target.childForFieldName("name")
+            : target;
+          const path = nameNode?.type === "constant"
+            ? constantPath(target)
+            : null;
+          if (!path) continue;
+          const { absolute, written } = splitAbsolute(path);
+          const scope = written.split("::").slice(0, -1).join("::");
+          const owner = absolute
+            ? scope
+            : [container, scope].filter(Boolean).join("::");
+          addDef(nameNode!.text, {
+            uri,
+            range: nodeRange(nameNode!),
+            kind: "constant",
+            container: owner || undefined,
+            doc: docAbove(node.startPosition.row),
+          });
+        }
+      }
+
       if (node.type === "assignment" || node.type === "operator_assignment") {
         const tag = parseTypeTag(docAbove(node.startPosition.row) ?? "");
         if (tag) {

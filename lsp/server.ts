@@ -32,6 +32,9 @@ export const exitStatus = (shutdownReceived: boolean): number =>
 // Only `drenv.toml` gets the manifest service; every other `.toml` is ignored,
 // and toml never enters the ruby index.
 const isToml = (uri: string) => uri.endsWith(".toml");
+// Only Ruby enters the Ruby index; a README or YAML buffer is left alone.
+const isRuby = (uri: string, languageId: unknown) =>
+  languageId === "ruby" || uri.endsWith(".rb");
 const isManifest = (uri: string) => basename(fromFileUrl(uri)) === "drenv.toml";
 
 // Apply LSP contentChanges to a plain string (manifest buffers stay out of the
@@ -336,7 +339,7 @@ export default async function lsp() {
             tomlDocs.set(uri, params.textDocument.text);
             await publishManifest(uri);
           }
-        } else {
+        } else if (isRuby(uri, params.textDocument.languageId)) {
           openUris.add(uri);
           ctx?.ws.indexFile(uri, params.textDocument.text);
           await publishDiagnostics(uri);
@@ -357,7 +360,7 @@ export default async function lsp() {
             );
             await publishManifest(uri);
           }
-        } else if (ctx) {
+        } else if (ctx && openUris.has(uri)) {
           if (changes.length === 1 && changes[0].range === undefined) {
             ctx.ws.indexFile(uri, changes[0].text); // full-text fallback
           } else {

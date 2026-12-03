@@ -81,7 +81,8 @@ Show every method the engine or the project can actually reach.
 ## Navigation
 
 - [x] Definition for methods, lexically resolved constants, locals, and
-      parameters. `shipped`
+      parameters. Constants include values (`MAX = 3`, `Point = Struct.new(…)`),
+      bare or as `Kid::MAX`, with hover. `shipped`
 - [x] `Factory.build` jumps to `def self.build` when the name is unique.
       `shipped`
 - [x] References. Locals and parameters stay inside the method. `shipped`

@@ -157,18 +157,19 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     // on self or from the top level (container-less), and never singletons
     // (those are called as `Class.x`).
     const isConst = locs.some((l) => l.kind === "class" || l.kind === "module");
+    const isValue = locs.some((l) => l.kind === "constant");
     const reachableMethod = kind === "instance" &&
       locs.some((l) =>
         l.kind === "method" && !l.singleton &&
         (!l.container || selfChain.has(l.container))
       );
-    if (!isConst && !reachableMethod) continue;
+    if (!isConst && !isValue && !reachableMethod) continue;
 
     const docs = [...new Set(locs.map((l) => l.doc).filter(Boolean))];
     const documented = locs.find((l) => l.doc);
     items.push({
       label: name,
-      kind: isConst ? 7 : 3, // Class : Function
+      kind: isConst ? 7 : isValue ? 21 : 3, // Class : Constant : Function
       ...(docs.length === 1
         ? {
           documentation: {
