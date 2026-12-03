@@ -16,7 +16,7 @@ import {
   openedPath,
   superclassPath,
 } from "./resolve.ts";
-import { type Node, Ruby, type Tree } from "./ruby.ts";
+import { type Node, type Repair, Ruby, type Tree } from "./ruby.ts";
 import type { Def, Pos } from "./types.ts";
 import { parseSignature, parseTypeTag, tagsOf } from "./yard.ts";
 
@@ -91,6 +91,12 @@ export class Workspace {
     return this.#fileTree.get(uri);
   }
 
+  /** Dangling `.` / `&.` / `::` that the stored tree holds as spaces. */
+  fileRepairs(uri: string): readonly Repair[] {
+    const tree = this.#fileTree.get(uri);
+    return tree ? this.#ruby.repairs(tree) : [];
+  }
+
   fileUris(): Iterable<string> {
     return this.#fileText.keys();
   }
@@ -104,7 +110,7 @@ export class Workspace {
   indexFile(uri: string, text: string): Tree {
     this.generation++;
     this.#fileText.set(uri, text);
-    const tree = this.#ruby.parse(text);
+    const tree = this.#ruby.parseRepaired(text);
     this.#fileTree.set(uri, tree);
     const lines = text.split("\n");
 

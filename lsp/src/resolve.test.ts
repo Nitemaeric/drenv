@@ -3,7 +3,7 @@ import { assert, assertEquals } from "@std/assert";
 
 import { type Node, Ruby } from "./ruby.ts";
 import { Workspace } from "./workspace.ts";
-import { literalCoreClass, Resolver } from "./resolve.ts";
+import { enclosingMethod, literalCoreClass, Resolver } from "./resolve.ts";
 import type { Def } from "./types.ts";
 
 let ruby: Ruby;
@@ -787,13 +787,18 @@ describe("Resolver.receiverType — literal (rule 1)", () => {
     assertEquals(g?.keys, ["x", "y"]);
   });
 
-  it("types a local even when a dangling dot collapsed the enclosing def", () => {
-    // `h.` before `end` parses as `h.end`, eating the keyword and turning the
-    // def into an ERROR node — the assignment still resolves via the fallback.
+  it("types a local before a dangling dot", () => {
+    // `h.` before `end` would parse as `h.end` and collapse the def. The
+    // index parses with the dot blanked, so the receiver is a plain `h`.
     const ws = new Workspace(ruby);
     ws.indexFile(uri, "def m\n  h = { k: 1 }\n  h.\nend\n");
     const r = new Resolver(ws);
-    const dot = receiverOf(ws, uri, "end"); // the mis-parsed `h.end` receiver
+    const dot = ws.fileTree(uri)!.rootNode.descendantForPosition({
+      row: 2,
+      column: 2,
+    })!;
+    assertEquals(dot.type, "identifier");
+    assertEquals(enclosingMethod(dot)?.type, "method");
     assertEquals(r.receiverType(uri, dot)?.class, "Hash");
     assertEquals(r.receiverType(uri, dot)?.keys, ["k"]);
   });
@@ -929,17 +934,21 @@ describe("Resolver.receiverType — ivar (rule 3)", () => {
     assertEquals(r.receiverType(uri, receiverOf(ws, uri, "each")), null);
   });
 
-  it("types an @ivar even when a dangling dot collapsed the class", () => {
-    // `@players.` before `end` parses as `@players.end`, eating the keyword so
-    // the class becomes an ERROR node with no `class` ancestor. The assignment
-    // still parses; the statement-scope fallback finds it.
+  it("types an @ivar before a dangling dot, inside its class", () => {
+    // `@players.` before `end` would parse as `@players.end` and turn the
+    // class into an ERROR node. The blanked dot keeps `class Game`.
     const ws = new Workspace(ruby);
     ws.indexFile(
       uri,
       "class Game\n  def setup\n    @players = [{ n: 1 }]\n    @players.\n  end\nend\n",
     );
     const r = new Resolver(ws);
-    const dot = receiverOf(ws, uri, "end"); // the mis-parsed `@players.end`
+    const dot = ws.fileTree(uri)!.rootNode.descendantForPosition({
+      row: 3,
+      column: 4,
+    })!;
+    assertEquals(dot.type, "instance_variable");
+    assertEquals(r.enclosingNamespace(dot), "Game");
     assertEquals(r.receiverType(uri, dot)?.class, "Array");
   });
 

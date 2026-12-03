@@ -64,4 +64,50 @@ describe("Ruby", () => {
     assertEquals(tree.rootNode.namedChild(0)?.type, "class");
     assertEquals(tree.rootNode.hasError, false);
   });
+
+  it("parseRepaired blanks a dangling dot only where the tree gets better", async () => {
+    const ruby = await Ruby.init();
+    const types = (text: string) => {
+      const tree = ruby.parseRepaired(text);
+      return {
+        root: tree.rootNode.namedChild(0)?.type,
+        error: tree.rootNode.hasError,
+        repairs: ruby.repairs(tree).map((r) =>
+          `${r.token}@${r.start.line}:${r.start.character}`
+        ),
+      };
+    };
+    assertEquals(types("class Kid\n  def run\n    k.\n  end\nend\n"), {
+      root: "class",
+      error: false,
+      repairs: [".@2:5"],
+    });
+    assertEquals(types("module M\n  def run\n    K::\r\n  end\nend\n"), {
+      root: "module",
+      error: false,
+      repairs: ["::@2:5"],
+    });
+    // No error in the plain tree, but `k.else` leaves the `if` without its
+    // else branch and `Kid.def` closes the class one `end` early.
+    assertEquals(
+      types("def m\n  if a\n    k.\n  else\n    1\n  end\nend\n").repairs,
+      [".@2:5"],
+    );
+    assertEquals(
+      types("class Kid\n  Kid.\n  def run\n  end\nend\n").repairs,
+      [".@1:5"],
+    );
+    // A chain split after the dot is valid Ruby, even onto a keyword name.
+    assertEquals(types("x = foo.\n  class.\n  name\n").repairs, []);
+    assertEquals(types("x = foo.\n  bar\n").repairs, []);
+    assertEquals(types("def last\n  @range.\n    end\nend\n").repairs, []);
+    // A dot in a comment or a string is not a token.
+    assertEquals(types("def m\n  # see k.\nend\n").repairs, []);
+    assertEquals(types('def m\n  x = "k.\n  end"\nend\n').repairs, []);
+    // Each dangling dot is repaired on its own.
+    assertEquals(
+      types("class A\n  def a\n    k.\n  end\n  def b\n    j.\n  end\nend\n"),
+      { root: "class", error: false, repairs: [".@2:5", ".@5:5"] },
+    );
+  });
 });

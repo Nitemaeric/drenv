@@ -190,6 +190,18 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   return items;
 };
 
+/** With the dangling dot blanked, the receiver's parents end at the dot too
+ * (`y = k.` is the assignment `y = k`). A dot binds tighter than all of them,
+ * so only a closing token, a chain link and a constant path are climbed. */
+const bindsToDot = (child: Node, parent: Node): boolean => {
+  if (!child.isNamed) return true; // `)` `]` `}` `"` close their parent
+  if (parent.type === "scope_resolution") return true;
+  if (parent.type !== "call") return false;
+  if (parent.childForFieldName("method")?.id === child.id) return true;
+  if (child.type === "argument_list") return child.text.endsWith(")");
+  return child.type === "block" || child.type === "do_block";
+};
+
 // The receiver expression immediately before the completion dot. Returns the
 // full call node for a chained receiver (`camera.ui`), else the identifier/ivar.
 const receiverNode = (
@@ -237,8 +249,12 @@ const receiverNode = (
   // Climb to the whole receiver when it ends exactly at the dot
   // (`camera.ui.` → the call, `%w[a].` → the array, `(Klass).` → the parens).
   // The completion call itself ends after the dot, so it is not climbed.
+  const blanked = ctx.ws.fileRepairs(uri).some((r) =>
+    r.start.line === pos.line && r.start.character === dotCol
+  );
   while (
     node?.parent &&
+    (!blanked || bindsToDot(node, node.parent)) &&
     node.parent.endPosition.row === pos.line &&
     node.parent.endPosition.column === dotCol
   ) {

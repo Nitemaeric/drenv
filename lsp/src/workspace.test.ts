@@ -227,6 +227,128 @@ describe("Workspace.indexFile", () => {
   });
 });
 
+describe("Workspace.indexFile with a dangling dot", () => {
+  const shape = (ws: Workspace): string[] =>
+    [...ws.defs.entries()].flatMap(([name, defs]) =>
+      defs.map((d) =>
+        `${d.kind} ${d.container ? `${d.container}::` : ""}${name}${
+          d.singleton ? " (singleton)" : ""
+        }`
+      )
+    ).sort();
+
+  // Indexed with `recv.` as the last statement of `run`, and with a complete
+  // call there. The def index must be the same.
+  const sameIndex = (lines: string[]) => {
+    const dangling = new Workspace(ruby);
+    dangling.indexFile(uri, lines.join("\n").replace("@@", "k."));
+    const complete = new Workspace(ruby);
+    complete.indexFile(uri, lines.join("\n").replace("@@", "k.go"));
+    assertEquals(shape(dangling), shape(complete));
+    return dangling;
+  };
+
+  it("keeps a flat class", () => {
+    const ws = sameIndex([
+      "class Kid",
+      "  def a; end",
+      "  def run",
+      "    @@",
+      "  end",
+      "end",
+      "",
+    ]);
+    assertEquals(shape(ws), ["class Kid", "method Kid::a", "method Kid::run"]);
+  });
+
+  it("keeps nested modules and classes, and the defs after them", () => {
+    const ws = sameIndex([
+      "module Game",
+      "  module UI",
+      "    class Hud",
+      "      def run",
+      "        @@",
+      "      end",
+      "      def draw; end",
+      "    end",
+      "    def self.make; end",
+      "  end",
+      "end",
+      "class Player",
+      "  def top; end",
+      "end",
+      "",
+    ]);
+    assertEquals(shape(ws), [
+      "class Game::UI::Hud",
+      "class Player",
+      "method Game::UI::Hud::draw",
+      "method Game::UI::Hud::run",
+      "method Game::UI::make (singleton)",
+      "method Player::top",
+      "module Game",
+      "module Game::UI",
+    ]);
+  });
+
+  it("keeps a compact `class A::B` and its superclass", () => {
+    const ws = sameIndex([
+      "class Game::Enemy < Game::Player",
+      "  def run",
+      "    @@",
+      "  end",
+      "end",
+      "",
+    ]);
+    const enemy = ws.defs.get("Game::Enemy")![0];
+    assertEquals(enemy.kind, "class");
+    assertEquals(enemy.superclass, "Game::Player");
+    assertEquals(ws.defs.get("run")![0].container, "Game::Enemy");
+  });
+
+  it("keeps `class << self` methods as singletons", () => {
+    const ws = sameIndex([
+      "class Factory",
+      "  class << self",
+      "    def run",
+      "      @@",
+      "    end",
+      "    def build; end",
+      "  end",
+      "  def piece; end",
+      "end",
+      "",
+    ]);
+    assertEquals(shape(ws), [
+      "class Factory",
+      "method Factory::build (singleton)",
+      "method Factory::piece",
+      "method Factory::run (singleton)",
+    ]);
+  });
+
+  it("keeps the class when the dot is in the class body before a def", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(uri, "class Kid\n  Kid.\n  def run\n  end\nend\n");
+    assertEquals(shape(ws), ["class Kid", "method Kid::run"]);
+  });
+
+  it("reports what it blanked, at the token, and leaves the text alone", () => {
+    const ws = new Workspace(ruby);
+    const text = "class Kid\n  def run\n    k&.\n  end\nend\n";
+    ws.indexFile(uri, text);
+    assertEquals(ws.fileText(uri), text);
+    assertEquals(ws.fileTree(uri)!.rootNode.hasError, false);
+    assertEquals(ws.fileRepairs(uri), [{
+      token: "&.",
+      start: { line: 2, character: 5 },
+      end: { line: 2, character: 7 },
+    }]);
+    ws.indexFile(uri, "class Kid\n  def run\n    k.go\n  end\nend\n");
+    assertEquals(ws.fileRepairs(uri), []);
+  });
+});
+
 describe("Workspace.indexFile singleton methods", () => {
   it("indexes `def self.x` as a singleton method, skipping non-self receivers", () => {
     const ws = new Workspace(ruby);

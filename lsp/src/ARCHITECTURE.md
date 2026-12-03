@@ -109,9 +109,37 @@ export class Ruby {
    * compatibility — never Language.load(path)). */
   static async init(): Promise<Ruby>;
   parse(text: string): Tree;
+  /** The tree the index and the handlers use. A `.`, `&.` or `::` left at the
+   * end of a line is replaced by spaces of the same length before parsing,
+   * when that removes errors. Positions are unchanged. */
+  parseRepaired(text: string): Tree;
+  /** What `parseRepaired` blanked for this tree, in original-text positions. */
+  repairs(tree: Tree): readonly Repair[];
 }
+export type Repair = {
+  token: "." | "&." | "::";
+  start: { line: number; character: number };
+  end: { line: number; character: number };
+};
 export type { Node, Tree } from "npm:web-tree-sitter@0.25.3";
 ```
+
+A completion dot as the last statement before `end` (`k.` then `end`) parses as
+`k.end`: the keyword becomes the method name, the `end`s stop pairing, and every
+enclosing `class` / `module` turns into `ERROR`. `Workspace.indexFile` therefore
+parses with `parseRepaired`. It blanks a line-ending `.` / `&.` / `::` only when
+the next code word cannot continue the chain (a reserved word, a closing
+bracket, the end of the file), only when the token is a real token in the plain
+tree (not text in a comment, string or heredoc), and keeps the repaired tree
+only when it has fewer errors than the plain one. `else` / `elsif` / `ensure` /
+`rescue` / `when` are the exception: `k.else` parses without an error, so there
+the repair is kept when it is no worse. A file with no such token is parsed once
+and gets the plain tree. `Workspace.fileText` is always the real text; only the
+tree has the spaces, and the lengths match, so every node position refers to the
+real text. `Workspace.fileRepairs(uri)` lists the blanked tokens. Diagnostics
+report each one as a syntax error on the token itself. Completion reads it to
+stop the receiver climb at the expression the dot binds to (`y = k.` completes
+`k`, not the assignment).
 
 ### protocol.ts
 

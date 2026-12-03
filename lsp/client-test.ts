@@ -221,10 +221,25 @@ const diag = notifications.find(
 );
 // deno-lint-ignore no-explicit-any
 const diags: any[] = (diag?.params as any)?.diagnostics ?? [];
+// The dangling `Geometry.` on line 4 is underlined at its dot, one character
+// wide. It must not swallow the `end` and underline the rest of the file.
+const danglingDot = {
+  start: { line: 4, character: 10 },
+  end: { line: 4, character: 11 },
+};
+const syntaxErrors = diags.filter((d) => d.message.includes("syntax error"));
 check(
   "diagnostics: syntax error surfaced (Geometry. dangling)",
-  diags.some((d) => d.message.includes("syntax error")),
+  syntaxErrors.some((d) =>
+    JSON.stringify(d.range) === JSON.stringify(danglingDot)
+  ),
   `${diags.length} diagnostic(s)`,
+);
+check(
+  "diagnostics: a dangling dot is a one-line error, never the whole file",
+  syntaxErrors.length > 0 &&
+    syntaxErrors.every((d) => d.range.start.line === d.range.end.line),
+  JSON.stringify(syntaxErrors.map((d) => d.range)),
 );
 check(
   "diagnostics: method validity (Geometry.nope flagged)",

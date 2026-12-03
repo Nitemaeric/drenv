@@ -202,6 +202,30 @@ describe("diagnostics — syntax errors", () => {
     assertEquals(err.severity, 1);
   });
 
+  it("underlines a dangling dot, not the class it sits in", () => {
+    const text = [
+      "class Kid",
+      "  def a; end",
+      "  def run",
+      "    k = Kid.new",
+      "    k.",
+      "  end",
+      "end",
+      "",
+    ].join("\n");
+    const errors = (run(engine, text) as (Diag & { range: unknown })[])
+      .filter((d) => d.severity === 1);
+    assertEquals(errors.map((d) => [d.message, d.range]), [[
+      "syntax error: expected a name after `.`",
+      { start: { line: 4, character: 5 }, end: { line: 4, character: 6 } },
+    ]]);
+  });
+
+  it("still flags an error the dangling dot did not cause", () => {
+    const diags = run(engine, "def foo(\n  k.\nend\n");
+    assert(has(diags, "syntax error"), messages(diags).join(" | "));
+  });
+
   it("fires with no engine installed (engine-independent)", () => {
     const diags = run(emptyEngine, "1 +\n");
     assert(has(diags, "syntax error"));

@@ -47,6 +47,8 @@ Show every method the engine or the project can actually reach.
       `@return` is one hop. A comma union completes every arm. `shipped`
 - [x] `@!method` and `@!attribute` complete, hover, and define like real defs.
       `[r]` / `[w]` / `[rw]` follow YARD. `shipped`
+- [x] A dot typed as the last statement before `end` keeps the enclosing `class`
+      / `module` in the index, so it completes like any other dot. `shipped`
 - [ ] `require` path completion. `out` — DragonRuby has no gem load path.
       Vendored libraries are indexed as source.
 - [ ] Ruby keyword snippets. `out` — the editor owns snippets. ruby-lsp and
@@ -97,7 +99,8 @@ Show every method the engine or the project can actually reach.
 
 Warn only where the server owns the whole surface.
 
-- [x] Syntax errors from the tree. `shipped`
+- [x] Syntax errors from the tree. A dot left at the end of a line is underlined
+      at the dot, not across the code it would swallow. `shipped`
 - [x] Unknown method, arity, keywords, and duck shapes for `Geometry` and
       `Easing` only. `shipped`
 - [x] Performance hints from the engine guide, at Information. `shipped`

@@ -160,6 +160,17 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   const out: unknown[] = [];
   const severityAt: SeverityAt = tickReachability(ctx.ws);
 
+  // A dangling `.` / `&.` / `::` is blanked in the tree so the rest of the
+  // file still parses. The error is the token, not everything it swallowed.
+  for (const repair of ctx.ws.fileRepairs(uri)) {
+    out.push({
+      range: { start: repair.start, end: repair.end },
+      severity: 1,
+      source: "drenv",
+      message: `syntax error: expected a name after \`${repair.token}\``,
+    });
+  }
+
   const visit = (node: Node) => {
     if (node.type === "ERROR" || node.isMissing) {
       out.push({
