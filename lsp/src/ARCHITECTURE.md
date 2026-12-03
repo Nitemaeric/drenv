@@ -251,6 +251,8 @@ export type LocalHit = {
 };
 export class Resolver implements ConstResolver {
   constructor(ws: Workspace);
+  /** Name under the cursor. `?` / `!` belong to it only where the tree
+   * agrees: `a!=b` reads `a`, `save!` and `empty?` keep theirs. */
   wordAt(uri: string, pos: Pos): string | null;
   enclosingNamespace(node: Node): string;
   resolveLocal(uri: string, pos: Pos, word: string): LocalHit | null;

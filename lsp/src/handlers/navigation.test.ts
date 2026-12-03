@@ -69,6 +69,27 @@ describe("definition", () => {
     assertEquals(out[0].range.start.line, 6);
   });
 
+  it("reads `a` in an unspaced `a!=b`, and hovers it", () => {
+    const src = [
+      "def hp; end", // 0
+      "def hp!; end", // 1
+      "def tick", // 2
+      "  hp!=0", // 3
+      "  x.empty? ? hp! : 2", // 4
+      "end", // 5
+    ].join("\n");
+    const ctx = ctxOf({ "a.rb": src });
+    const lines = (pos: { line: number; character: number }) =>
+      definition(ctx, uri("a.rb"), pos).map((l) => l.range.start.line);
+    assertEquals(lines({ line: 3, character: 2 }), [0]);
+    assertEquals(lines({ line: 4, character: 14 }), [1]);
+    const shown = (hover(ctx, uri("a.rb"), { line: 3, character: 2 }) as {
+      contents: { value: string };
+    }).contents.value;
+    assertStringIncludes(shown, "hp");
+    assert(!shown.includes("hp!"), shown);
+  });
+
   it("narrows a bare call through the superclass chain", () => {
     const ctx = ctxOf({ "a.rb": NAV });
     // Two `hud` defs exist (Base, Other); the call in Zoom#tick resolves to Base.

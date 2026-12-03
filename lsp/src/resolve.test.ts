@@ -109,6 +109,40 @@ describe("Resolver.wordAt", () => {
     assertEquals(r.wordAt(u, atToken("unit.mp=(1)", "mp", 1)), "mp=");
     assertEquals(r.wordAt(u, atToken("unit.mp=(1)", "=")), "mp");
   });
+
+  it("reads the name Ruby reads before ?, ! and =", () => {
+    const ws = new Workspace(ruby);
+    const u = "file:///w/punct.rb";
+    const src = [
+      "a != b", // 0
+      "a!=b", // 1
+      "save!", // 2
+      "save!(x)", // 3
+      "empty?", // 4
+      "x.empty? ? 1 : 2", // 5
+      "a==b", // 6
+      "x.a!=b", // 7
+      "x ?y : z", // 8
+      "",
+    ].join("\n");
+    ws.indexFile(u, src);
+    const r = new Resolver(ws);
+    const at = (line: number, character: number) =>
+      r.wordAt(u, { line, character });
+    assertEquals(at(0, 0), "a");
+    assertEquals(at(1, 0), "a");
+    assertEquals(at(1, 1), "!=");
+    assertEquals(at(1, 3), "b");
+    assertEquals(at(2, 0), "save!");
+    assertEquals(at(2, 4), "save!");
+    assertEquals(at(3, 0), "save!");
+    assertEquals(at(4, 0), "empty?");
+    assertEquals(at(5, 2), "empty?");
+    assertEquals(at(5, 7), "empty?");
+    assertEquals(at(6, 0), "a");
+    assertEquals(at(7, 2), "a");
+    assertEquals(at(8, 0), "x");
+  });
 });
 
 describe("Resolver.enclosingNamespace", () => {

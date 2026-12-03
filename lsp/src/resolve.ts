@@ -471,8 +471,25 @@ export class Resolver implements ConstResolver {
     if (op) return op;
     const before = line.slice(0, pos.character).match(/[\w?!]*$/)?.[0] ?? "";
     const after = line.slice(pos.character).match(/^[\w?!]*/)?.[0] ?? "";
-    const word = before + after;
+    let word = before + after;
     if (!word) return null;
+    // `?` and `!` end a name only where the tree says so: `a!=b` is `a`.
+    if (/[?!]$/.test(word)) {
+      const start = pos.character - before.length;
+      const leaf = this.#ws.fileTree(uri)?.rootNode.descendantForPosition({
+        row: pos.line,
+        column: start,
+      });
+      if (
+        leaf?.isNamed && leaf.childCount === 0 &&
+        leaf.startPosition.row === pos.line &&
+        leaf.startPosition.column === start &&
+        leaf.text.length < word.length && word.startsWith(leaf.text) &&
+        /^\w+$/.test(leaf.text)
+      ) {
+        word = leaf.text;
+      }
+    }
     // Tree-sitter parses `obj.mp=(1)` as an assignment of the call `obj.mp`,
     // so the setter's name `mp=` is not a single token.
     const call = node?.parent?.type === "call" &&

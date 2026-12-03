@@ -179,14 +179,13 @@ const writesOnly = (node: Node, name: string): boolean =>
   isWriteTarget(node);
 
 /** `wordAt` reads characters. Where the tree splits the name differently —
- * `def name=`, `:name=`, `a.name, b = v`, `a!=b` — follow the tree. */
+ * `def name=`, `:name=`, `a.name, b = v` — follow the tree. */
 const nameAtCursor = (node: Node | null | undefined, word: string): string => {
   if (!node) return word;
   if (node.parent?.type === "setter") return node.parent.text;
   if (node.type === "simple_symbol" && node.text === `:${word}=`) {
     return `${word}=`;
   }
-  if (node.type === "identifier" && word === `${node.text}!`) return node.text;
   if (!word.endsWith("=") && isWriteTarget(node)) return `${word}=`;
   return word;
 };
