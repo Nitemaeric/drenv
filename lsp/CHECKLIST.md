@@ -96,6 +96,9 @@ Show every method the engine or the project can actually reach.
 - [x] Constants follow Ruby's cref: compact `class Game::Enemy` is one scope, so
       `Player` there is `::Player`; then the innermost scope's ancestors, then
       top level. Hover and definition agree. `shipped`
+- [x] Mixin and superclass names follow the same cref: `include X` in
+      `module A::B; class C` is `A::B::C::X`, `A::B::X`, then `::X`, never
+      `A::X`. `shipped`
 - [x] `Factory.build` jumps to `def self.build`. `shipped`
 - [x] A call on a typed or constant receiver jumps to the one override Ruby
       calls, the same def hover names: `include`s before the superclass, and

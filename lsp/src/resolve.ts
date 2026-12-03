@@ -1103,9 +1103,13 @@ export class Resolver implements ConstResolver {
           if (loc.kind !== "class" && loc.kind !== "module") continue;
           if (!loc.includes && !loc.extends) continue;
           const q = loc.container ? `${loc.container}::${name}` : name;
-          // The body that wrote the mixin is the innermost scope; the class's
-          // own container stands in for the scopes around it.
-          const scopes = [q, ...nestedScopes(loc.container ?? "")];
+          // The body that wrote the mixin is the innermost scope, then the
+          // bodies around that opening: `module A::B; class C` is `A::B::C`,
+          // `A::B`, never `A`.
+          const scopes = [
+            q,
+            ...(loc.cref ?? nestedScopes(loc.container ?? "")),
+          ];
           const bag = this.#mixinIndex.get(q) ??
             { includes: [], extends: [] };
           for (const mod of loc.includes ?? []) {
@@ -1536,11 +1540,12 @@ export class Resolver implements ConstResolver {
   #superclassOf(ns: string): string {
     const cls = this.namespaceIndex().get(ns);
     if (!cls?.superclass) return "";
-    // Ruby reads the superclass outside the class body: `class Game::Enemy <
-    // Player` is at top level, so the scopes are the def's own container.
+    // Ruby reads the superclass outside the class body, in the cref where it
+    // was written: `class Game::Enemy < Player` is at top level, and
+    // `module A::B; class C < X` searches `A::B`, not `A`.
     return this.#lookupConst(
       cls.superclass,
-      nestedScopes(cls.container ?? ""),
+      cls.superclassCref ?? nestedScopes(cls.container ?? ""),
       null,
     ) ?? "";
   }

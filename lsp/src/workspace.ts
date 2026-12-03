@@ -97,8 +97,9 @@ export class Workspace {
   #fileTree = new Map<string, Tree>();
   /** `@type` on the assignment that starts at this line. */
   #typeTags = new Map<string, Map<number, { name?: string; type: string }>>();
-  /** Superclass text as written on that class def, not a copy from a reopen. */
-  #declaredSuper = new WeakMap<Def, string>();
+  /** Superclass text and its cref as written on that class def, not a copy
+   * from a reopen. */
+  #declaredSuper = new WeakMap<Def, { name: string; cref: string[] }>();
   /** Uris `scan` indexed. A later scan drops one that was deleted or skipped. */
   #scanned = new Set<string>();
   /** Uris whose last text the parser threw on, with the error. */
@@ -173,7 +174,10 @@ export class Workspace {
 
     const addDef = (name: string, loc: Def) => {
       if (loc.kind === "class" && loc.superclass) {
-        this.#declaredSuper.set(loc, loc.superclass);
+        this.#declaredSuper.set(loc, {
+          name: loc.superclass,
+          cref: loc.superclassCref ?? [],
+        });
       }
       const list = this.defs.get(name) ?? [];
       list.push(loc);
@@ -223,11 +227,14 @@ export class Workspace {
       });
     };
 
+    // `cref`: the class/module bodies around `node`, innermost first.
+    // `module A::B; class C` is two bodies, `A::B` and `A::B::C`.
     const visit = (
       node: Node,
       container: string,
       owner: Def | undefined,
       mode: Mode,
+      cref: string[] = [],
     ) => {
       if (
         (node.type === "class" || node.type === "module") &&
@@ -242,19 +249,22 @@ export class Workspace {
         );
         if (!written) {
           for (let i = 0; i < node.namedChildCount; i++) {
-            visit(node.namedChild(i)!, container, owner, mode);
+            visit(node.namedChild(i)!, container, owner, mode, cref);
           }
           return;
         }
+        const superclass = node.type === "class"
+          ? superclassPath(node) ?? undefined
+          : undefined;
         const def: Def = {
           uri,
           range: nodeRange(name),
           kind: node.type as Def["kind"],
           container: absolute ? undefined : container || undefined,
           doc: docAbove(node.startPosition.row),
-          superclass: node.type === "class"
-            ? superclassPath(node) ?? undefined
-            : undefined,
+          superclass,
+          ...(superclass ? { superclassCref: cref } : {}),
+          cref,
         };
         addDef(written, def);
         const inner = absolute
@@ -263,7 +273,7 @@ export class Workspace {
           ? `${container}::${written}`
           : written;
         for (let i = 0; i < node.namedChildCount; i++) {
-          visit(node.namedChild(i)!, inner, def, "instance");
+          visit(node.namedChild(i)!, inner, def, "instance", [inner, ...cref]);
         }
         return;
       }
@@ -274,7 +284,7 @@ export class Workspace {
           ? "singleton"
           : "skip";
         for (let i = 0; i < node.namedChildCount; i++) {
-          visit(node.namedChild(i)!, container, owner, next);
+          visit(node.namedChild(i)!, container, owner, next, cref);
         }
         return;
       }
@@ -292,7 +302,7 @@ export class Workspace {
           ? "body"
           : "skip";
         for (let i = 0; i < node.namedChildCount; i++) {
-          visit(node.namedChild(i)!, container, owner, inner);
+          visit(node.namedChild(i)!, container, owner, inner, cref);
         }
         return;
       }
@@ -465,7 +475,7 @@ export class Workspace {
       }
 
       for (let i = 0; i < node.namedChildCount; i++) {
-        visit(node.namedChild(i)!, container, owner, mode);
+        visit(node.namedChild(i)!, container, owner, mode, cref);
       }
     };
     visit(tree.rootNode, "", undefined, "instance");
@@ -639,7 +649,7 @@ export class Workspace {
     for (const group of groups.values()) {
       const first = group[0];
       if (!first || this.#declaredSuper.has(first)) continue;
-      let winner: string | undefined;
+      let winner: { name: string; cref: string[] } | undefined;
       for (const loc of group) {
         const declared = this.#declaredSuper.get(loc);
         if (declared) {
@@ -647,8 +657,13 @@ export class Workspace {
           break;
         }
       }
-      if (winner) first.superclass = winner;
-      else delete first.superclass;
+      if (winner) {
+        first.superclass = winner.name;
+        first.superclassCref = winner.cref;
+      } else {
+        delete first.superclass;
+        delete first.superclassCref;
+      }
     }
   }
 

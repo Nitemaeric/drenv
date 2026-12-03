@@ -366,6 +366,69 @@ describe("Resolver.lexicalScopes — compact and block nesting", () => {
     assertEquals(at(20, "Player"), "Player");
   });
 
+  it("reads mixins and superclasses in `module A::B` by its real cref", () => {
+    // Ruby (`ruby`): in `module A::B; class C`, `include X` and `< Base` are
+    // looked up in A::B::C (mixins only), A::B, then top level, never in A.
+    // Block form `module A; module B` also searches A.
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module X; def top; end; end",
+        "class Base; end",
+        "module A",
+        "  module X; def in_a; end; end",
+        "  class Base; end",
+        "  module B; end",
+        "end",
+        "module A::B",
+        "  class C < Base",
+        "    include X",
+        "    extend X",
+        "  end",
+        "end",
+        "module A; module B",
+        "  class E < Base",
+        "    include X",
+        "  end",
+        "end; end",
+        "module A::B",
+        "  module Y; end",
+        "  class G",
+        "    include Y",
+        "  end",
+        "end",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.ancestors("A::B::C"), ["A::B::C", "X", "Base"]);
+    assertEquals(
+      r.methodsOf("A::B::C", { singleton: true }).map((m) => m.name),
+      ["top"],
+    );
+    assertEquals(r.ancestors("A::B::E"), ["A::B::E", "A::X", "A::Base"]);
+    assertEquals(r.ancestors("A::B::G"), ["A::B::G", "A::B::Y"]);
+  });
+
+  it("keeps a reopen's superclass cref with the superclass it copies", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Base; end",
+        "module A",
+        "  class Base; end",
+        "  module B; class K; end; end",
+        "end",
+        "module A::B",
+        "  class K < Base; end",
+        "end",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.ancestors("A::B::K"), ["A::B::K", "Base"]);
+  });
+
   it("reads a compact class's superclass and mixins outside Game", () => {
     const ws = new Workspace(ruby);
     ws.indexFile(

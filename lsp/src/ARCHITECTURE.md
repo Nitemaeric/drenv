@@ -79,6 +79,8 @@ export type Def = Loc & {
   /** YARD tags parsed once at index time. Absent when the comment has none. */
   tags?: YardTags;
   superclass?: string; // as written at the class site
+  superclassCref?: string[]; // bodies around the class that wrote `superclass`
+  cref?: string[]; // class/module: bodies around this opening, innermost first
   singleton?: boolean; // P3: `def self.x` — display `Class.x`, not `Class#x`
   includes?: string[]; // `include X` module names in this body, as written
   extends?: string[]; // `extend X` module names in this body, as written
@@ -269,8 +271,10 @@ export class Resolver implements ConstResolver {
    * innermost, then top level — Ruby's constant lookup. With a namespace
    * string (YARD types, indexed containers): every `::` prefix, then top
    * level. Code at a node passes the cref. Superclass and mixin names resolve
-   * from the class def's own container, so `class Game::Enemy < Player` is
-   * `::Player`. */
+   * from the cref the indexer recorded at the class opening (`superclassCref`,
+   * `cref`), so `class Game::Enemy < Player` is `::Player`, and `include X`
+   * in `module A::B; class C` searches `A::B::C`, `A::B`, then `::X`, never
+   * `A::X`. */
   resolveConstName(
     path: string,
     container: string | readonly string[],

@@ -33,6 +33,12 @@ export type Def = Loc & {
   /** YARD tags parsed once at index time. Absent when the comment has none. */
   tags?: YardTags;
   superclass?: string; // as written at the class site
+  /** Ruby's cref where `superclass` was written: the bodies around that class
+   * opening, innermost first. Empty at top level. */
+  superclassCref?: string[];
+  /** Class or module: the bodies around this opening, innermost first. Its
+   * body's `include` / `extend` names resolve from itself, then these. */
+  cref?: string[];
   singleton?: boolean; // P3: `def self.x` — display `Class.x`, not `Class#x`
   includes?: string[]; // module names from `include X` in this body, as written
   extends?: string[]; // module names from `extend X` in this body, as written
