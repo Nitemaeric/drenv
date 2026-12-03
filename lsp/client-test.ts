@@ -1508,6 +1508,54 @@ check(
   spellClosedDef?.length === 1,
   `${spellClosedDef?.length} definition(s)`,
 );
+
+// Diagnostics go to the spelling the client opened, and VS Code on Windows
+// writes the drive as `c%3A`, which the server holds as `C:`.
+await spellSess.notify("textDocument/didOpen", {
+  textDocument: {
+    uri: spellUtilUri,
+    languageId: "ruby",
+    version: 2,
+    text: "def odd_path(\n",
+  },
+});
+await beat();
+check(
+  "uri: diagnostics name an open document the way the client spelled it",
+  spellSess.diagnosticsFor(spellUtilUri).length > 0,
+  `${spellSess.diagnosticsFor(spellUtilUri).length} diag(s)`,
+);
+await spellSess.notify("textDocument/didClose", {
+  textDocument: { uri: spellUtilUri },
+});
+const winUri = "file:///c%3A/drenv-uri-test/mygame/app/win.rb";
+await spellSess.notify("textDocument/didOpen", {
+  textDocument: {
+    uri: winUri,
+    languageId: "ruby",
+    version: 1,
+    text: "def win_only(\n",
+  },
+});
+await beat();
+check(
+  "uri: a Windows c%3A document gets diagnostics under its own spelling",
+  spellSess.diagnosticsFor(winUri).length > 0,
+  `${spellSess.diagnosticsFor(winUri).length} diag(s)`,
+);
+await spellSess.notify("textDocument/didChange", {
+  textDocument: { uri: winUri, version: 2 },
+  contentChanges: [{ text: "def win_only\nend\nwin_only\n" }],
+});
+const winDef = await spellSess.request("textDocument/definition", {
+  textDocument: { uri: winUri },
+  position: { line: 2, character: 2 },
+});
+check(
+  "uri: a definition in a Windows c%3A document uses its own spelling",
+  winDef?.length === 1 && winDef[0].uri === winUri,
+  JSON.stringify(winDef?.map((d: { uri: string }) => d.uri)),
+);
 await spellSess.close();
 await Deno.remove(spell, { recursive: true }).catch(() => {});
 
