@@ -1,12 +1,7 @@
 import { fromFileUrl } from "@std/path";
 
 import type { Resolver } from "../resolve.ts";
-import {
-  constantPath,
-  CORE_CLASSES,
-  literalCoreClass,
-  unwrapParens,
-} from "../resolve.ts";
+import { constantPath, CORE_CLASSES } from "../resolve.ts";
 import { splitParam } from "../yard.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
@@ -42,14 +37,6 @@ const commentFor = (
     return { text: other.doc, container: other.container ?? "" };
   }
   return undefined;
-};
-
-const nearestDefs = (resolver: Resolver, cls: string, found: Def[]): Def[] => {
-  for (const ns of resolver.ancestors(cls)) {
-    const hits = found.filter((f) => f.container === ns);
-    if (hits.length > 0) return hits;
-  }
-  return found;
 };
 
 export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
@@ -140,20 +127,8 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     : null;
   const recv = call?.childForFieldName("receiver") ?? null;
   if (recv) {
-    const bare = unwrapParens(recv) ?? recv;
-    const constantRecv = bare.type === "constant" ||
-      bare.type === "scope_resolution";
-    // A constant is the class. receiverType does not type constants; the
-    // indexed name is the class whose singleton methods this call sees.
-    const path = constantRecv ? constantPath(bare) : null;
-    const cls = literalCoreClass(recv) ??
-      resolver.receiverType(uri, recv)?.class ??
-      (path
-        ? resolver.resolveConstName(
-          path,
-          resolver.lexicalScopes(bare),
-        )
-        : null);
+    // A constant is the class; anything typed is an instance.
+    const cls = resolver.receiverClass(uri, recv)?.cls;
     if (cls) {
       const doc = engine.methodDocs(cls)?.get(word);
       if (doc && CORE_CLASSES.has(cls)) {
@@ -162,20 +137,9 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
       if (!CORE_CLASSES.has(cls)) {
         const rel = (u: string) =>
           fromFileUrl(u).split("/").slice(-2).join("/");
-        const chain = new Set(resolver.ancestors(cls));
-        const inChain = (ws.defs.get(word) ?? []).filter((f) =>
-          f.kind === "method" && chain.has(f.container ?? "")
-        );
-        // A constant receiver is the class; an ivar typed by `.new` is an
-        // instance. Filter before nearestDefs so both defs are not a homonym
-        // list. An empty side falls back, so a lone method stays visible.
-        const wantSingleton = constantRecv;
-        const narrowed = inChain.filter((f) => !!f.singleton === wantSingleton);
-        const nearest = nearestDefs(
-          resolver,
-          cls,
-          narrowed.length > 0 ? narrowed : inChain,
-        );
+        // The same dispatch as definition: Ruby's method resolution order,
+        // `extend` included for a constant receiver.
+        const nearest = resolver.callTargets(uri, recv, word);
         const names = [...new Set(nearest.map((f) => qualifiedName(f, word)))];
         if (names.length === 1 && nearest[0]) {
           const files = [...new Set(nearest.map((f) => rel(f.uri)))];

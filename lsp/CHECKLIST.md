@@ -85,8 +85,10 @@ Show every method the engine or the project can actually reach.
 - [x] Constants follow Ruby's cref: compact `class Game::Enemy` is one scope, so
       `Player` there is `::Player`; then the innermost scope's ancestors, then
       top level. Hover and definition agree. `shipped`
-- [x] `Factory.build` jumps to `def self.build` when the name is unique.
-      `shipped`
+- [x] `Factory.build` jumps to `def self.build`. `shipped`
+- [x] A call on a typed or constant receiver jumps to the one override Ruby
+      calls, the same def hover names: `include`s before the superclass, and
+      `extend` for `Kid.walk`. `shipped`
 - [x] References. Locals and parameters stay inside the method. `shipped`
 - [ ] References match the word, not the resolution. Accepted until a semantic
       pass is cheaper than the false positives it removes. `partial`

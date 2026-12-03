@@ -238,6 +238,20 @@ export class Resolver implements ConstResolver {
    * its own `def self.x` methods plus the instance methods of modules it
    * `extend`s. */
   methodsOf(qualified: string, opts?: { singleton?: boolean }): Def[];
+  /** Every copy of `name` in the nearest owner of `methodsOf`'s order (a
+   * reopened class has several). `nearestMethod` is the last of them. */
+  nearestMethods(qualified: string, name: string, singleton?: boolean): Def[];
+  /** A receiver's class: literal core class, else `receiverType`, else a
+   * constant resolved by cref; `singleton` when the receiver is a constant. */
+  receiverClass(
+    uri: string,
+    recv: Node,
+  ): { cls: string; singleton: boolean } | null;
+  /** The defs `recv.name` dispatches to: `nearestMethods` on the receiver's
+   * class and side, the other side when that is empty. Hover and definition
+   * both read this, so they name the same override (`extend` before the
+   * superclass for `Kid.walk`). */
+  callTargets(uri: string, recv: Node, name: string): Def[];
   /** Bare-call candidate ranking: enclosing class + its ancestry (superclass
    * chain and includes), then same-file; null when no tier hits. */
   contextCandidates(uri: string, pos: Pos, found: Def[]): Def[] | null;
@@ -339,7 +353,8 @@ perf hints are all version-independent and keep firing with an empty engine.
   pinning; context candidates; reopened-namespace collapse; ambiguous list.
   Order matters — preserve the spike's branch order.
 - `navigation.ts`: `definition(ctx, uri, pos)`, `references(ctx, uri, pos)` —
-  local narrowing (method-scoped references), context narrowing, plain
+  local narrowing (method-scoped references), receiver narrowing through
+  `callTargets` (the same dispatch as hover), context narrowing, plain
   `{uri, range}` payloads (strip Def extras).
 - `signature.ts`: `signatureHelp(ctx, uri, pos)` — tree-based active param for
   engine methods and for user methods.

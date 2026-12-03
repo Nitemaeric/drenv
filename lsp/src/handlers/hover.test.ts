@@ -214,6 +214,33 @@ describe("hover — receiver-typed method (one hop)", () => {
     assert(!out.includes("Class play."));
   });
 
+  it("reads Kid.walk through extend, not the instance-side include", () => {
+    // Ruby: Kid.walk is Walk#walk (extend); Kid.new.walk is Talk#walk.
+    const src = [
+      "module Walk",
+      "  # Walks.",
+      "  def walk; end",
+      "end",
+      "module Talk",
+      "  # Talks.",
+      "  def walk; end",
+      "end",
+      "class Kid",
+      "  include Talk",
+      "  extend Walk",
+      "end",
+      "Kid.walk",
+      "Kid.new.walk",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "kid.rb": src });
+    const cls = value(hover(ctx, uri("kid.rb"), at(src, "walk", 12)));
+    assertStringIncludes(cls, "**Walk#walk**");
+    assertStringIncludes(cls, "Walks.");
+    const inst = value(hover(ctx, uri("kid.rb"), at(src, "walk", 13)));
+    assertStringIncludes(inst, "**Talk#walk**");
+  });
+
   it("pins Animation.play to the class method when both defs exist", () => {
     const src = [
       "class Animation",

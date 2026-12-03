@@ -269,7 +269,7 @@ describe("definition", () => {
     assertEquals(out[0].range.start.line, line);
   });
 
-  it("leaves an ambiguous bare Factory.build unresolved to one def", () => {
+  it("narrows a bare Factory.build to Factory, as hover does", () => {
     const src = [
       "class Factory",
       "  def self.build",
@@ -285,7 +285,75 @@ describe("definition", () => {
     const ctx = ctxOf({ "f.rb": src });
     const line = src.split("\n").findIndex((l) => l.includes("Factory.build"));
     const out = definition(ctx, uri("f.rb"), at(src, "build", line));
-    assertEquals(out.length, 2);
+    // Ruby calls Factory.build; hover names it. Other.build is not a target.
+    assertEquals(out.map((l) => l.range.start.line), [1]);
+    assertStringIncludes(
+      (hover(ctx, uri("f.rb"), at(src, "build", line)) as {
+        contents: { value: string };
+      }).contents.value,
+      "**Factory.build**",
+    );
+  });
+
+  // `ruby` on the same source: Kid.new.walk is Talk#walk (last include wins
+  // over the superclass's include); Kid.walk is Walk#walk (extend), and the
+  // superclass's include does not reach the class side.
+  const MRO = [
+    "module Walk", // 0
+    "  def walk; end", // 1
+    "end", // 2
+    "module Talk", // 3
+    "  def walk; end", // 4
+    "end", // 5
+    "class Base", // 6
+    "  include Walk", // 7
+    "end", // 8
+    "class Kid < Base", // 9
+    "  include Talk", // 10
+    "  extend Walk", // 11
+    "end", // 12
+    "k = Kid.new", // 13
+    "k.walk", // 14
+    "Kid.walk", // 15
+    "class Kin < Kid", // 16
+    "  def self.walk; end", // 17
+    "end", // 18
+    "Kin.walk", // 19
+    "Kin.new.walk", // 20
+  ].join("\n");
+
+  it("jumps a typed receiver to the override Ruby calls, as hover names", () => {
+    const ctx = ctxOf({ "mro.rb": MRO });
+    const pos = at(MRO, "walk", 14);
+    assertEquals(
+      definition(ctx, uri("mro.rb"), pos).map((l) => l.range.start.line),
+      [4],
+    );
+    const out = (hover(ctx, uri("mro.rb"), pos) as {
+      contents: { value: string };
+    }).contents.value;
+    assertStringIncludes(out, "**Talk#walk**");
+  });
+
+  it("dispatches a constant receiver through extend before the superclass", () => {
+    const ctx = ctxOf({ "mro.rb": MRO });
+    const show = (line: number) => {
+      const pos = at(MRO, "walk", line);
+      const hov = (hover(ctx, uri("mro.rb"), pos) as {
+        contents: { value: string };
+      }).contents.value.split("\n")[0];
+      const def = definition(ctx, uri("mro.rb"), pos).map((l) =>
+        l.range.start.line
+      );
+      return { hov, def };
+    };
+    assertStringIncludes(show(15).hov, "**Walk#walk**");
+    assertEquals(show(15).def, [1]);
+    // Kin's own `def self.walk` wins over the inherited extend.
+    assertStringIncludes(show(19).hov, "**Kin.walk**");
+    assertEquals(show(19).def, [17]);
+    assertStringIncludes(show(20).hov, "**Talk#walk**");
+    assertEquals(show(20).def, [4]);
   });
 
   it("narrows (Foo::Bar).baz the same way as Foo::Bar.baz", () => {

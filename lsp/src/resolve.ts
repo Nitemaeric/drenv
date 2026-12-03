@@ -858,10 +858,18 @@ export class Resolver implements ConstResolver {
     name: string,
     singleton = false,
   ): Def | undefined {
-    // methodsOf is nearest class first, and within a class index order.
     // A later `def` replaces an earlier `attr_reader` of the same name.
+    return this.nearestMethods(qualified, name, singleton).at(-1);
+  }
+
+  /** Every copy of `name` in the nearest owner of Ruby's method resolution
+   * order on `qualified` (a class reopened across files has several), in
+   * index order. Singleton: the class's own `def self.x`, then the modules it
+   * `extend`s, then up the superclass chain. Instance: `ancestors`. */
+  nearestMethods(qualified: string, name: string, singleton = false): Def[] {
+    // methodsOf is nearest class first, and within a class index order.
     let nearest: string | undefined;
-    let last: Def | undefined;
+    const out: Def[] = [];
     for (
       const method of this.methodsOf(
         qualified,
@@ -872,9 +880,39 @@ export class Resolver implements ConstResolver {
       const container = method.container ?? "";
       if (nearest === undefined) nearest = container;
       if (container !== nearest) break;
-      last = method;
+      out.push(method);
     }
-    return last;
+    return out;
+  }
+
+  /** The class a call's receiver is, and whether the call is on the class
+   * itself. A literal is its core class; a typed receiver is an instance; a
+   * constant is the class (receiverType does not type constants). */
+  receiverClass(
+    uri: string,
+    recv: Node,
+  ): { cls: string; singleton: boolean } | null {
+    const bare = unwrapParens(recv) ?? recv;
+    const constant = bare.type === "constant" ||
+      bare.type === "scope_resolution";
+    const path = constant ? constantPath(bare) : null;
+    const cls = literalCoreClass(recv) ??
+      this.receiverType(uri, recv)?.class ??
+      (path ? this.resolveConstName(path, this.lexicalScopes(bare)) : null);
+    return cls ? { cls, singleton: constant } : null;
+  }
+
+  /** The defs a call of `name` on `recv` dispatches to — hover and definition
+   * share this. The nearest owner by Ruby's method resolution order
+   * (`nearestMethods`). When that side has none, the other side stands in so a
+   * lone method stays visible. Empty when the receiver does not type. */
+  callTargets(uri: string, recv: Node, name: string): Def[] {
+    const at = this.receiverClass(uri, recv);
+    if (!at) return [];
+    const own = this.nearestMethods(at.cls, name, at.singleton);
+    return own.length > 0
+      ? own
+      : this.nearestMethods(at.cls, name, !at.singleton);
   }
 
   /** `@param` type for `param`, and the namespace of the method that wrote it.
