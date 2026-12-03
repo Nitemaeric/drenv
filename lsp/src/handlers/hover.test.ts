@@ -10,6 +10,7 @@ import { YardRenderer } from "../yard.ts";
 import { EngineIndex } from "../engine.ts";
 import type { Ctx } from "./ctx.ts";
 import { hover } from "./hover.ts";
+import { definition } from "./navigation.ts";
 
 let ruby: Ruby;
 let base: string;
@@ -145,6 +146,61 @@ describe("hover — engine api", () => {
     const out = value(hover(ctx, uri("g.rb"), at(src, "distance", 1)));
     assertStringIncludes(out, "**Geometry.distance** — DragonRuby 7.11");
     assertStringIncludes(out, "Distance between two points.");
+  });
+
+  it("reads the receiver under the cursor, not the line's text", async () => {
+    const dir = join(base, "engine-recv", "7.11");
+    await ensureDir(join(dir, "docs", "oss", "dragon"));
+    await Deno.writeTextFile(
+      join(dir, "docs", "oss", "dragon", "geometry.rb"),
+      "module Geometry\n  def distance a, b\n  end\nend\n",
+    );
+    const engine = await EngineIndex.build(ruby, dir);
+    engine.api.set("args.outputs", [
+      { label: "labels", doc: "Engine labels." },
+      { label: "solids", doc: "Engine solids." },
+    ]);
+    const src = [
+      "def tick args", // 0
+      "  labels = []", // 1
+      "  args.outputs.labels << labels", // 2
+      "  d = e.distance(1) + Geometry.distance(a, b)", // 3
+      "  my_outputs.solids", // 4
+      "  $gtk.args.outputs.solids", // 5
+      "end", // 6
+      "# Enemy distance.", // 7
+      "def distance(o); end", // 8
+      "def my_outputs; end", // 9
+    ].join("\n");
+    const ctx = ctxOf({ "t.rb": src }, engine);
+    const lines = src.split("\n");
+    const local = { line: 2, character: lines[2].lastIndexOf("labels") + 1 };
+    const userCall = at(src, "distance", 3);
+    const geo = { line: 3, character: lines[3].lastIndexOf("distance") + 1 };
+    const mine = at(src, "solids", 4);
+    const show = (p: { line: number; character: number }) =>
+      value(hover(ctx, uri("t.rb"), p));
+    const jump = (p: { line: number; character: number }) =>
+      definition(ctx, uri("t.rb"), p).map((l) => l.range.start.line);
+
+    // The local `labels`, `e.distance` and `my_outputs.solids` are not
+    // engine API; hover names what definition jumps to.
+    assertStringIncludes(show(local), "**labels** — local variable");
+    assertEquals(jump(local), [1]);
+    assert(!show(userCall).includes("DragonRuby"), show(userCall));
+    assertStringIncludes(show(userCall), "Enemy distance.");
+    assertEquals(jump(userCall), [8]);
+    assert(!show(mine).includes("DragonRuby"), show(mine));
+    // The real engine calls on the same lines still are.
+    assertStringIncludes(show(geo), "**Geometry.distance** — DragonRuby");
+    assertStringIncludes(
+      show(at(src, "labels", 2)),
+      "**args.outputs.labels** — DragonRuby",
+    );
+    assertStringIncludes(
+      show(at(src, "solids", 5)),
+      "**args.outputs.solids** — DragonRuby",
+    );
   });
 });
 

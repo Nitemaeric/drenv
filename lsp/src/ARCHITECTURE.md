@@ -348,10 +348,12 @@ perf hints are all version-independent and keep firing with an empty engine.
   literal-receiver methods (union of `coreMethods(cls)` and `methodDocs(cls)`
   keys, with an `mruby` label fallback), workspace fallback with unambiguous
   docs.
-- `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api; instance/class
-  variables (attr-doc borrowing); locals (`@param` doc extraction); def-site
-  pinning; context candidates; reopened-namespace collapse; ambiguous list.
-  Order matters — preserve the spike's branch order.
+- `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api (only when the word
+  is the method of a call whose receiver is an `engine.api` chain, or ends in
+  one: `$gtk.args.outputs`); instance/class variables (attr-doc borrowing);
+  locals (`@param` doc extraction); def-site pinning; context candidates;
+  reopened-namespace collapse; ambiguous list. Order matters — preserve the
+  spike's branch order.
 - `navigation.ts`: `definition(ctx, uri, pos)`, `references(ctx, uri, pos)` —
   local narrowing (method-scoped references), receiver narrowing through
   `callTargets` (the same dispatch as hover), context narrowing, plain

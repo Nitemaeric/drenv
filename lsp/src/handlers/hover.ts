@@ -1,7 +1,8 @@
 import { fromFileUrl } from "@std/path";
 
 import type { Resolver } from "../resolve.ts";
-import { constantPath, CORE_CLASSES } from "../resolve.ts";
+import { constantPath, CORE_CLASSES, unwrapParens } from "../resolve.ts";
+import type { Node } from "../ruby.ts";
 import { splitParam } from "../yard.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
@@ -39,6 +40,55 @@ const commentFor = (
   return undefined;
 };
 
+/** The text of a call chain made of bare names: `args.outputs`, `$gtk.args`.
+ * null when any link has arguments, a block, or is not a name. */
+const chainText = (node: Node): string | null => {
+  const bare = unwrapParens(node) ?? node;
+  if (bare.type === "identifier" || bare.type === "global_variable") {
+    return bare.text;
+  }
+  if (bare.type !== "call") return null;
+  if (bare.childForFieldName("arguments") || bare.childForFieldName("block")) {
+    return null;
+  }
+  const recv = bare.childForFieldName("receiver");
+  const method = bare.childForFieldName("method");
+  if (!recv || method?.type !== "identifier") return null;
+  const left = chainText(recv);
+  return left ? `${left}.${method.text}` : null;
+};
+
+/** The engine API chain whose member `nodeAt` names: the receiver of the call
+ * `nodeAt` is the method of, read as `Geometry` / `::Geometry`, or as a chain
+ * of bare names that is, or ends in, an engine chain (`$gtk.args.outputs` is
+ * `args.outputs`). A local, a user method, or `my_outputs` is not. */
+const engineChainOf = (
+  nodeAt: Node | null | undefined,
+  isChain: (key: string) => boolean,
+): string | null => {
+  const call = nodeAt?.parent;
+  if (
+    !nodeAt || call?.type !== "call" ||
+    call.childForFieldName("method")?.id !== nodeAt.id
+  ) {
+    return null;
+  }
+  const recv = call.childForFieldName("receiver");
+  if (!recv) return null;
+  const bare = unwrapParens(recv) ?? recv;
+  if (bare.type === "constant") return isChain(bare.text) ? bare.text : null;
+  if (bare.type === "scope_resolution" && !bare.childForFieldName("scope")) {
+    const name = bare.childForFieldName("name");
+    return name?.type === "constant" && isChain(name.text) ? name.text : null;
+  }
+  const parts = chainText(bare)?.split(".") ?? [];
+  for (let i = 0; i < parts.length; i++) {
+    const key = parts.slice(i).join(".");
+    if (isChain(key)) return key;
+  }
+  return null;
+};
+
 export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const { ws, resolver, yard, engine } = ctx;
   const md = (value: string) => ({ contents: { kind: "markdown", value } });
@@ -69,15 +119,17 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const word = resolver.wordAt(uri, pos);
   if (!word) return null;
 
-  // Engine API doc?
-  const line = ws.fileText(uri)?.split("\n")[pos.line] ?? "";
-  for (const [chain, entries] of engine.api) {
-    const entry = entries.find((e) => e.label === word);
-    if (entry && line.includes(`${chain.split(".").pop()}.${word}`)) {
-      return md(
-        `**${chain}.${word}** — DragonRuby ${engine.label}\n\n${entry.doc}`,
-      );
-    }
+  // Engine API doc? Only when the word under the cursor is the method of a
+  // call whose receiver is an engine chain (`args.outputs`, `Geometry`), not
+  // when the line merely contains `chain.word` somewhere else.
+  const chain = engineChainOf(nodeAt, (key) => engine.api.has(key));
+  const entry = chain
+    ? engine.api.get(chain)?.find((e) => e.label === word)
+    : undefined;
+  if (chain && entry) {
+    return md(
+      `**${chain}.${word}** — DragonRuby ${engine.label}\n\n${entry.doc}`,
+    );
   }
 
   // Parameter or local variable of the enclosing method?

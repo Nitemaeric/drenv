@@ -55,6 +55,9 @@ Show every method the engine or the project can actually reach.
 ## Hover and documentation
 
 - [x] Engine markdown on engine and core methods. `shipped`
+- [x] Engine hover reads the call under the cursor: its receiver must be an
+      engine chain (`args.outputs`, `Geometry`). A local, a user method, or
+      `my_outputs.solids` on the same line is not engine API. `shipped`
 - [x] Leading comments rendered as markdown, with RDoc `+code+`. `shipped`
 - [x] YARD rendered on hover: `@param`, `@return`, `@yield`, `@yieldparam`,
       `@yieldreturn`, `@raise`, `@note`, `@deprecated`, `@see`, `@example`.
