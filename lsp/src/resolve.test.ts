@@ -265,6 +265,100 @@ describe("Resolver.resolveConstName / resolveConst", () => {
   });
 });
 
+describe("Resolver.lexicalScopes — compact and block nesting", () => {
+  // Ruby: a compact `class Game::Enemy` opens one scope, so a bare constant
+  // there is looked up in Game::Enemy, its ancestors, then top level — never
+  // in Game. Block form opens one scope per keyword.
+  const SRC = [
+    "module Game", // 0
+    "  class Player; end", // 1
+    "  class Base; end", // 2
+    "  module Tools; class Kit; end; end", // 3
+    "  class Enemy < Player", // 4
+    "    def a; Player; end", // 5
+    "  end", // 6
+    "end", // 7
+    "class Player; end", // 8
+    "class Game::Enemy", // 9
+    "  def b; Player; end", // 10
+    "end", // 11
+    "module Game", // 12
+    "  class Tools::Kit", // 13
+    "    def c; Player; end", // 14
+    "  end", // 15
+    "end", // 16
+    "module Mixin; class Helper; end; end", // 17
+    "class Game::Boss < Game::Base", // 18
+    "  include Mixin", // 19
+    "  def d; Helper; Player; end", // 20
+    "end", // 21
+  ].join("\n");
+  const nodeAt = (ws: Workspace, line: number, needle: string) =>
+    ws.fileTree(uri)!.rootNode.descendantForPosition({
+      row: line,
+      column: SRC.split("\n")[line].indexOf(needle) + 1,
+    })!;
+  const build = () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(uri, SRC);
+    return { ws, r: new Resolver(ws) };
+  };
+
+  it("opens one scope per class or module keyword", () => {
+    const { ws, r } = build();
+    assertEquals(r.lexicalScopes(nodeAt(ws, 5, "Player")), [
+      "Game::Enemy",
+      "Game",
+    ]);
+    assertEquals(r.lexicalScopes(nodeAt(ws, 10, "Player")), ["Game::Enemy"]);
+    assertEquals(r.lexicalScopes(nodeAt(ws, 14, "Player")), [
+      "Game::Tools::Kit",
+      "Game",
+    ]);
+  });
+
+  it("resolves a bare constant by cref, then ancestors, then top level", () => {
+    const { ws, r } = build();
+    const at = (line: number, needle: string, word = needle) =>
+      r.resolveConstName(word, r.lexicalScopes(nodeAt(ws, line, needle)));
+    assertEquals(at(5, "Player"), "Game::Player");
+    // Ruby (`ruby r1.rb`): compact `class Game::Enemy` sees ::Player.
+    assertEquals(at(10, "Player"), "Player");
+    // `module Game; class Tools::Kit` scopes are Game::Tools::Kit, then Game.
+    assertEquals(at(14, "Player"), "Game::Player");
+    // A mixin's constant is reached through the ancestors of the innermost
+    // scope, before top level.
+    assertEquals(at(20, "Helper"), "Mixin::Helper");
+    assertEquals(at(20, "Player"), "Player");
+  });
+
+  it("reads a compact class's superclass and mixins outside Game", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module Game",
+        "  class Player; def inner; end; end",
+        "  module Walk; def inner_walk; end; end",
+        "end",
+        "class Player; def outer; end; end",
+        "module Walk; def outer_walk; end; end",
+        "class Game::Enemy < Player",
+        "  include Walk",
+        "end",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.ancestors("Game::Enemy"), ["Game::Enemy", "Walk", "Player"]);
+  });
+
+  it("a superclass name is not looked up inside its own class", () => {
+    const { ws, r } = build();
+    assertEquals(r.lexicalScopes(nodeAt(ws, 4, "Player")), ["Game"]);
+    assertEquals(r.lexicalScopes(nodeAt(ws, 9, "Enemy")), []);
+  });
+});
+
 describe("Resolver.contextCandidates", () => {
   it("prefers the enclosing class", () => {
     const { ws, resolver } = setup();

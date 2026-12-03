@@ -125,7 +125,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     if (recv.type === "constant" || recv.type === "scope_resolution") {
       const path = constantPath(recv);
       const q = path
-        ? resolver.resolveConstName(path, resolver.enclosingNamespace(recv))
+        ? resolver.resolveConstName(path, resolver.lexicalScopes(recv))
         : null;
       return q ? methodCompletions(ctx, q, true) : [];
     }

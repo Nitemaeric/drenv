@@ -82,6 +82,9 @@ Show every method the engine or the project can actually reach.
 
 - [x] Definition for methods, lexically resolved constants, locals, and
       parameters. `shipped`
+- [x] Constants follow Ruby's cref: compact `class Game::Enemy` is one scope, so
+      `Player` there is `::Player`; then the innermost scope's ancestors, then
+      top level. Hover and definition agree. `shipped`
 - [x] `Factory.build` jumps to `def self.build` when the name is unique.
       `shipped`
 - [x] References. Locals and parameters stay inside the method. `shipped`

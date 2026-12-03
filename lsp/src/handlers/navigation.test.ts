@@ -187,6 +187,25 @@ describe("definition", () => {
     assertEquals(out[0].range.start.line, 1); // Main::Layout, not Conjuration's
   });
 
+  it("jumps Player in compact class Game::Enemy to ::Player", () => {
+    const src = [
+      "module Game", // 0
+      "  class Player", // 1
+      "  end", // 2
+      "end", // 3
+      "class Player", // 4
+      "end", // 5
+      "class Game::Enemy", // 6
+      "  def more", // 7
+      "    Player.new", // 8
+      "  end", // 9
+      "end", // 10
+    ].join("\n");
+    const ctx = ctxOf({ "a.rb": src });
+    const out = definition(ctx, uri("a.rb"), at(src, "Player", 8));
+    assertEquals(out.map((l) => l.range.start.line), [4]);
+  });
+
   it("narrows Foo::Bar.baz to Bar and resolves A::QUX lexically", () => {
     const src = [
       "module Foo",

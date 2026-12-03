@@ -151,7 +151,7 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
       (path
         ? resolver.resolveConstName(
           path,
-          resolver.enclosingNamespace(bare),
+          resolver.lexicalScopes(bare),
         )
         : null);
     if (cls) {
@@ -224,7 +224,7 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
         if (!path) return null;
         const def = resolver.resolveConst(
           path,
-          resolver.enclosingNamespace(nodeAt),
+          resolver.lexicalScopes(nodeAt),
         );
         if (!def) return null;
         const key = def.container ? `${def.container}::${word}` : word;
@@ -246,7 +246,7 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     ) {
       const def = resolver.resolveConst(
         word,
-        resolver.enclosingNamespace(nodeAt),
+        resolver.lexicalScopes(nodeAt),
       );
       if (!def) return null;
       const key = def.container ? `${def.container}::${word}` : word;

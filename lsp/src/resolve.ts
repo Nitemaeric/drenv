@@ -435,13 +435,22 @@ export const superclassPath = (classNode: Node): string | null => {
   return joinSpaced(left, right) ?? direct;
 };
 
+/** An `include` / `extend` name and the cref of the body that wrote it. */
+type Mixin = { name: string; scopes: string[] };
+
+/** `A::B::C` read as block-form nesting: `A::B::C`, `A::B`, `A`. */
+const nestedScopes = (container: string): string[] => {
+  const parts = container ? container.split("::") : [];
+  return parts.map((_, i) => parts.slice(0, parts.length - i).join("::"));
+};
+
 export class Resolver implements ConstResolver {
   #ws: Workspace;
   #nsIndex = new Map<string, Def>();
   #nsGeneration = -1;
   #methodsByContainer = new Map<string, Def[]>();
   #methodsGeneration = -1;
-  #mixinIndex = new Map<string, { includes: string[]; extends: string[] }>();
+  #mixinIndex = new Map<string, { includes: Mixin[]; extends: Mixin[] }>();
   #mixinGeneration = -1;
 
   constructor(ws: Workspace) {
@@ -758,9 +767,63 @@ export class Resolver implements ConstResolver {
     return this.#nsIndex;
   }
 
-  /** Resolves a constant path the way Ruby/YARD would: relative to the doc's
-   * namespace first, walking outward, then top-level. */
-  resolveConstName(path: string, container: string): string | null {
+  /** Ruby's cref at `n`: the qualified name of each enclosing `class` /
+   * `module` body, innermost first. `class Game::Enemy` opens one scope
+   * (`Game::Enemy`), not two; `module Game; class Enemy` opens two. The name
+   * and superclass of a `class` are evaluated outside its body. */
+  lexicalScopes(n: Node): string[] {
+    const openings: { written: string; absolute: boolean }[] = [];
+    for (let c = n, p = n.parent; p; c = p, p = p.parent) {
+      if (p.type !== "class" && p.type !== "module") continue;
+      const name = p.childForFieldName("name");
+      if (!name) continue;
+      if (
+        c.id === name.id || c.id === p.childForFieldName("superclass")?.id
+      ) {
+        continue;
+      }
+      const raw = openedPath(p) ?? name.text;
+      const absolute = raw.startsWith("::");
+      const written = absolute ? raw.replace(/^::+/, "") : raw;
+      if (!written) continue;
+      openings.unshift({ written, absolute });
+    }
+    const out: string[] = [];
+    let q = "";
+    for (const { written, absolute } of openings) {
+      q = absolute || !q ? written : `${q}::${written}`;
+      out.unshift(q);
+    }
+    return out;
+  }
+
+  /** Resolves a constant path the way Ruby would. `container` is either a
+   * cref from `lexicalScopes` (each scope, then the ancestors of the
+   * innermost, then top-level) or a namespace string, read as if every `::`
+   * segment were its own block-form scope (YARD and indexed containers, where
+   * the nesting is not known). */
+  resolveConstName(
+    path: string,
+    container: string | readonly string[],
+  ): string | null {
+    const scopes = typeof container === "string"
+      ? nestedScopes(container)
+      : container;
+    return this.#lookupConst(
+      path,
+      scopes,
+      typeof container === "string" ? null : scopes[0] ?? null,
+    );
+  }
+
+  /** Lexical scopes, then `ancestorsOf`'s ancestors (skipped when null, which
+   * is how `ancestors` itself resolves mixins without recursing), then
+   * top-level. */
+  #lookupConst(
+    path: string,
+    scopes: readonly string[],
+    ancestorsOf: string | null,
+  ): string | null {
     const ns = this.namespaceIndex();
     // A leading `::` is absolute. It must not be concatenated onto the
     // container (`Z::` + `::Game::Player`).
@@ -768,16 +831,23 @@ export class Resolver implements ConstResolver {
       const abs = path.replace(/^::+/, "");
       return abs && ns.has(abs) ? abs : null;
     }
-    const parts = container ? container.split("::") : [];
-    for (let i = parts.length; i >= 0; i--) {
-      const prefix = parts.slice(0, i).join("::");
-      const key = prefix ? `${prefix}::${path}` : path;
+    for (const scope of scopes) {
+      const key = scope ? `${scope}::${path}` : path;
       if (ns.has(key)) return key;
     }
-    return null;
+    if (ancestorsOf) {
+      for (const anc of this.ancestors(ancestorsOf).slice(1)) {
+        const key = `${anc}::${path}`;
+        if (ns.has(key)) return key;
+      }
+    }
+    return ns.has(path) ? path : null;
   }
 
-  resolveConst(path: string, container: string): Def | null {
+  resolveConst(
+    path: string,
+    container: string | readonly string[],
+  ): Def | null {
     const key = this.resolveConstName(path, container);
     return key ? this.namespaceIndex().get(key) ?? null : null;
   }
@@ -925,7 +995,7 @@ export class Resolver implements ConstResolver {
         // publishes the module's instance methods, including those it
         // `include`s, as singleton methods.
         for (const mod of this.#mixins(ns).extends.toReversed()) {
-          const q = this.resolveConstName(mod, ns);
+          const q = this.#lookupConst(mod.name, mod.scopes, null);
           if (!q) continue;
           for (const anc of this.ancestors(q)) {
             for (const m of this.#methodsByContainer.get(anc) ?? []) {
@@ -959,7 +1029,7 @@ export class Resolver implements ConstResolver {
       out.push(ns);
       // Copy. `reverse()` would flip the cached mixin list on the next call.
       for (const mod of this.#mixins(ns).includes.toReversed()) {
-        const q = this.resolveConstName(mod, ns);
+        const q = this.#lookupConst(mod.name, mod.scopes, null);
         if (q) visit(q);
       }
       visit(this.#superclassOf(ns));
@@ -970,7 +1040,7 @@ export class Resolver implements ConstResolver {
 
   /** `include` / `extend` module names declared on a namespace, unioned across
    * every file that reopens it. Cached against `ws.generation`. */
-  #mixins(qualified: string): { includes: string[]; extends: string[] } {
+  #mixins(qualified: string): { includes: Mixin[]; extends: Mixin[] } {
     if (this.#mixinGeneration !== this.#ws.generation) {
       this.#mixinIndex = new Map();
       for (const [name, locs] of this.#ws.defs) {
@@ -978,10 +1048,17 @@ export class Resolver implements ConstResolver {
           if (loc.kind !== "class" && loc.kind !== "module") continue;
           if (!loc.includes && !loc.extends) continue;
           const q = loc.container ? `${loc.container}::${name}` : name;
+          // The body that wrote the mixin is the innermost scope; the class's
+          // own container stands in for the scopes around it.
+          const scopes = [q, ...nestedScopes(loc.container ?? "")];
           const bag = this.#mixinIndex.get(q) ??
             { includes: [], extends: [] };
-          if (loc.includes) bag.includes.push(...loc.includes);
-          if (loc.extends) bag.extends.push(...loc.extends);
+          for (const mod of loc.includes ?? []) {
+            bag.includes.push({ name: mod, scopes });
+          }
+          for (const mod of loc.extends ?? []) {
+            bag.extends.push({ name: mod, scopes });
+          }
           this.#mixinIndex.set(q, bag);
         }
       }
@@ -1318,7 +1395,7 @@ export class Resolver implements ConstResolver {
     // invent the constant `A::B::C`.
     const path = constantPath(recv);
     if (!path) return "untyped";
-    return this.resolveConstName(path, this.enclosingNamespace(recv)) ??
+    return this.resolveConstName(path, this.lexicalScopes(recv)) ??
       coreConstructor(path) ??
       "untyped";
   }
@@ -1361,7 +1438,7 @@ export class Resolver implements ConstResolver {
     if (singletonRecv && recv) {
       const path = constantPath(recv);
       const q = path
-        ? this.resolveConstName(path, this.enclosingNamespace(recv))
+        ? this.resolveConstName(path, this.lexicalScopes(recv))
         : null;
       arms = q ? [q] : null;
     }
@@ -1404,9 +1481,12 @@ export class Resolver implements ConstResolver {
   #superclassOf(ns: string): string {
     const cls = this.namespaceIndex().get(ns);
     if (!cls?.superclass) return "";
-    return this.resolveConstName(
+    // Ruby reads the superclass outside the class body: `class Game::Enemy <
+    // Player` is at top level, so the scopes are the def's own container.
+    return this.#lookupConst(
       cls.superclass,
-      ns.split("::").slice(0, -1).join("::"),
+      nestedScopes(cls.container ?? ""),
+      null,
     ) ?? "";
   }
 

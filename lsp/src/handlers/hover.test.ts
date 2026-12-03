@@ -432,6 +432,37 @@ describe("hover — bare constant lexical lookup", () => {
     assertStringIncludes(out, "A grid.");
   });
 
+  it("reads compact class Game::Enemy as one scope, like Ruby", () => {
+    const src = [
+      "module Game", // 0
+      "  class Player", // 1
+      "  end", // 2
+      "end", // 3
+      "# Top-level player.", // 4
+      "class Player", // 5
+      "end", // 6
+      "class Game::Enemy", // 7
+      "  def more", // 8
+      "    Player.new", // 9
+      "  end", // 10
+      "end", // 11
+      "module Game", // 12
+      "  class Enemy", // 13
+      "    def less", // 14
+      "      Player.new", // 15
+      "    end", // 16
+      "  end", // 17
+      "end", // 18
+    ].join("\n");
+    const ctx = ctxOf({ "a.rb": src });
+    // `ruby` prints ::Player for the compact form, Game::Player for blocks.
+    const compact = value(hover(ctx, uri("a.rb"), at(src, "Player", 9)));
+    assertStringIncludes(compact, "**Player**");
+    assertStringIncludes(compact, "Top-level player.");
+    const block = value(hover(ctx, uri("a.rb"), at(src, "Player", 15)));
+    assertStringIncludes(block, "**Game::Player**");
+  });
+
   it("pins Host in Game::Host to Game::Host, not the enclosing Other::Host", () => {
     const src = [
       "module Game",

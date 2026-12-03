@@ -282,7 +282,7 @@ const userSignature = (
     // `(Game)::Host` and `(Foo::Bar)` name that class. `Game::(Host)` is a call.
     const path = constantPath(bare);
     const q = path
-      ? resolver.resolveConstName(path, resolver.enclosingNamespace(bare))
+      ? resolver.resolveConstName(path, resolver.lexicalScopes(bare))
       : null;
     def = q ? resolver.nearestMethod(q, method, true) : undefined;
   } else {

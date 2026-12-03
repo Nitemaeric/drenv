@@ -31,14 +31,14 @@ export const definition = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
       if (!path) return [];
       const def = resolver.resolveConst(
         path,
-        resolver.enclosingNamespace(node),
+        resolver.lexicalScopes(node),
       );
       return def ? [{ uri: def.uri, range: def.range }] : [];
     }
     if (parent?.type !== "scope_resolution") {
       const def = resolver.resolveConst(
         word,
-        resolver.enclosingNamespace(node),
+        resolver.lexicalScopes(node),
       );
       return def ? [{ uri: def.uri, range: def.range }] : [];
     }
@@ -86,7 +86,7 @@ const receiverNarrow = (
   if (!cls && scopeRecv) {
     const path = constantPath(bare);
     cls = path
-      ? resolver.resolveConstName(path, resolver.enclosingNamespace(bare)) ??
+      ? resolver.resolveConstName(path, resolver.lexicalScopes(bare)) ??
         undefined
       : undefined;
   }

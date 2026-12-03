@@ -212,8 +212,22 @@ export class Resolver implements ConstResolver {
    * and kind-less defs, and keeps the first Def per qualified name (first-wins;
    * later same-named defs do not overwrite). */
   namespaceIndex(): Map<string, Def>;
-  resolveConstName(path: string, container: string): string | null;
-  resolveConst(path: string, container: string): Def | null;
+  /** Ruby's cref at a node: each enclosing class/module body, qualified,
+   * innermost first. `class Game::Enemy` opens one scope (`Game::Enemy`);
+   * `module Game; class Enemy` opens two. A class's name and superclass are
+   * outside its body. */
+  lexicalScopes(node: Node): string[];
+  /** With a cref (`lexicalScopes`): each scope, then the ancestors of the
+   * innermost, then top level — Ruby's constant lookup. With a namespace
+   * string (YARD types, indexed containers): every `::` prefix, then top
+   * level. Code at a node passes the cref. Superclass and mixin names resolve
+   * from the class def's own container, so `class Game::Enemy < Player` is
+   * `::Player`. */
+  resolveConstName(
+    path: string,
+    container: string | readonly string[],
+  ): string | null;
+  resolveConst(path: string, container: string | readonly string[]): Def | null;
   /** A class's instance-method ancestry, nearest first: itself, the modules it
    * `include`s (recursively), and its superclass chain (each expanded likewise);
    * cycle-guarded. `extend` adds singleton methods, so it's excluded here (see
