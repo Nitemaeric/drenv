@@ -32,14 +32,14 @@ export const definition = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
       if (!path) return [];
       const def = resolver.resolveConst(
         path,
-        resolver.enclosingNamespace(node),
+        resolver.lexicalScopes(node),
       );
       return def ? [{ uri: def.uri, range: def.range }] : [];
     }
     if (parent?.type !== "scope_resolution") {
       const def = resolver.resolveConst(
         word,
-        resolver.enclosingNamespace(node),
+        resolver.lexicalScopes(node),
       );
       return def ? [{ uri: def.uri, range: def.range }] : [];
     }
@@ -51,21 +51,20 @@ export const definition = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
   if (found.length > 1) {
     // A one-hop inferred receiver type filters candidates to that class chain,
     // ahead of the enclosing-class/superclass/same-file tiers.
-    const typed = receiverNarrow(ctx, uri, pos, found);
+    const typed = receiverNarrow(ctx, uri, pos, word);
     narrowed = typed ?? resolver.contextCandidates(uri, pos, found) ?? found;
   }
   return narrowed.map(({ uri, range }) => ({ uri, range }));
 };
 
 // When `word` is the method of a call `recv.word`, type `recv` one hop and keep
-// only candidates defined on that class or its superclass chain. methodsOf
-// returns the same Def references stored in the index, so an identity test is
-// exact. null when nothing types or the filter is empty (fall through).
+// the defs Ruby dispatches to: `callTargets`, the same path hover reads, so the
+// two agree. null when nothing types (fall through to the context tiers).
 const receiverNarrow = (
   ctx: Ctx,
   uri: string,
   pos: Pos,
-  found: Def[],
+  word: string,
 ): Def[] | null => {
   const { ws, resolver } = ctx;
   const node = ws.fileTree(uri)?.rootNode.descendantForPosition({
@@ -78,35 +77,8 @@ const receiverNarrow = (
     : null;
   const recv = call?.childForFieldName("receiver");
   if (!recv) return null;
-  // `Foo::Bar.baz` and `(Foo::Bar).baz` — receiverType does not type a scope
-  // path. A bare `Factory.build` stays unresolved here so an ambiguous name
-  // is unchanged.
-  const bare = unwrapParens(recv) ?? recv;
-  const scopeRecv = bare.type === "scope_resolution";
-  let cls = resolver.receiverType(uri, recv)?.class;
-  if (!cls && scopeRecv) {
-    const path = constantPath(bare);
-    cls = path
-      ? resolver.resolveConstName(path, resolver.enclosingNamespace(bare)) ??
-        undefined
-      : undefined;
-  }
-  if (!cls) return null;
-  // A constant path is the class; an ivar typed by `.new` is an instance.
-  // An empty side falls back, so a lone method stays visible.
-  const wantSingleton = scopeRecv;
-  const preferred = new Set(
-    resolver.methodsOf(cls, wantSingleton ? { singleton: true } : {}),
-  );
-  let inChain = found.filter((f) => preferred.has(f));
-  if (inChain.length === 0) {
-    const both = new Set([
-      ...resolver.methodsOf(cls),
-      ...resolver.methodsOf(cls, { singleton: true }),
-    ]);
-    inChain = found.filter((f) => both.has(f));
-  }
-  return inChain.length > 0 ? inChain : null;
+  const targets = resolver.callTargets(uri, recv, word);
+  return targets.length > 0 ? targets : null;
 };
 
 export const references = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {

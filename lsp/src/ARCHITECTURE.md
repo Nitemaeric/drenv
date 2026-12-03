@@ -212,8 +212,22 @@ export class Resolver implements ConstResolver {
    * and kind-less defs, and keeps the first Def per qualified name (first-wins;
    * later same-named defs do not overwrite). */
   namespaceIndex(): Map<string, Def>;
-  resolveConstName(path: string, container: string): string | null;
-  resolveConst(path: string, container: string): Def | null;
+  /** Ruby's cref at a node: each enclosing class/module body, qualified,
+   * innermost first. `class Game::Enemy` opens one scope (`Game::Enemy`);
+   * `module Game; class Enemy` opens two. A class's name and superclass are
+   * outside its body. */
+  lexicalScopes(node: Node): string[];
+  /** With a cref (`lexicalScopes`): each scope, then the ancestors of the
+   * innermost, then top level — Ruby's constant lookup. With a namespace
+   * string (YARD types, indexed containers): every `::` prefix, then top
+   * level. Code at a node passes the cref. Superclass and mixin names resolve
+   * from the class def's own container, so `class Game::Enemy < Player` is
+   * `::Player`. */
+  resolveConstName(
+    path: string,
+    container: string | readonly string[],
+  ): string | null;
+  resolveConst(path: string, container: string | readonly string[]): Def | null;
   /** A class's instance-method ancestry, nearest first: itself, the modules it
    * `include`s (recursively), and its superclass chain (each expanded likewise);
    * cycle-guarded. `extend` adds singleton methods, so it's excluded here (see
@@ -224,6 +238,20 @@ export class Resolver implements ConstResolver {
    * its own `def self.x` methods plus the instance methods of modules it
    * `extend`s. */
   methodsOf(qualified: string, opts?: { singleton?: boolean }): Def[];
+  /** Every copy of `name` in the nearest owner of `methodsOf`'s order (a
+   * reopened class has several). `nearestMethod` is the last of them. */
+  nearestMethods(qualified: string, name: string, singleton?: boolean): Def[];
+  /** A receiver's class: literal core class, else `receiverType`, else a
+   * constant resolved by cref; `singleton` when the receiver is a constant. */
+  receiverClass(
+    uri: string,
+    recv: Node,
+  ): { cls: string; singleton: boolean } | null;
+  /** The defs `recv.name` dispatches to: `nearestMethods` on the receiver's
+   * class and side, the other side when that is empty. Hover and definition
+   * both read this, so they name the same override (`extend` before the
+   * superclass for `Kid.walk`). */
+  callTargets(uri: string, recv: Node, name: string): Def[];
   /** Bare-call candidate ranking: enclosing class + its ancestry (superclass
    * chain and includes), then same-file; null when no tier hits. */
   contextCandidates(uri: string, pos: Pos, found: Def[]): Def[] | null;
@@ -321,12 +349,15 @@ perf hints are all version-independent and keep firing with an empty engine.
   literal-receiver methods (union of `coreMethods(cls)` and `methodDocs(cls)`
   keys, with an `mruby` label fallback), workspace fallback with unambiguous
   docs.
-- `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api; instance/class
-  variables (attr-doc borrowing); locals (`@param` doc extraction); def-site
-  pinning; context candidates; reopened-namespace collapse; ambiguous list.
-  Order matters — preserve the spike's branch order.
+- `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api (only when the word
+  is the method of a call whose receiver is an `engine.api` chain, or ends in
+  one: `$gtk.args.outputs`); instance/class variables (attr-doc borrowing);
+  locals (`@param` doc extraction); def-site pinning; context candidates;
+  reopened-namespace collapse; ambiguous list. Order matters — preserve the
+  spike's branch order.
 - `navigation.ts`: `definition(ctx, uri, pos)`, `references(ctx, uri, pos)` —
-  local narrowing (method-scoped references), context narrowing, plain
+  local narrowing (method-scoped references), receiver narrowing through
+  `callTargets` (the same dispatch as hover), context narrowing, plain
   `{uri, range}` payloads (strip Def extras). References match the word as text,
   with `name`, `name?`, `name!`, and `name=` distinct; setters (`name=`) and
   operator methods are read from the tree (definitions and calling syntax).

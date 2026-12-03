@@ -10,6 +10,7 @@ import { YardRenderer } from "../yard.ts";
 import { EngineIndex } from "../engine.ts";
 import type { Ctx } from "./ctx.ts";
 import { hover } from "./hover.ts";
+import { definition } from "./navigation.ts";
 
 let ruby: Ruby;
 let base: string;
@@ -146,6 +147,61 @@ describe("hover — engine api", () => {
     assertStringIncludes(out, "**Geometry.distance** — DragonRuby 7.11");
     assertStringIncludes(out, "Distance between two points.");
   });
+
+  it("reads the receiver under the cursor, not the line's text", async () => {
+    const dir = join(base, "engine-recv", "7.11");
+    await ensureDir(join(dir, "docs", "oss", "dragon"));
+    await Deno.writeTextFile(
+      join(dir, "docs", "oss", "dragon", "geometry.rb"),
+      "module Geometry\n  def distance a, b\n  end\nend\n",
+    );
+    const engine = await EngineIndex.build(ruby, dir);
+    engine.api.set("args.outputs", [
+      { label: "labels", doc: "Engine labels." },
+      { label: "solids", doc: "Engine solids." },
+    ]);
+    const src = [
+      "def tick args", // 0
+      "  labels = []", // 1
+      "  args.outputs.labels << labels", // 2
+      "  d = e.distance(1) + Geometry.distance(a, b)", // 3
+      "  my_outputs.solids", // 4
+      "  $gtk.args.outputs.solids", // 5
+      "end", // 6
+      "# Enemy distance.", // 7
+      "def distance(o); end", // 8
+      "def my_outputs; end", // 9
+    ].join("\n");
+    const ctx = ctxOf({ "t.rb": src }, engine);
+    const lines = src.split("\n");
+    const local = { line: 2, character: lines[2].lastIndexOf("labels") + 1 };
+    const userCall = at(src, "distance", 3);
+    const geo = { line: 3, character: lines[3].lastIndexOf("distance") + 1 };
+    const mine = at(src, "solids", 4);
+    const show = (p: { line: number; character: number }) =>
+      value(hover(ctx, uri("t.rb"), p));
+    const jump = (p: { line: number; character: number }) =>
+      definition(ctx, uri("t.rb"), p).map((l) => l.range.start.line);
+
+    // The local `labels`, `e.distance` and `my_outputs.solids` are not
+    // engine API; hover names what definition jumps to.
+    assertStringIncludes(show(local), "**labels** — local variable");
+    assertEquals(jump(local), [1]);
+    assert(!show(userCall).includes("DragonRuby"), show(userCall));
+    assertStringIncludes(show(userCall), "Enemy distance.");
+    assertEquals(jump(userCall), [8]);
+    assert(!show(mine).includes("DragonRuby"), show(mine));
+    // The real engine calls on the same lines still are.
+    assertStringIncludes(show(geo), "**Geometry.distance** — DragonRuby");
+    assertStringIncludes(
+      show(at(src, "labels", 2)),
+      "**args.outputs.labels** — DragonRuby",
+    );
+    assertStringIncludes(
+      show(at(src, "solids", 5)),
+      "**args.outputs.solids** — DragonRuby",
+    );
+  });
 });
 
 describe("hover — receiver-typed method (one hop)", () => {
@@ -212,6 +268,33 @@ describe("hover — receiver-typed method (one hop)", () => {
     assertStringIncludes(out, "**Animation#play** — defined in");
     assertStringIncludes(out, "Starts playback.");
     assert(!out.includes("Class play."));
+  });
+
+  it("reads Kid.walk through extend, not the instance-side include", () => {
+    // Ruby: Kid.walk is Walk#walk (extend); Kid.new.walk is Talk#walk.
+    const src = [
+      "module Walk",
+      "  # Walks.",
+      "  def walk; end",
+      "end",
+      "module Talk",
+      "  # Talks.",
+      "  def walk; end",
+      "end",
+      "class Kid",
+      "  include Talk",
+      "  extend Walk",
+      "end",
+      "Kid.walk",
+      "Kid.new.walk",
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "kid.rb": src });
+    const cls = value(hover(ctx, uri("kid.rb"), at(src, "walk", 12)));
+    assertStringIncludes(cls, "**Walk#walk**");
+    assertStringIncludes(cls, "Walks.");
+    const inst = value(hover(ctx, uri("kid.rb"), at(src, "walk", 13)));
+    assertStringIncludes(inst, "**Talk#walk**");
   });
 
   it("pins Animation.play to the class method when both defs exist", () => {
@@ -430,6 +513,37 @@ describe("hover — bare constant lexical lookup", () => {
     const out = value(hover(ctx, uri("main.rb"), at(main, "Layout", 5)));
     assertStringIncludes(out, "**Main::Layout**");
     assertStringIncludes(out, "A grid.");
+  });
+
+  it("reads compact class Game::Enemy as one scope, like Ruby", () => {
+    const src = [
+      "module Game", // 0
+      "  class Player", // 1
+      "  end", // 2
+      "end", // 3
+      "# Top-level player.", // 4
+      "class Player", // 5
+      "end", // 6
+      "class Game::Enemy", // 7
+      "  def more", // 8
+      "    Player.new", // 9
+      "  end", // 10
+      "end", // 11
+      "module Game", // 12
+      "  class Enemy", // 13
+      "    def less", // 14
+      "      Player.new", // 15
+      "    end", // 16
+      "  end", // 17
+      "end", // 18
+    ].join("\n");
+    const ctx = ctxOf({ "a.rb": src });
+    // `ruby` prints ::Player for the compact form, Game::Player for blocks.
+    const compact = value(hover(ctx, uri("a.rb"), at(src, "Player", 9)));
+    assertStringIncludes(compact, "**Player**");
+    assertStringIncludes(compact, "Top-level player.");
+    const block = value(hover(ctx, uri("a.rb"), at(src, "Player", 15)));
+    assertStringIncludes(block, "**Game::Player**");
   });
 
   it("pins Host in Game::Host to Game::Host, not the enclosing Other::Host", () => {

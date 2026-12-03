@@ -1,12 +1,8 @@
 import { fromFileUrl } from "@std/path";
 
 import type { Resolver } from "../resolve.ts";
-import {
-  constantPath,
-  CORE_CLASSES,
-  literalCoreClass,
-  unwrapParens,
-} from "../resolve.ts";
+import { constantPath, CORE_CLASSES, unwrapParens } from "../resolve.ts";
+import type { Node } from "../ruby.ts";
 import { splitParam } from "../yard.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
@@ -44,12 +40,53 @@ const commentFor = (
   return undefined;
 };
 
-const nearestDefs = (resolver: Resolver, cls: string, found: Def[]): Def[] => {
-  for (const ns of resolver.ancestors(cls)) {
-    const hits = found.filter((f) => f.container === ns);
-    if (hits.length > 0) return hits;
+/** The text of a call chain made of bare names: `args.outputs`, `$gtk.args`.
+ * null when any link has arguments, a block, or is not a name. */
+const chainText = (node: Node): string | null => {
+  const bare = unwrapParens(node) ?? node;
+  if (bare.type === "identifier" || bare.type === "global_variable") {
+    return bare.text;
   }
-  return found;
+  if (bare.type !== "call") return null;
+  if (bare.childForFieldName("arguments") || bare.childForFieldName("block")) {
+    return null;
+  }
+  const recv = bare.childForFieldName("receiver");
+  const method = bare.childForFieldName("method");
+  if (!recv || method?.type !== "identifier") return null;
+  const left = chainText(recv);
+  return left ? `${left}.${method.text}` : null;
+};
+
+/** The engine API chain whose member `nodeAt` names: the receiver of the call
+ * `nodeAt` is the method of, read as `Geometry` / `::Geometry`, or as a chain
+ * of bare names that is, or ends in, an engine chain (`$gtk.args.outputs` is
+ * `args.outputs`). A local, a user method, or `my_outputs` is not. */
+const engineChainOf = (
+  nodeAt: Node | null | undefined,
+  isChain: (key: string) => boolean,
+): string | null => {
+  const call = nodeAt?.parent;
+  if (
+    !nodeAt || call?.type !== "call" ||
+    call.childForFieldName("method")?.id !== nodeAt.id
+  ) {
+    return null;
+  }
+  const recv = call.childForFieldName("receiver");
+  if (!recv) return null;
+  const bare = unwrapParens(recv) ?? recv;
+  if (bare.type === "constant") return isChain(bare.text) ? bare.text : null;
+  if (bare.type === "scope_resolution" && !bare.childForFieldName("scope")) {
+    const name = bare.childForFieldName("name");
+    return name?.type === "constant" && isChain(name.text) ? name.text : null;
+  }
+  const parts = chainText(bare)?.split(".") ?? [];
+  for (let i = 0; i < parts.length; i++) {
+    const key = parts.slice(i).join(".");
+    if (isChain(key)) return key;
+  }
+  return null;
 };
 
 export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
@@ -82,15 +119,17 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const word = resolver.wordAt(uri, pos);
   if (!word) return null;
 
-  // Engine API doc?
-  const line = ws.fileText(uri)?.split("\n")[pos.line] ?? "";
-  for (const [chain, entries] of engine.api) {
-    const entry = entries.find((e) => e.label === word);
-    if (entry && line.includes(`${chain.split(".").pop()}.${word}`)) {
-      return md(
-        `**${chain}.${word}** — DragonRuby ${engine.label}\n\n${entry.doc}`,
-      );
-    }
+  // Engine API doc? Only when the word under the cursor is the method of a
+  // call whose receiver is an engine chain (`args.outputs`, `Geometry`), not
+  // when the line merely contains `chain.word` somewhere else.
+  const chain = engineChainOf(nodeAt, (key) => engine.api.has(key));
+  const entry = chain
+    ? engine.api.get(chain)?.find((e) => e.label === word)
+    : undefined;
+  if (chain && entry) {
+    return md(
+      `**${chain}.${word}** — DragonRuby ${engine.label}\n\n${entry.doc}`,
+    );
   }
 
   // Parameter or local variable of the enclosing method?
@@ -140,20 +179,8 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     : null;
   const recv = call?.childForFieldName("receiver") ?? null;
   if (recv) {
-    const bare = unwrapParens(recv) ?? recv;
-    const constantRecv = bare.type === "constant" ||
-      bare.type === "scope_resolution";
-    // A constant is the class. receiverType does not type constants; the
-    // indexed name is the class whose singleton methods this call sees.
-    const path = constantRecv ? constantPath(bare) : null;
-    const cls = literalCoreClass(recv) ??
-      resolver.receiverType(uri, recv)?.class ??
-      (path
-        ? resolver.resolveConstName(
-          path,
-          resolver.enclosingNamespace(bare),
-        )
-        : null);
+    // A constant is the class; anything typed is an instance.
+    const cls = resolver.receiverClass(uri, recv)?.cls;
     if (cls) {
       const doc = engine.methodDocs(cls)?.get(word);
       if (doc && CORE_CLASSES.has(cls)) {
@@ -162,20 +189,9 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
       if (!CORE_CLASSES.has(cls)) {
         const rel = (u: string) =>
           fromFileUrl(u).split("/").slice(-2).join("/");
-        const chain = new Set(resolver.ancestors(cls));
-        const inChain = (ws.defs.get(word) ?? []).filter((f) =>
-          f.kind === "method" && chain.has(f.container ?? "")
-        );
-        // A constant receiver is the class; an ivar typed by `.new` is an
-        // instance. Filter before nearestDefs so both defs are not a homonym
-        // list. An empty side falls back, so a lone method stays visible.
-        const wantSingleton = constantRecv;
-        const narrowed = inChain.filter((f) => !!f.singleton === wantSingleton);
-        const nearest = nearestDefs(
-          resolver,
-          cls,
-          narrowed.length > 0 ? narrowed : inChain,
-        );
+        // The same dispatch as definition: Ruby's method resolution order,
+        // `extend` included for a constant receiver.
+        const nearest = resolver.callTargets(uri, recv, word);
         const names = [...new Set(nearest.map((f) => qualifiedName(f, word)))];
         if (names.length === 1 && nearest[0]) {
           const files = [...new Set(nearest.map((f) => rel(f.uri)))];
@@ -224,7 +240,7 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
         if (!path) return null;
         const def = resolver.resolveConst(
           path,
-          resolver.enclosingNamespace(nodeAt),
+          resolver.lexicalScopes(nodeAt),
         );
         if (!def) return null;
         const key = def.container ? `${def.container}::${word}` : word;
@@ -246,7 +262,7 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     ) {
       const def = resolver.resolveConst(
         word,
-        resolver.enclosingNamespace(nodeAt),
+        resolver.lexicalScopes(nodeAt),
       );
       if (!def) return null;
       const key = def.container ? `${def.container}::${word}` : word;

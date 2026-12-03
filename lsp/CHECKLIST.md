@@ -55,6 +55,9 @@ Show every method the engine or the project can actually reach.
 ## Hover and documentation
 
 - [x] Engine markdown on engine and core methods. `shipped`
+- [x] Engine hover reads the call under the cursor: its receiver must be an
+      engine chain (`args.outputs`, `Geometry`). A local, a user method, or
+      `my_outputs.solids` on the same line is not engine API. `shipped`
 - [x] Leading comments rendered as markdown, with RDoc `+code+`. `shipped`
 - [x] YARD rendered on hover: `@param`, `@return`, `@yield`, `@yieldparam`,
       `@yieldreturn`, `@raise`, `@note`, `@deprecated`, `@see`, `@example`.
@@ -83,8 +86,13 @@ Show every method the engine or the project can actually reach.
 
 - [x] Definition for methods, lexically resolved constants, locals, and
       parameters. `shipped`
-- [x] `Factory.build` jumps to `def self.build` when the name is unique.
-      `shipped`
+- [x] Constants follow Ruby's cref: compact `class Game::Enemy` is one scope, so
+      `Player` there is `::Player`; then the innermost scope's ancestors, then
+      top level. Hover and definition agree. `shipped`
+- [x] `Factory.build` jumps to `def self.build`. `shipped`
+- [x] A call on a typed or constant receiver jumps to the one override Ruby
+      calls, the same def hover names: `include`s before the superclass, and
+      `extend` for `Kid.walk`. `shipped`
 - [x] References. Locals and parameters stay inside the method. `name`, `name?`,
       `name!`, and `name=` stay apart. An operator method lists its definitions
       and the syntax that calls it. `shipped`
