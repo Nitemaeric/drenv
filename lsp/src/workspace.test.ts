@@ -1114,6 +1114,45 @@ describe("canonicalUri", () => {
   });
 });
 
+describe("Workspace.indexFile — Struct.new and Class.new", () => {
+  it("files a block's methods and a Struct's members under the constant", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module Geo",
+        "  Point = Struct.new(:x, :y, keyword_init: true) do",
+        "    include Comparable",
+        "    def dist; end",
+        "    def self.origin; end",
+        "  end",
+        "end",
+        "Kls = Class.new(Geo::Point) { def k; end }",
+        "Plain = Struct.new(:a)",
+        "def top; end",
+        "",
+      ].join("\n"),
+    );
+    const at = (name: string) =>
+      (ws.defs.get(name) ?? []).map((d) =>
+        `${d.container ?? "(top)"}${d.singleton ? "." : "#"}${name}`
+      );
+    assertEquals(at("dist"), ["Geo::Point#dist"]);
+    assertEquals(at("origin"), ["Geo::Point.origin"]);
+    assertEquals(at("x"), ["Geo::Point#x"]);
+    assertEquals(at("y="), ["Geo::Point#y="]);
+    assertEquals(at("keyword_init"), []);
+    assertEquals(at("k"), ["Kls#k"]);
+    assertEquals(at("a"), ["Plain#a"]);
+    assertEquals(at("a="), ["Plain#a="]);
+    assertEquals(at("top"), ["(top)#top"]);
+    assertEquals(ws.defs.get("Point")![0].includes, ["Comparable"]);
+    assertEquals(ws.defs.get("Kls")![0].superclass, "Geo::Point");
+    const r = new Resolver(ws);
+    assertEquals(r.ancestors("Kls"), ["Kls", "Geo::Point"]);
+  });
+});
+
 describe("workspaceUri", () => {
   it("drops a doubled slash, `.` and `..`", () => {
     for (

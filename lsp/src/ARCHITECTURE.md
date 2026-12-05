@@ -194,7 +194,10 @@ export class Workspace {
    * value constants (`MAX = 3`, `A, B = …`, `X ||= …` in a namespace body or
    * at top level; kind `constant`, resolved like a class by `resolveConst`),
    * attr_reader/writer/accessor symbol defs, superclass capture, `include`/
-   * `extend`/`prepend` module-name capture on the enclosing namespace, line-walk docAbove
+   * `extend`/`prepend` module-name capture on the enclosing namespace,
+   * `X = Struct.new(:a) do … end` / `X = Class.new(Base) do … end` as class
+   * bodies of the constant `X` (Struct members become readers and writers,
+   * `Base` its superclass), line-walk docAbove
    * (comments are NOT reliable tree siblings). If the parser throws, the text
    * is still stored, the tree is that of a blank text of the same lines, the
    * file has no defs, and `parseError(uri)` is set until a parse succeeds;

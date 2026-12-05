@@ -295,6 +295,61 @@ export class Workspace {
       });
     };
 
+    // `Point = Struct.new(:x, :y) do ... end` and `Klass = Class.new(Base) do
+    // ... end` make a class: a `def` in the block is its instance method, and
+    // `self` there is the class. Constants in the block stay in the outer
+    // cref. A Struct's members are readers and writers on its instances.
+    const claimed = new Set<number>();
+    const classFactory = (
+      right: Node | null,
+      qualified: string,
+      def: Def,
+      cref: string[],
+    ) => {
+      const call = unwrapParens(right);
+      if (call?.type !== "call") return;
+      const recv = constantPath(call.childForFieldName("receiver"));
+      const factory = recv?.replace(/^::/, "");
+      if (
+        (factory !== "Struct" && factory !== "Class") ||
+        call.childForFieldName("method")?.text !== "new"
+      ) {
+        return;
+      }
+      const args = call.childForFieldName("arguments")?.namedChildren ?? [];
+      if (factory === "Class") {
+        const base = args[0] ? constantPath(args[0]) : null;
+        if (base) {
+          def.superclass = base;
+          def.superclassCref = def.cref = cref;
+        }
+      } else {
+        for (const arg of args) {
+          if (arg?.type !== "simple_symbol") continue;
+          const member = arg.text.slice(1);
+          for (const name of [member, `${member}=`]) {
+            addDef(name, {
+              uri,
+              range: nodeRange(arg),
+              kind: "method",
+              name,
+              container: qualified,
+              ...(name.endsWith("=")
+                ? { rubyParams: [{ name: member, label: member }] }
+                : {}),
+            });
+          }
+        }
+      }
+      const block = call.childForFieldName("block");
+      if (!block) return;
+      claimed.add(block.id);
+      def.cref ??= cref;
+      for (const child of block.namedChildren) {
+        if (child) visit(child, qualified, def, "instance", cref);
+      }
+    };
+
     // `cref`: the class/module bodies around `node`, innermost first.
     // `module A::B; class C` is two bodies, `A::B` and `A::B::C`.
     const visit = (
@@ -304,6 +359,8 @@ export class Workspace {
       mode: Mode,
       cref: string[] = [],
     ) => {
+      // A `Struct.new` / `Class.new` block already visited as its class body.
+      if (claimed.has(node.id)) return;
       if (
         (node.type === "class" || node.type === "module") &&
         node.childForFieldName("name")
@@ -526,13 +583,19 @@ export class Workspace {
           const owner = absolute
             ? scope
             : [container, scope].filter(Boolean).join("::");
-          addDef(nameNode!.text, {
+          const def: Def = {
             uri,
             range: nodeRange(nameNode!),
             kind: "constant",
             container: owner || undefined,
             doc: docAbove(node.startPosition.row),
-          });
+          };
+          addDef(nameNode!.text, def);
+          if (node.type === "assignment" && targets.length === 1) {
+            const qualified = [owner, nameNode!.text].filter(Boolean)
+              .join("::");
+            classFactory(node.childForFieldName("right"), qualified, def, cref);
+          }
         }
       }
 

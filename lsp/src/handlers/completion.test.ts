@@ -173,6 +173,35 @@ describe("completion", () => {
     assert(labels.includes("rotate_point"));
   });
 
+  it("completes a Struct.new or Class.new class's methods on its instances", () => {
+    // Ruby: P9.new(1, 2).dist -> P9, .x -> P9 (a member), C9.new.dist -> P9.
+    const src = [
+      "P9 = Struct.new(:x, :y) do",
+      "  def dist; end",
+      "end",
+      "C9 = Class.new(P9) do",
+      "  def cnew; end",
+      "end",
+      "P9.new(1, 2).",
+      "1",
+      "C9.new.",
+      "",
+    ].join("\n");
+    const local: Ctx = { ...ctx, ws: new Workspace(ruby) };
+    local.resolver = new Resolver(local.ws);
+    local.yard = new YardRenderer(local.resolver);
+    const u = "file:///test/struct.rb";
+    local.ws.indexFile(u, src);
+    assertEquals(
+      labelsOf(completion(local, u, afterExact(src, "P9.new(1, 2)."))).sort(),
+      ["dist", "x", "x=", "y", "y="],
+    );
+    assertEquals(
+      labelsOf(completion(local, u, afterExact(src, "C9.new."))).sort(),
+      ["cnew", "dist", "x", "x=", "y", "y="],
+    );
+  });
+
   it("lists methods the project adds to an engine module after `Geometry.`", () => {
     const src = [
       "module Geometry",

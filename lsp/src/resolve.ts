@@ -1253,7 +1253,7 @@ export class Resolver implements ConstResolver {
       this.#mixinIndex = new Map();
       for (const [name, locs] of this.#ws.defs) {
         for (const loc of locs) {
-          if (loc.kind !== "class" && loc.kind !== "module") continue;
+          // A constant too: `Point = Struct.new do include M end`.
           if (!loc.includes && !loc.extends && !loc.prepends) continue;
           const q = loc.container ? `${loc.container}::${name}` : name;
           // The body that wrote the mixin is the innermost scope, then the
