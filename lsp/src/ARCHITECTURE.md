@@ -422,12 +422,14 @@ perf hints are all version-independent and keep firing with an empty engine.
   with `name`, `name?`, `name!`, and `name=` distinct; setters (`name=`) and
   operator methods are read from the tree (definitions and calling syntax).
 - `signature.ts`: `signatureHelp(ctx, uri, pos)` — tree-based active param for
-  engine methods and for user methods. The call is the innermost one the cursor
-  is still inside: past a closing `)` the enclosing call takes over. A
+  engine methods and for user methods. The call is the innermost one whose
+  argument list holds the cursor (`go(1, pl.foo|)` is `go`), else the one the
+  cursor is on; past a closing `)` the enclosing call takes over. A
   receiver-less call and `self.x` resolve like a call on `self` (enclosing class
   chain on the instance or singleton side, then a top-level def). The active
-  argument is the one after the last comma before the cursor. An `@overload` is
-  chosen for the argument being typed, not only the ones written.
+  argument is the one after the last comma before the cursor; a keyword, also
+  half typed, goes to the parameter of that name, else to `**`. An `@overload`
+  is chosen for the argument being typed, not only the ones written.
 - `diagnostics.ts`: `diagnostics(ctx, uri): unknown[]` — syntax errors,
   validity, arity, kwargs, duck shapes, perf hints. Validity/arity/kwargs/shape
   fire only when both `engine.validityReceivers.has(recv)` AND `engine.api` has

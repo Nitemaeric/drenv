@@ -39,6 +39,9 @@ const GEOMETRY_RB = `module Geometry
     def solo engine_only
     end
 
+    def tuned base, speed: 1, loud: false
+    end
+
     def lonely lonely_arg
     end
   end
@@ -526,6 +529,159 @@ describe("signatureHelp — calls on self, closed calls, overloads", () => {
     assertEquals(sig("one_of_two"), "s.move(x: Integer, y: Integer) @0");
     // A block argument is not a second positional one.
     assertEquals(sig("blocked"), "s.move(point: Hash) @0");
+  });
+
+  const KEYWORDS = [
+    "class Ship",
+    "  # @param x [Integer]",
+    "  # @param y [Integer]",
+    "  def go(x, y); end",
+    "  # @param name [String]",
+    "  # @param speed [Float]",
+    "  # @param loud [Boolean]",
+    "  def fire(name, speed: 1.0, loud: false); end",
+    "  # @param a [Integer]",
+    "  def opts(a, b = 1, speed:, **rest); end",
+    "  # @param a [Integer]",
+    "  def many(a, *more, last: 1, &blk); end",
+    "  # @param a [Integer]",
+    "  def plain(a, b); end",
+    "  # @overload turn(x, y)",
+    "  #   @param x [Integer]",
+    "  #   @param y [Integer]",
+    "  # @overload turn(point)",
+    "  #   @param point [Hash]",
+    "  def turn(*args); end",
+    "  def run(pl, h)",
+    "    s = Ship.new",
+    '    s.fire("a", loud: true, speed: «speed_late»)',
+    '    s.fire("a", loud: «loud_first»)',
+    '    s.fire("a", lo«inside_key»ud: true)',
+    '    s.fire("a", loud: true«after_value»)',
+    '    s.fire("a", loud: true, «next_due»)',
+    '    s.fire("a",«first_due» loud: true)',
+    '    s.fire("a", «first_keyword»)',
+    '    s.fire("a", lo«half»)',
+    '    s.fire("a", loud: 1, sp«half_late»)',
+    '    s.fire "a", loud: 1, speed: 2«command»',
+    '    s.fire("a", "loud": 2«quoted»)',
+    '    s.fire("a", :loud => 2«rocket»)',
+    "    s.fire(n«name», speed: 2)",
+    "    s.opts(1, 2, sp«opts_half»)",
+    "    s.opts(1, 2, speed: 1, «opts_next»)",
+    "    s.opts(1, 2, other: 1«opts_other»)",
+    "    s.opts(1, 2, **h«opts_splat»)",
+    "    s.opts(1, speed: 1«opts_skip»)",
+    "    s.many(1, 2, 3, 4«rest»)",
+    "    s.many(1, *h, «rest_after_splat»)",
+    "    s.many(1, 2, last: 3«rest_then_key»)",
+    "    s.many(1, &h«block»)",
+    "    s.plain(1, k: 1, j: 2«hash»)",
+    "    s.plain(k: 1, j: 2«only_hash»)",
+    "    s.plain(k: 1, «hash_comma»)",
+    "    s.turn(x: 1, y: 2«hash_overload»)",
+    "    Geometry.tuned(1, loud: true, speed: 2«engine_speed»)",
+    "    Geometry.tuned(1, lo«engine_half»)",
+    "    Geometry.tuned(1, loud: 1, «engine_next»)",
+    "  end",
+    "end",
+    "",
+  ].join("\n");
+
+  it("matches a keyword argument to the parameter of that name", () => {
+    const sig = fresh("keywords.rb", KEYWORDS);
+    const at = (index: number, ...marks: string[]) => {
+      for (const mark of marks) {
+        assertEquals(sig(mark)?.split(" @")[1], `${index}`, mark);
+      }
+    };
+    at(0, "name");
+    at(1, "speed_late", "next_due", "first_keyword", "half_late", "command");
+    at(2, "loud_first", "inside_key", "after_value", "first_due", "half");
+    at(2, "quoted", "rocket");
+    // `opts(a, b = 1, speed:, **rest)`
+    at(2, "opts_half", "opts_skip");
+    at(3, "opts_next", "opts_other", "opts_splat");
+    // `many(a, *more, last: 1, &blk)`: an `@param` list shows no `&blk`.
+    at(1, "rest", "rest_after_splat");
+    at(2, "rest_then_key");
+    // No keyword parameters: the pairs are one positional hash.
+    at(1, "hash");
+    at(0, "only_hash", "hash_comma");
+    assertEquals(sig("hash_overload"), "s.turn(point: Hash) @0");
+  });
+
+  it("matches engine keywords by name", () => {
+    const sig = fresh("keywords.rb", KEYWORDS);
+    const tuned = "Geometry.tuned(base, speed: 1, loud: false)";
+    assertEquals(sig("engine_speed"), `${tuned} @1`);
+    assertEquals(sig("engine_half"), `${tuned} @2`);
+    assertEquals(sig("engine_next"), `${tuned} @1`);
+  });
+
+  it("signs the call around an argument that is itself a call", () => {
+    const sig = fresh(
+      "nested.rb",
+      [
+        "class Ship",
+        "  # @param x [Integer]",
+        "  # @param y [Integer]",
+        "  def go(x, y); end",
+        "  # @param n [Integer]",
+        "  def one(n); end",
+        "end",
+        "def tick pl",
+        "  s = Ship.new",
+        "  s.go(1, pl.foo«call»)",
+        "  s.go(pl.foo«first», 2)",
+        "  s.go(1, pl.foo.bar«chain»)",
+        "  s.go(1, [pl.foo«array»])",
+        "  s.go(1, { a: pl.foo«hash»})",
+        "  s.go(1, 2 + pl.foo«operand»)",
+        '  s.go(1, "#{pl.foo«interpolation»}")',
+        "  s.go(1, s.one«name»)",
+        "  s.go(1, s.one(«own»))",
+        "  s.go(1, s.one(2)«closed»)",
+        "  s.go 1, pl.foo«command»",
+        "  s.go(",
+        "    1,",
+        "    pl.foo«lines»",
+        "  )",
+        "  s.one«alone»(1)",
+        "  describe 1 do",
+        "    s.one«in_block»",
+        "  end",
+        "  private def helper",
+        "    s = Ship.new",
+        "    s.one«in_def»",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const go = "s.go(x: Integer, y: Integer)";
+    const one = "s.one(n: Integer)";
+    for (
+      const mark of [
+        "call",
+        "chain",
+        "array",
+        "hash",
+        "operand",
+        "interpolation",
+        "name",
+        "closed",
+        "command",
+        "lines",
+      ]
+    ) assertEquals(sig(mark), `${go} @1`, mark);
+    assertEquals(sig("first"), `${go} @0`);
+    // Its own parentheses make it the innermost call.
+    assertEquals(sig("own"), `${one} @0`);
+    // With no parentheses around it, the call on the cursor still signs.
+    for (const mark of ["alone", "in_block", "in_def"]) {
+      assertEquals(sig(mark), `${one} @0`, mark);
+    }
   });
 
   const SELF = [
