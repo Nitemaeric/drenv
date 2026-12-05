@@ -1341,8 +1341,10 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
     );
     assertEquals(ws.defs.get("HostSpace")![0].includes, ["A::B"]);
     assertEquals(ws.defs.get("HostSpace")![0].extends, ["C::D"]);
-    assertEquals(ws.defs.get("HostPair")![0].includes, ["A::B", "C::D"]);
-    assertEquals(ws.defs.get("HostComma")![0].includes, ["Shown", "::A"]);
+    // One call's names are stored last first: Ruby mixes in `include A, B`
+    // as `include B; include A`.
+    assertEquals(ws.defs.get("HostPair")![0].includes, ["C::D", "A::B"]);
+    assertEquals(ws.defs.get("HostComma")![0].includes, ["::A", "Shown"]);
     assertEquals(ws.defs.get("HostSemi")![0].includes, ["Shown"]);
     assertEquals(ws.defs.get("HostNest")![0].includes, ["A::B::B"]);
     assertEquals(ws.defs.get("HostWrap")![0].includes, ["A::B"]);

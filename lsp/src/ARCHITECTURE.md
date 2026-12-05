@@ -82,8 +82,10 @@ export type Def = Loc & {
   superclassCref?: string[]; // bodies around the class that wrote `superclass`
   cref?: string[]; // class/module: bodies around this opening, innermost first
   singleton?: boolean; // P3: `def self.x` — display `Class.x`, not `Class#x`
-  includes?: string[]; // `include X` module names in this body, as written
-  extends?: string[]; // `extend X` module names in this body, as written
+  includes?: string[]; // `include X` names as written, in Ruby's mix-in order:
+  //                       `include A, B` is stored `B`, `A` (`include B; include A`)
+  extends?: string[]; // `extend X`, ordered like `includes`
+  prepends?: string[]; // `prepend X`, ordered like `includes`
 };
 export type Param = {
   label: string;
@@ -192,7 +194,7 @@ export class Workspace {
    * value constants (`MAX = 3`, `A, B = …`, `X ||= …` in a namespace body or
    * at top level; kind `constant`, resolved like a class by `resolveConst`),
    * attr_reader/writer/accessor symbol defs, superclass capture, `include`/
-   * `extend` module-name capture on the enclosing namespace, line-walk docAbove
+   * `extend`/`prepend` module-name capture on the enclosing namespace, line-walk docAbove
    * (comments are NOT reliable tree siblings). If the parser throws, the text
    * is still stored, the tree is that of a blank text of the same lines, the
    * file has no defs, and `parseError(uri)` is set until a parse succeeds;
@@ -280,14 +282,20 @@ export class Resolver implements ConstResolver {
     container: string | readonly string[],
   ): string | null;
   resolveConst(path: string, container: string | readonly string[]): Def | null;
-  /** A class's instance-method ancestry, nearest first: itself, the modules it
-   * `include`s (recursively), and its superclass chain (each expanded likewise);
-   * cycle-guarded. `extend` adds singleton methods, so it's excluded here (see
-   * methodsOf's singleton branch). */
+  /** A class's instance-method ancestry, nearest first, as Ruby's `ancestors`
+   * builds it (workspace names only): the modules it `prepend`s, itself, the
+   * modules it `include`s, then its superclass's ancestors. Each call inserts
+   * the module's own ancestors next to the class, so a later call is nearer and
+   * `include A, B` is `include B; include A`; a module already in the chain
+   * (or, for `include`, in the superclass's) is not added again. Reopened
+   * classes contribute their calls in index order. Cycle-guarded. `extend`
+   * adds singleton methods, so it's excluded here (see methodsOf's singleton
+   * branch). */
   ancestors(qualified: string): string[];
   /** Instance (default) or singleton methods reachable on a class. Instance:
-   * walks `ancestors`. Singleton: each class in the superclass chain contributes
-   * its own `def self.x` methods plus the instance methods of modules it
+   * walks `ancestors`. Singleton: the singleton class's ancestors, built the
+   * same way: each class in the superclass chain contributes its own
+   * `def self.x` methods, then the instance methods of the modules it
    * `extend`s. */
   methodsOf(qualified: string, opts?: { singleton?: boolean }): Def[];
   /** Every copy of `name` in the nearest owner of `methodsOf`'s order (a

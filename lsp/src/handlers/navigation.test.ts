@@ -688,6 +688,48 @@ describe("definition", () => {
   });
 });
 
+describe("mixin order", () => {
+  const src = [
+    "module A; def m; end; end", // 0
+    "module B; def m; end; end", // 1
+    "module P; def m; end; end", // 2
+    "class Pair; include A, B; end", // 3
+    "class Wrap; prepend P; def m; end; end", // 4
+    "class Ext; extend A, B; end", // 5
+    "class Again; include A; include B; include A; end", // 6
+    "Pair.new.m", // 7
+    "Wrap.new.m", // 8
+    "Ext.m", // 9
+    "Again.new.m", // 10
+    "",
+  ].join("\n");
+
+  it("hovers and jumps to the module Ruby calls", () => {
+    // Ruby 3.4: A#m, P#m, A#m (singleton), B#m (the repeat include is a no-op).
+    const ctx = ctxOf({ "mix.rb": src });
+    for (
+      const [line, want, defLine] of [
+        [7, "**A#m**", 0],
+        [8, "**P#m**", 2],
+        [9, "**A#m**", 0],
+        [10, "**B#m**", 1],
+      ] as const
+    ) {
+      const pos = { line, character: src.split("\n")[line].length - 1 };
+      assertStringIncludes(
+        (hover(ctx, uri("mix.rb"), pos) as { contents?: { value?: string } })
+          ?.contents?.value ?? "",
+        want,
+      );
+      assertEquals(
+        definition(ctx, uri("mix.rb"), pos).map((l) => l.range.start.line),
+        [defLine],
+        `line ${line}`,
+      );
+    }
+  });
+});
+
 describe("value constants", () => {
   const src = [
     "LIMIT = 9", // 0

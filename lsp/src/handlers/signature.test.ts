@@ -517,6 +517,38 @@ describe("signatureHelp — calls on self, closed calls, overloads", () => {
     assertEquals(sig("script"), label);
   });
 
+  it("signs the method Ruby's mixin order reaches", () => {
+    // Ruby: `include A, B` puts A first; `prepend P` answers before K's own.
+    const sig = fresh(
+      "mixins.rb",
+      [
+        "module A",
+        "  # @param from_a [Integer]",
+        "  def m(from_a); end",
+        "end",
+        "module B",
+        "  # @param from_b [Integer]",
+        "  def m(from_b); end",
+        "end",
+        "module P",
+        "  # @param from_p [Integer]",
+        "  def m(from_p); end",
+        "end",
+        "class Pair; include A, B; end",
+        "class Wrap",
+        "  prepend P",
+        "  # @param own [Integer]",
+        "  def m(own); end",
+        "end",
+        "Pair.new.m(«pair»)",
+        "Wrap.new.m(«wrap»)",
+        "",
+      ].join("\n"),
+    );
+    assertEquals(sig("pair"), "Pair.new.m(from_a: Integer) @0");
+    assertEquals(sig("wrap"), "Wrap.new.m(from_p: Integer) @0");
+  });
+
   it("stays quiet for an untyped, unreachable or unknown bare call", () => {
     const sig = fresh("self.rb", SELF);
     assertEquals(sig("untyped"), null);

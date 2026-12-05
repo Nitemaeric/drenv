@@ -187,6 +187,8 @@ export class Workspace {
       if (loc.kind === "class") this.#keepSuper(list);
     };
 
+    const MIXINS = new Set(["include", "extend", "prepend"]);
+
     const ATTRS = new Set([
       "attr",
       "attr_reader",
@@ -320,16 +322,17 @@ export class Workspace {
         if (name) addMethod(node, name, container, true);
       }
 
-      // `include M` / `extend M` recorded on the enclosing namespace's Def.
-      // `self.include` / `self.extend` at class scope are the same call.
-      // An instance-method body is not the class. `def self` runs as the
-      // class, so its include stays. `include` inside `class << self` is the
-      // singleton's include, stored as `extends`. `extend` there is not.
-      // `extend self` publishes this module's instance methods as singletons.
+      // `include M` / `extend M` / `prepend M` recorded on the enclosing
+      // namespace's Def. `self.include` / `self.extend` at class scope are the
+      // same call. An instance-method body is not the class. `def self` runs
+      // as the class, so its include stays. `include` inside `class << self`
+      // is the singleton's include, stored as `extends`. `extend` there is
+      // not. `extend self` publishes this module's instance methods as
+      // singletons. Ruby mixes in `include A, B` as `include B; include A`,
+      // so each call's names are stored last argument first.
       if (
         node.type === "call" && owner &&
-        (node.childForFieldName("method")?.text === "include" ||
-          node.childForFieldName("method")?.text === "extend")
+        MIXINS.has(node.childForFieldName("method")?.text ?? "")
       ) {
         // `(self).include` is `self.include`. A different receiver is not.
         const recv = unwrapParens(node.childForFieldName("receiver"));
@@ -346,6 +349,7 @@ export class Workspace {
             args.push(argsNode!.namedChild(n)!);
           }
           const lead = argsNode?.previousNamedSibling;
+          const names: string[] = [];
           for (let i = 0; record && i < args.length; i++) {
             // `extend (self)` and `include (Shown)` are the same calls.
             const argNode = args[i]!;
@@ -358,26 +362,27 @@ export class Workspace {
             const joined = leadJoin ?? nextJoin;
             if (joined) {
               if (nextJoin) i++;
-              const bag = record === "include"
-                ? (owner.includes ??= [])
-                : (owner.extends ??= []);
-              bag.push(joined);
+              names.push(joined);
               continue;
             }
             const arg = unwrapParens(argNode) ?? argNode;
             if (arg.type === "self" && record === "extend") {
               // The module itself, not a constant lookup of its short name.
               // `Game::Voice` must not bind a nested `Voice`.
-              if (container) (owner.extends ??= []).push(container);
+              if (container) names.push(container);
               continue;
             }
             // `(PathMod)::Baz` is PathMod::Baz. A call in the path is not.
             const path = constantPath(argNode);
-            if (!path) continue;
+            if (path) names.push(path);
+          }
+          if (names.length > 0) {
             const bag = record === "include"
               ? (owner.includes ??= [])
+              : record === "prepend"
+              ? (owner.prepends ??= [])
               : (owner.extends ??= []);
-            bag.push(path);
+            bag.push(...names.toReversed());
           }
         }
       }
