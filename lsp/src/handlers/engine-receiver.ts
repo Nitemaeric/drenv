@@ -18,6 +18,19 @@ export const engineConstant = (receiver: Node | null): string | null => {
   return null;
 };
 
+/** True when the workspace defines `name` on the top-level module `module`:
+ * a singleton method reachable on it (`def self.x`, `class << self`,
+ * `extend`), or a def written directly in its body, which an engine module
+ * that extends itself also answers to. */
+export const definedInWorkspace = (
+  ctx: Ctx,
+  module: string,
+  name: string,
+): boolean =>
+  (ctx.ws.defs.get(name) ?? []).some((d) =>
+    d.kind === "method" && d.container === module
+  ) || ctx.resolver.nearestMethod(module, name, true) !== undefined;
+
 // `attr_gtk` / `attr_dr` include AttrDR: readers that delegate to `args`.
 const ATTR_DR_READERS: Record<string, string> = {
   args: "args",

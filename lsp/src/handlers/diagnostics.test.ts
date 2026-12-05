@@ -290,6 +290,20 @@ describe("diagnostics — method validity", () => {
     assertEquals(diags[0].severity, 2);
   });
 
+  it("does not check a name on the line after a line-ending dot", () => {
+    // `Geometry.` typed above `Geometry.distance(a, b)` parses as the chain
+    // `Geometry.Geometry.distance(a, b)`. The second `Geometry` is the next
+    // statement, not a method of the first.
+    const diags = run(
+      engine,
+      "def tick args\n  Geometry.\n  Geometry.distance(a, b)\nend\n",
+    );
+    assert(!has(diags, "is not a method"), messages(diags).join(" | "));
+    // On one line the name is still checked.
+    const same = run(engine, "def tick args\n  Geometry.Geometry\nend\n");
+    assert(has(same, "`Geometry` is not a method on Geometry"));
+  });
+
   it("does not warn on a known method", () => {
     const diags = run(engine, "Geometry.intersect_rect?(a, b)\n");
     assertEquals(messages(diags), []);

@@ -5,7 +5,7 @@ import { constantPath, CORE_CLASSES } from "../resolve.ts";
 import { splitParam } from "../yard.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
-import { engineChain } from "./engine-receiver.ts";
+import { definedInWorkspace, engineChain } from "./engine-receiver.ts";
 
 /** The indexed method was synthesized from `attr`, `attr_reader`, or similar. */
 const isAttrLine = (ws: Ctx["ws"], def: Def): boolean => {
@@ -42,7 +42,15 @@ const commentFor = (
 
 export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const { ws, resolver, yard, engine } = ctx;
-  const md = (value: string) => ({ contents: { kind: "markdown", value } });
+  // Set when the project redefines the engine method under the cursor: the
+  // project's def is shown, with this line under its title.
+  let overrides = "";
+  const md = (value: string) => ({
+    contents: {
+      kind: "markdown",
+      value: overrides ? value.replace(/\n|$/, `\n\n${overrides}\n`) : value,
+    },
+  });
 
   // Instance/class variables resolve by enclosing class, not by name.
   const nodeAt = ws.fileTree(uri)?.rootNode.descendantForPosition({
@@ -80,7 +88,11 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const entry = chain
     ? engine.api.get(chain)?.find((e) => e.label === word)
     : undefined;
-  if (chain && entry) {
+  // `module Geometry; def self.distance` in the project replaces the
+  // engine's: hover follows definition and diagnostics to the project's def.
+  if (chain && entry && definedInWorkspace(ctx, chain, word)) {
+    overrides = `Overrides DragonRuby's \`${chain}.${word}\`.`;
+  } else if (chain && entry) {
     return md(
       `**${chain}.${word}** — DragonRuby ${engine.label}\n\n${entry.doc}`,
     );

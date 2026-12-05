@@ -421,10 +421,12 @@ perf hints are all version-independent and keep firing with an empty engine.
   keys, with an `mruby` label fallback), workspace fallback with unambiguous
   docs.
 - `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api (only when the word
-  is the method of a call whose receiver `engineChain` accepts); instance/class
-  variables (attr-doc borrowing); locals (`@param` doc extraction); def-site
-  pinning; context candidates; reopened-namespace collapse; ambiguous list.
-  Order matters — preserve the spike's branch order.
+  is the method of a call whose receiver `engineChain` accepts, unless the
+  project redefines that method on the engine module: then the project's def,
+  with an "Overrides DragonRuby's …" line, as definition and diagnostics do);
+  instance/class variables (attr-doc borrowing); locals (`@param` doc
+  extraction); def-site pinning; context candidates; reopened-namespace
+  collapse; ambiguous list. Order matters — preserve the spike's branch order.
 - `navigation.ts`: `definition(ctx, uri, pos)`, `references(ctx, uri, pos)` —
   local narrowing (method-scoped references), receiver narrowing through
   `callTargets` (the same dispatch as hover), context narrowing, plain
@@ -444,12 +446,14 @@ perf hints are all version-independent and keep firing with an empty engine.
   the workspace index defines on that module
   (`module Geometry; def
   self.my_helper`) is the project's: it is neither
-  unknown nor checked against an engine signature of the same name. `MUTATORS`,
-  the fixed `PERF_GUIDE` URL, and `mutationDuringIteration` are module
-  constants/functions here — syntax errors and perf hints are engine-independent
-  and fire with or without an engine, as in the spike. All gating rules
-  (VALIDITY_RECEIVERS only, literal args only, Information severity for perf)
-  preserved exactly, including message wording (client-test asserts on it).
+  unknown nor checked against an engine signature of the same name. A name on
+  the line after a line-ending dot (`Geometry.` typed above `Geometry.x`, which
+  parses as one chain) is not checked either. `MUTATORS`, the fixed `PERF_GUIDE`
+  URL, and `mutationDuringIteration` are module constants/functions here —
+  syntax errors and perf hints are engine-independent and fire with or without
+  an engine, as in the spike. All gating rules (VALIDITY_RECEIVERS only, literal
+  args only, Information severity for perf) preserved exactly, including message
+  wording (client-test asserts on it).
 
 ### server.ts (integration, rewritten last)
 

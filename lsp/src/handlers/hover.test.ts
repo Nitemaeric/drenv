@@ -205,6 +205,43 @@ describe("hover — engine api", () => {
     );
   });
 
+  it("shows the project's def for an engine module method the project redefines", async () => {
+    const dir = join(base, "engine-override", "7.11");
+    await ensureDir(join(dir, "docs", "oss", "dragon"));
+    await Deno.writeTextFile(
+      join(dir, "docs", "oss", "dragon", "geometry.rb"),
+      "module Geometry\n  def self.distance a, b\n  end\n" +
+        "  def self.angle_to a, b\n  end\nend\n",
+    );
+    const engine = await EngineIndex.build(ruby, dir);
+    const src = [
+      "module Geometry", // 0
+      "  # Project distance.", // 1
+      "  def self.distance(a, b, c); end", // 2
+      "end", // 3
+      "def tick args", // 4
+      "  Geometry.distance(1, 2, 3)", // 5
+      "  Geometry.angle_to(1, 2)", // 6
+      "end", // 7
+    ].join("\n");
+    const ctx = ctxOf({ "o.rb": src }, engine);
+    const out = value(hover(ctx, uri("o.rb"), at(src, "distance", 5)));
+    assertStringIncludes(out, "**Geometry.distance** — defined in");
+    assertStringIncludes(out, "Overrides DragonRuby's `Geometry.distance`.");
+    assertStringIncludes(out, "Project distance.");
+    assertEquals(
+      definition(ctx, uri("o.rb"), at(src, "distance", 5)).map((l) =>
+        l.range.start.line
+      ),
+      [2],
+    );
+    // A method the project leaves alone keeps the engine doc.
+    assertStringIncludes(
+      value(hover(ctx, uri("o.rb"), at(src, "angle_to", 6))),
+      "**Geometry.angle_to** — DragonRuby 7.11",
+    );
+  });
+
   it("hover, completion and signature help agree on every engine receiver spelling", async () => {
     const engine = await EngineIndex.build(ruby, join(base, "no-engine-2"));
     engine.api.set("args", [{ label: "outputs", doc: "Engine outputs." }]);

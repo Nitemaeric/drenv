@@ -64,6 +64,10 @@ Show every method the engine or the project can actually reach.
       `$args.`, `@args.`, `self.args.`, `$gtk.`, `$gtk.args.` and, in a class
       with `attr_gtk`, the bare `outputs.` / `inputs.` / `keyboard.` / `gtk.`. A
       local alias (`outputs = args.outputs; outputs.`) gets neither. `shipped`
+- [x] A method the project redefines on an engine module
+      (`module Geometry; def self.distance`) hovers as the project's def and
+      says it overrides the engine's, as definition and diagnostics already
+      treat it. `shipped`
 - [x] Leading comments rendered as markdown, with RDoc `+code+`. `shipped`
 - [x] YARD rendered on hover: `@param`, `@return`, `@yield`, `@yieldparam`,
       `@yieldreturn`, `@raise`, `@note`, `@deprecated`, `@see`, `@example`.
