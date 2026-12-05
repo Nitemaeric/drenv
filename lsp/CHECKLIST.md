@@ -103,7 +103,9 @@ Show every method the engine or the project can actually reach.
 - [x] An argument that is itself a call (`go(1, pl.foo`) keeps the outer
       signature until it opens its own arguments. `shipped`
 - [x] Keyword arguments highlight the parameter of that name, wherever written,
-      half-typed ones included; other keys go to `**`. `shipped`
+      half-typed ones included; other keys go to `**`. Over an optional
+      positional, a word that starts a keyword and reads nothing is that
+      keyword. `shipped`
 - [x] `@overload` picked by argument count when one variant fits. Past the last
       comma, the variant must have room for the argument being typed. Zero or
       several fits stay quiet. `shipped`

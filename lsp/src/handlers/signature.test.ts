@@ -912,10 +912,24 @@ describe("signatureHelp — calls on self, closed calls, overloads", () => {
   });
 });
 
+let marked = 0;
+
+/** `help(source)` at the `«` in it, as `label @index`. */
+const helpAt = (source: string): string | null => {
+  const before = source.slice(0, source.indexOf("«")).split("\n");
+  const uri = `file:///test/marked${marked++}.rb`;
+  ctx.ws.indexFile(uri, source.replace("«", ""));
+  const help: Sig = signatureHelp(ctx, uri, {
+    line: before.length - 1,
+    character: before.at(-1)!.length,
+  });
+  ctx.ws.removeFile(uri);
+  return help ? `${help.signatures[0].label} @${help.activeParameter}` : null;
+};
+
 describe("signature help without parentheses", () => {
-  let n = 0;
-  const sig = (body: string) => {
-    const source = [
+  const sig = (body: string) =>
+    helpAt([
       "class Ship",
       "  # @param x [Integer]",
       "  # @param y [Integer]",
@@ -927,18 +941,7 @@ describe("signature help without parentheses", () => {
       "# @param b [Integer]",
       "def go(a, b); end",
       body,
-    ].join("\n");
-    const at = source.indexOf("«");
-    const before = source.slice(0, at).split("\n");
-    const uri = `file:///test/pending${n++}.rb`;
-    ctx.ws.indexFile(uri, source.replace("«", ""));
-    const help: Sig = signatureHelp(ctx, uri, {
-      line: before.length - 1,
-      character: before.at(-1)!.length,
-    });
-    ctx.ws.removeFile(uri);
-    return help ? `${help.signatures[0].label} @${help.activeParameter}` : null;
-  };
+    ].join("\n"));
   const ship = "s.go(x: Integer, y: Integer, speed: 2)";
   const top = "go(a: Integer, b: Integer)";
   const check = (expected: string | null, ...bodies: string[]) => {
@@ -1025,5 +1028,52 @@ describe("signature help without parentheses", () => {
     );
     // Touching the name, the cursor is still an argument of the outer call.
     check(null, `${S}puts s.go«`);
+  });
+});
+
+describe("signature help for a half-typed keyword", () => {
+  const sig = (body: string) =>
+    helpAt([
+      "class Ship",
+      "  attr_reader :spare",
+      "  # @param x [Integer]",
+      "  # @param y [Integer]",
+      "  def go(x, y = 1, speed: 2, spare_part: 3); end",
+      "  # @param more [Integer]",
+      "  def many(*more, last: 1); end",
+      body,
+    ].join("\n"));
+  const go = "go(x: Integer, y: Integer, speed: 2, spare_part: 3)";
+  const outside = (index: number, ...lines: string[]) => {
+    for (const line of lines) {
+      const body = `end\ns = Ship.new\n${line}`;
+      assertEquals(sig(body), `s.${go} @${index}`, line);
+    }
+  };
+  const inside = (index: number, ...lines: string[]) => {
+    for (const line of lines) {
+      const body = `  def run\n    ${line}\n  end\nend`;
+      assertEquals(sig(body), `${go} @${index}`, line);
+    }
+  };
+
+  it("skips an optional positional for a word starting a keyword", () => {
+    outside(2, "s.go(1, spe«)", "s.go(1, s«pe)", "s.go(1, speed«)");
+    outside(2, "s.go 1, spee«");
+    outside(3, "s.go(1, spare_«)");
+    inside(2, "go(1, spe«)");
+    assertEquals(
+      sig("end\nShip.new.many(1, la«)"),
+      "Ship.new.many(more: Integer, last: 1) @1",
+    );
+  });
+
+  it("keeps the positional for a word that is something else", () => {
+    outside(1, "s.go(1, other«)", "s.go(1, spe + 1«)", "s.go(1, spe «)");
+    // A local, a method on `self`, a top-level def, and a required slot.
+    outside(1, "spe = 2\ns.go(1, spe«)", "def spee; end\ns.go(1, spee«)");
+    inside(1, "go(1, spare«)");
+    inside(1, "speed = 4\n    go(1, speed«)");
+    outside(0, "s.go(spe«)");
   });
 });

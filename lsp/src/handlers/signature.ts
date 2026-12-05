@@ -306,7 +306,7 @@ const signCall = (ctx: Ctx, uri: string, node: Node, pos: Pos): unknown => {
   // `go(1, |)` is a call on `self`. The engine has no receiver-less entry.
   if (!receiverNode || !receiver) {
     const def = selfMethod(ctx, uri, node, method);
-    return def ? renderUser(ctx, def, node, pos, method, true) : null;
+    return def ? renderUser(ctx, uri, def, node, pos, method, true) : null;
   }
   // Cursor on `mp` in `unit.mp=(1)` signs the writer. Cursor on `=` is outside
   // the method token, so it may still see the reader.
@@ -345,6 +345,7 @@ const signCall = (ctx: Ctx, uri: string, node: Node, pos: Pos): unknown => {
       entry.params.map((p) => p.label),
       node,
       pos,
+      reads(ctx, uri, pos),
     );
     return {
       signatures: [{
@@ -431,15 +432,27 @@ const paramKind = (label: string): ParamKind => {
     : "positional";
 };
 
+/** True when a bare word at the cursor already reads something here: a local,
+ * a method on `self` or at top level, or an `attr_gtk` reader. */
+const reads = (ctx: Ctx, uri: string, pos: Pos) => (word: Node): boolean =>
+  ctx.resolver.localsInScope(uri, pos).includes(word.text) ||
+  !!selfMethod(ctx, uri, word, word.text) ||
+  !!ctx.ws.defs.get(word.text)?.some((d) =>
+    d.kind === "method" && !d.container && !d.singleton
+  ) ||
+  !!engineChain(ctx, uri, word);
+
 /** The parameter for the argument at the cursor. A keyword goes to the
  * parameter of that name wherever it is written, else to `**`. Positional
  * arguments count commas, and a `*` parameter takes all from its place on.
  * With no keyword parameters, trailing `k: v` pairs are one positional
- * hash. */
+ * hash. A word being typed where the positional may be left out is a keyword
+ * it starts, unless `known` says the word reads something. */
 const activeParameter = (
   labels: string[],
   call: Node,
   pos: Pos,
+  known: (word: Node) => boolean,
 ): number => {
   const typed = typedIndex(call, pos);
   const clamp = (i: number) => Math.max(0, Math.min(i, labels.length - 1));
@@ -488,7 +501,17 @@ const activeParameter = (
   // Nothing positional may follow a keyword.
   if (firstHash === undefined || firstHash >= typed) {
     const slot = positional(typed);
-    if (slot !== undefined) return slot;
+    if (slot !== undefined) {
+      const skippable = kinds[slot] === "rest" || labels[slot]!.includes("=");
+      // The cursor is in or touching the word.
+      const word = current?.type === "identifier" &&
+          current.endPosition.row === pos.line &&
+          pos.character <= current.endPosition.column
+        ? current
+        : undefined;
+      const keyword = skippable && word ? startingWith(word.text) : undefined;
+      return keyword !== undefined && !known(word!) ? keyword : slot;
+    }
   }
   // `go(1, spe|)` is a keyword half typed; after a comma, the next one due.
   if (current?.type === "identifier") {
@@ -594,6 +617,7 @@ const pieceOf = (
 
 const renderUser = (
   ctx: Ctx,
+  uri: string,
   target: Def,
   call: Node,
   pos: Pos,
@@ -624,7 +648,7 @@ const renderUser = (
     if (requireTypes && !typed) return null;
   }
 
-  const active = activeParameter(written, call, pos);
+  const active = activeParameter(written, call, pos, reads(ctx, uri, pos));
   const arrow = ret ? ` → ${formatType(ret)}` : "";
   const doc = target.doc
     ? {
@@ -661,7 +685,7 @@ const superSignature = (
   );
   if (!def) return null;
   // `super` forwards to the method we're in, typed or not.
-  return renderUser(ctx, def, call, pos, "super", false);
+  return renderUser(ctx, uri, def, call, pos, "super", false);
 };
 
 const userSignature = (
@@ -697,5 +721,5 @@ const userSignature = (
     if (new Set(found).size === 1) def = found[0];
   }
   if (!def) return null;
-  return renderUser(ctx, def, call, pos, `${receiver}.${method}`, true);
+  return renderUser(ctx, uri, def, call, pos, `${receiver}.${method}`, true);
 };
