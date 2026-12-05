@@ -1587,5 +1587,77 @@ check(
 await spellSess.close();
 await Deno.remove(spell, { recursive: true }).catch(() => {});
 
+// --- a long editing session: syntax trees are freed ---------------------------
+// Each tree of this 1,500-line buffer takes about 2 MB of WASM heap. Unfreed,
+// the parser died near edit 1,060 and the file lost every definition.
+const longDir = await Deno.makeTempDir({ prefix: "drenv-lsp-long-" });
+await ensureDir(join(longDir, "mygame", "app"));
+let LONG_MAIN = "module Game\n";
+for (let i = 0; i < 214; i++) {
+  LONG_MAIN += `  class C${i}\n    # doc\n    def m${i}(a, b)\n` +
+    `      x = a.foo(b).bar { |z| z + ${i} }\n      "s#{x}"\n    end\n  end\n`;
+}
+LONG_MAIN += "end\n";
+const longPath = join(longDir, "mygame", "app", "main.rb");
+await Deno.writeTextFile(longPath, LONG_MAIN);
+const longUri = toFileUrl(longPath).href;
+const longSess = liveSession(longDir);
+await longSess.request("initialize", {
+  processId: null,
+  rootUri: toFileUrl(longDir).href,
+  capabilities: {},
+});
+await longSess.notify("initialized", {});
+await longSess.notify("textDocument/didOpen", {
+  textDocument: {
+    uri: longUri,
+    languageId: "ruby",
+    version: 1,
+    text: LONG_MAIN,
+  },
+});
+const longLast = LONG_MAIN.split("\n").length - 1;
+const LONG_EDITS = 1300;
+let longHover = "";
+let longFailedAt = -1;
+for (let i = 1; i <= LONG_EDITS && longFailedAt < 0; i++) {
+  // One typed character at the end of the file, then its removal.
+  await longSess.notify("textDocument/didChange", {
+    textDocument: { uri: longUri, version: i + 1 },
+    contentChanges: [{
+      range: {
+        start: { line: longLast, character: 0 },
+        end: { line: longLast, character: i % 2 ? 0 : 1 },
+      },
+      text: i % 2 ? "#" : "",
+    }],
+  });
+  if (i % 50 !== 0) continue;
+  const hover = await longSess.request("textDocument/hover", {
+    textDocument: { uri: longUri },
+    position: { line: 1, character: 9 },
+  });
+  longHover = hover?.contents?.value ?? "";
+  if (
+    !longHover.includes("Game::C0") ||
+    longSess.diagnosticsFor(longUri).length > 0
+  ) longFailedAt = i;
+}
+check(
+  `long session: ${LONG_EDITS} edits of a 1,500-line buffer still parse it`,
+  longFailedAt < 0,
+  longFailedAt < 0
+    ? longHover.slice(0, 20)
+    : `failed by edit ${longFailedAt}: hover ${
+      JSON.stringify(longHover.slice(0, 40))
+    }, diagnostics ${
+      JSON.stringify(
+        longSess.diagnosticsFor(longUri).map((d) => d.message.slice(0, 50)),
+      )
+    }`,
+);
+await longSess.close();
+await Deno.remove(longDir, { recursive: true }).catch(() => {});
+
 console.log(failures === 0 ? "\nALL CHECKS PASSED" : `\n${failures} FAILED`);
 Deno.exit(failures === 0 ? 0 : 1);

@@ -139,6 +139,8 @@ export class Workspace {
     return this.#typeTags.get(uri)?.get(line) ?? null;
   }
 
+  /** The returned tree is the stored one: it is freed when this file is
+   * indexed again or removed, so do not keep it or its nodes past that. */
   indexFile(uri: string, text: string): Tree {
     this.generation++;
     this.#fileText.set(uri, text);
@@ -152,8 +154,18 @@ export class Workspace {
       console.error(`drenv-lsp: could not parse ${uri}:`, error);
       this.#parseErrors.set(uri, String(error));
       text = text.replace(/[^\r\n]/g, " ");
-      tree = this.#ruby.parse(text);
+      try {
+        tree = this.#ruby.parse(text);
+      } catch (blankError) {
+        // No parser at all: the file leaves the index until it parses.
+        this.#fileTree.get(uri)?.delete();
+        this.#fileTree.delete(uri);
+        this.#dropDefs(uri);
+        throw blankError;
+      }
     }
+    // Trees live on the WASM heap and are not garbage collected.
+    this.#fileTree.get(uri)?.delete();
     this.#fileTree.set(uri, tree);
     const lines = text.split("\n");
 
@@ -505,6 +517,7 @@ export class Workspace {
     this.generation++;
     this.#dropDefs(uri);
     this.#fileText.delete(uri);
+    this.#fileTree.get(uri)?.delete();
     this.#fileTree.delete(uri);
     this.#parseErrors.delete(uri);
   }

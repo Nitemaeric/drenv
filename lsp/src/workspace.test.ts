@@ -812,6 +812,103 @@ describe("Workspace.indexFile when the parser throws", () => {
   });
 });
 
+describe("Workspace frees the trees it replaces", () => {
+  // 500 lines, 8 KB: its tree takes about 0.7 MB of WASM heap.
+  let big = "module Game\n";
+  for (let i = 0; i < 71; i++) {
+    big += `  class C${i}\n    # doc\n    def m${i}(a, b)\n` +
+      `      x = a.foo(b).bar { |z| z + ${i} }\n      "s#{x}"\n` +
+      `    end\n  end\n`;
+  }
+  big += "end\n";
+  const MB = 2 ** 20;
+
+  it("re-indexes a large file 3,000 times in a flat WASM heap and still parses", () => {
+    const ws = new Workspace(ruby);
+    const file = "file:///p/big.rb";
+    ws.indexFile(file, big);
+    const before = Ruby.heapBytes();
+    assert(before > 0);
+    for (let i = 1; i <= 3000; i++) {
+      // One typed character, with a dangling dot now and then so the repair
+      // path runs too.
+      const tail = i % 5 === 0 ? "k.\n" : `# ${"x".repeat(i % 7)}\n`;
+      ws.indexFile(file, big + tail);
+      if (i % 500 === 0) {
+        assertEquals(ws.parseError(file), undefined);
+        assertEquals(ws.defs.get("m70")?.[0]?.container, "Game::C70");
+      }
+    }
+    const grown = Ruby.heapBytes() - before;
+    // Unfreed, 3,000 trees are 2 GB: the heap limit, where the parser dies.
+    assert(grown < 16 * MB, `WASM heap grew ${Math.round(grown / MB)} MB`);
+    assertEquals(ws.parseError(file), undefined);
+    assertEquals(ws.fileTree(file)!.rootNode.hasError, false);
+    assertEquals(ws.defs.get("C0")?.length, 1);
+  });
+
+  it("frees the tree of a removed file and of a file the parser throws on", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile("file:///p/warm.rb", big);
+    ws.removeFile("file:///p/warm.rb");
+    const before = Ruby.heapBytes();
+    const id = "A".repeat(300);
+    const quiet = console.error;
+    console.error = () => {};
+    try {
+      for (let i = 0; i < 300; i++) {
+        const file = `file:///p/f${i}.rb`;
+        ws.indexFile(file, big);
+        // The blank tree replaces the good one.
+        if (i % 3 === 0) ws.indexFile(file, `${big}X = <<~${id}\n${id}\n`);
+        ws.removeFile(file);
+        assertEquals(ws.fileTree(file), undefined);
+      }
+    } finally {
+      console.error = quiet;
+    }
+    const grown = Ruby.heapBytes() - before;
+    assert(grown < 16 * MB, `WASM heap grew ${Math.round(grown / MB)} MB`);
+  });
+
+  it("leaves the index, not a stale tree, when no parser is left; returns with the parser", async () => {
+    let dead = false;
+    const flaky = await Ruby.init((real) => ({
+      parse: (...args) => {
+        if (dead) throw new Error("Aborted()");
+        return real.parse(...args);
+      },
+      reset: () => real.reset(),
+      delete: () => {},
+    }));
+    const ws = new Workspace(flaky);
+    const file = "file:///p/main.rb";
+    ws.indexFile(file, "class Here\n  def m; end\nend\n");
+    const quiet = console.error;
+    console.error = () => {};
+    try {
+      dead = true;
+      let threw = false;
+      try {
+        ws.indexFile(file, "class Here\n  def m; end\n  def n; end\nend\n");
+      } catch {
+        threw = true;
+      }
+      assert(threw);
+      assertEquals(ws.fileTree(file), undefined);
+      assertFalse(ws.defs.has("Here"));
+      assert(ws.parseError(file));
+    } finally {
+      console.error = quiet;
+    }
+    dead = false;
+    ws.indexFile(file, "class Here\n  def m; end\n  def n; end\nend\n");
+    assertEquals(ws.parseError(file), undefined);
+    assert(ws.defs.has("n"));
+    assertEquals(ws.fileTree(file)!.rootNode.hasError, false);
+  });
+});
+
 describe("Workspace.scan", () => {
   it("indexes app/lib and vendored packages, skipping twins", async () => {
     const root = await Deno.makeTempDir();

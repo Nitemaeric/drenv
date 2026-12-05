@@ -1,7 +1,7 @@
 import { describe, it } from "@std/testing/bdd";
-import { assertEquals, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertThrows } from "@std/assert";
 
-import { Ruby } from "./ruby.ts";
+import { Ruby, type RubyParser } from "./ruby.ts";
 
 describe("Ruby", () => {
   it("parses a snippet into the expected node types", async () => {
@@ -109,5 +109,75 @@ describe("Ruby", () => {
       types("class A\n  def a\n    k.\n  end\n  def b\n    j.\n  end\nend\n"),
       { root: "class", error: false, repairs: [".@2:5", ".@5:5"] },
     );
+  });
+
+  it("still parses after 300 parses that threw", async () => {
+    // Each throw used to leave about 1 KB on the wasm stack; the 75th
+    // overran it ("memory access out of bounds") for every parser.
+    const ruby = await Ruby.init();
+    const delim = "C".repeat(300);
+    for (let i = 0; i < 300; i++) {
+      assertThrows(() => ruby.parse(`x = <<~${delim}\nbody\n${delim}\n`));
+    }
+    const tree = ruby.parse("class Ok\nend\n");
+    assertEquals(tree.rootNode.namedChild(0)?.type, "class");
+    assertEquals(tree.rootNode.hasError, false);
+    tree.delete();
+  });
+
+  it("replaces a parser that stays dead after a failed parse", async () => {
+    // The first parser throws on every parse, as one whose WASM state is
+    // gone does. `reset` does not help it.
+    let made = 0;
+    const ruby = await Ruby.init((real: RubyParser): RubyParser => {
+      made++;
+      if (made > 1) return real;
+      return {
+        parse: () => {
+          throw new Error("Aborted()");
+        },
+        reset: () => {},
+        delete: () => real.delete(),
+      };
+    });
+    assertThrows(() => ruby.parse("class Ok\nend\n"));
+    assertEquals(made, 2);
+    const tree = ruby.parse("class Ok\nend\n");
+    assertEquals(tree.rootNode.namedChild(0)?.type, "class");
+    tree.delete();
+  });
+
+  it("treats a parse that returns no tree as a failure, then recovers", async () => {
+    let calls = 0;
+    const ruby = await Ruby.init((real: RubyParser): RubyParser => ({
+      parse: (...args) => ++calls === 1 ? null : real.parse(...args),
+      reset: () => real.reset(),
+      delete: () => real.delete(),
+    }));
+    assertThrows(() => ruby.parse("x = 1\n"));
+    const tree = ruby.parseRepaired("x = 1\n");
+    assertEquals(tree.rootNode.hasError, false);
+    tree.delete();
+  });
+
+  it("parseRepaired frees every tree it does not return", async () => {
+    const ruby = await Ruby.init();
+    // Two dangling dots: the plain tree, the both-blanked tree and, with the
+    // third unrepairable one, the one-at-a-time attempts.
+    let text = "class Big\n";
+    for (let i = 0; i < 400; i++) {
+      text += `  def m${i}(a)\n    a.foo(${i}).bar { |z| z + 1 }\n  end\n`;
+    }
+    text += "  def x\n    k.\n  end\n  def y\n    j.\n  end\nend\n";
+    ruby.parseRepaired(text).delete();
+    const before = Ruby.heapBytes();
+    assert(before > 0);
+    for (let i = 0; i < 300; i++) {
+      const tree = ruby.parseRepaired(`${text}# ${i}\n`);
+      assertEquals(ruby.repairs(tree).length, 2);
+      tree.delete();
+    }
+    const grown = Ruby.heapBytes() - before;
+    assert(grown < 16 * 2 ** 20, `WASM heap grew ${grown} bytes`);
   });
 });

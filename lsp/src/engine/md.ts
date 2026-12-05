@@ -3,7 +3,7 @@
 // names from headings, prose docs from the body below them, class-level methods
 // from bullet lists, and — only when unambiguous — signatures from code fences.
 
-import type { Node, Ruby } from "../ruby.ts";
+import type { Node, Ruby, Tree } from "../ruby.ts";
 import type { Param } from "../types.ts";
 import { extractParams, renderSignature } from "../analyze.ts";
 
@@ -121,13 +121,20 @@ export function docOnlySignature(
   name: string,
 ): { params: Param[]; signature: string } | null {
   const defs: Node[] = [];
-  for (const fence of codeFences(body)) {
-    if (!new RegExp(`\\bdef\\s+${escapeRe(name)}\\b`).test(fence)) continue;
-    collectDefs(ruby.parse(fence).rootNode, name, defs);
+  const trees: Tree[] = [];
+  try {
+    for (const fence of codeFences(body)) {
+      if (!new RegExp(`\\bdef\\s+${escapeRe(name)}\\b`).test(fence)) continue;
+      const tree = ruby.parse(fence);
+      trees.push(tree);
+      collectDefs(tree.rootNode, name, defs);
+    }
+    if (defs.length !== 1) return null;
+    const params = extractParams(defs[0]);
+    return { params, signature: renderSignature(name, params) };
+  } finally {
+    for (const tree of trees) tree.delete();
   }
-  if (defs.length !== 1) return null;
-  const params = extractParams(defs[0]);
-  return { params, signature: renderSignature(name, params) };
 }
 
 const escapeRe = (s: string): string =>

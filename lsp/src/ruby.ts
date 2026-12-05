@@ -101,34 +101,122 @@ const positionAt = (text: string, index: number) => {
   return { line, character: index - lineStart };
 };
 
+// `Parser.init` swaps the WASM module under every parser and tree made before
+// it, so it runs once per process however many `Ruby`s there are.
+let loaded: Promise<Language> | undefined;
+let memory: WebAssembly.Memory | undefined;
+let stackPointer: WebAssembly.Global | undefined;
+
+/** Loads both wasm blobs from ../vendor as BYTES (deno compile --include
+ * compatibility — never Language.load(path)). */
+const load = async (): Promise<Language> => {
+  const wasm = (name: string) =>
+    Deno.readFile(new URL(`../vendor/${name}`, import.meta.url));
+  const binary = await wasm("tree-sitter.wasm");
+  await Parser.init({
+    // Instantiating here is the one place the module's memory and C stack
+    // pointer can be read: the heap is measured, and the stack is put back
+    // after a parse that throws.
+    instantiateWasm: (
+      imports: WebAssembly.Imports,
+      receive: (
+        instance: WebAssembly.Instance,
+        module: WebAssembly.Module,
+      ) => unknown,
+    ) => {
+      const env = imports.env as Record<string, unknown> | undefined;
+      if (env?.memory instanceof WebAssembly.Memory) memory = env.memory;
+      if (env?.__stack_pointer instanceof WebAssembly.Global) {
+        stackPointer = env.__stack_pointer;
+      }
+      return WebAssembly.instantiate(binary, imports).then((
+        { instance, module },
+      ) => receive(instance, module));
+    },
+  });
+  return await Language.load(await wasm("tree-sitter-ruby.wasm"));
+};
+
+/** What `Ruby` needs from a tree-sitter parser. */
+export type RubyParser = Pick<Parser, "parse" | "reset" | "delete">;
+
 export class Ruby {
-  #parser: Parser;
+  #parser: RubyParser;
+  #newParser: () => RubyParser;
   #repairs = new WeakMap<Tree, Repair[]>();
 
-  private constructor(parser: Parser) {
-    this.#parser = parser;
+  private constructor(newParser: () => RubyParser) {
+    this.#newParser = newParser;
+    this.#parser = newParser();
   }
 
-  /** Loads both wasm blobs from ../vendor as BYTES (deno compile --include
-   * compatibility — never Language.load(path)). */
-  static async init(): Promise<Ruby> {
-    const wasm = (name: string) =>
-      Deno.readFile(new URL(`../vendor/${name}`, import.meta.url));
-    await Parser.init({ wasmBinary: await wasm("tree-sitter.wasm") });
-    const language = await Language.load(await wasm("tree-sitter-ruby.wasm"));
-    const parser = new Parser();
-    parser.setLanguage(language);
-    return new Ruby(parser);
+  static async init(
+    wrap: (parser: RubyParser) => RubyParser = (parser) => parser,
+  ): Promise<Ruby> {
+    const language = await (loaded ??= load());
+    return new Ruby(() => {
+      const parser = new Parser();
+      parser.setLanguage(language);
+      return wrap(parser);
+    });
   }
 
+  /** WASM heap size in bytes. Trees live there until `tree.delete()`; the
+   * heap grows and never shrinks, so this is the high-water mark. */
+  static heapBytes(): number {
+    return memory?.buffer.byteLength ?? 0;
+  }
+
+  /** The caller owns the tree and must `delete()` it: it lives on the WASM
+   * heap, which the garbage collector does not see. */
   parse(text: string): Tree {
+    let tree: Tree | null;
+    const stack = stackPointer?.value;
     try {
-      return this.#parser.parse(text)!;
+      tree = this.#parser.parse(text);
     } catch (error) {
       // A heredoc end longer than the scanner accepts throws, and the wasm
-      // parser then rejects every later parse until reset.
-      this.#parser.reset();
+      // parser then rejects every later parse until reset. The throw also
+      // skips the C frames that would pop the 78 KB wasm stack: left alone,
+      // the 75th such parse overruns it and no parser works again.
+      if (stackPointer && stack !== undefined) stackPointer.value = stack;
+      this.#revive();
       throw error;
+    }
+    if (!tree) {
+      this.#revive();
+      throw new Error("the Ruby parser returned no tree");
+    }
+    return tree;
+  }
+
+  /** After a failed parse: reset, and if the parser still cannot parse one
+   * word, replace it. A later parse must not fail because this one did. */
+  #revive(): void {
+    const works = (): boolean => {
+      try {
+        const probe = this.#parser.parse("x");
+        probe?.delete();
+        return probe !== null;
+      } catch {
+        return false;
+      }
+    };
+    try {
+      this.#parser.reset();
+      if (works()) return;
+    } catch {
+      // replaced below
+    }
+    try {
+      this.#parser.delete();
+    } catch {
+      // already gone
+    }
+    try {
+      this.#parser = this.#newParser();
+    } catch (error) {
+      console.error("drenv-lsp: could not recreate the Ruby parser:", error);
     }
   }
 
@@ -192,8 +280,13 @@ export class Ruby {
     };
     // Two dangling dots each hide the other's repair: with one blanked the
     // file is still one ERROR. All together first, then one at a time.
-    if (!attempt(candidates) && candidates.length > 1) {
-      for (const candidate of candidates) attempt([candidate]);
+    try {
+      if (!attempt(candidates) && candidates.length > 1) {
+        for (const candidate of candidates) attempt([candidate]);
+      }
+    } catch (error) {
+      tree.delete();
+      throw error;
     }
     if (kept.length > 0) {
       this.#repairs.set(

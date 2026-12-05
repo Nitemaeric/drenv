@@ -80,7 +80,12 @@ export async function buildModule(
     }
     if (node.type === "module") moduleStack.pop();
   };
-  visit(ruby.parse(text).rootNode, false);
+  const tree = ruby.parse(text);
+  try {
+    visit(tree.rootNode, false);
+  } finally {
+    tree.delete();
+  }
 
   return entries;
 }

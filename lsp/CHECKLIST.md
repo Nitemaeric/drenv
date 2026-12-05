@@ -128,6 +128,9 @@ Warn only where the server owns the whole surface.
       at the dot, not across the code it would swallow. `shipped`
 - [x] A file the parser throws on gets one error and no defs, not a stale tree.
       `shipped`
+- [x] Syntax trees are freed when a file is re-indexed or removed, so a long
+      editing session does not exhaust the parser's memory. A parse that fails
+      does not stop later ones. `shipped`
 - [x] Unknown method, arity, keywords, and duck shapes for `Geometry` and
       `Easing` only. A method the project defines on either module is never
       warned, and completes after `Geometry.`. `shipped`

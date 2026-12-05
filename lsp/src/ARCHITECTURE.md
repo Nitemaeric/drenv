@@ -110,7 +110,10 @@ export class Ruby {
   /** Loads both wasm blobs from ../vendor as BYTES (deno compile --include
    * compatibility — never Language.load(path)). */
   static async init(): Promise<Ruby>;
+  /** The caller owns the tree and must `delete()` it. */
   parse(text: string): Tree;
+  /** Size of the WASM heap, where trees live. It never shrinks. */
+  static heapBytes(): number;
   /** The tree the index and the handlers use. A `.`, `&.` or `::` left at the
    * end of a line is replaced by spaces of the same length before parsing,
    * when that removes errors. Positions are unchanged. */
@@ -125,6 +128,22 @@ export type Repair = {
 };
 export type { Node, Tree } from "npm:web-tree-sitter@0.25.3";
 ```
+
+**Tree lifetime.** A `Tree` lives on the WASM heap, which the garbage collector
+does not see and which stops growing at 2 GB: about 2 MB per 1,500-line file.
+Whoever gets a tree from `parse` / `parseRepaired` calls `tree.delete()` when it
+is done. `Workspace` owns the tree of each file and frees it when the file is
+indexed again or removed, so a tree from `fileTree` or `indexFile`, and every
+node of it, is valid only until the next `indexFile` / `removeFile` of that uri.
+Handlers are synchronous and ask `fileTree` afresh on every request; nothing
+keeps a node across requests (`Def` holds ranges, not nodes). No `Query` or
+`TreeCursor` is used.
+
+**A parse that fails.** `parse` throws when the parser throws or returns no
+tree. Before rethrowing it restores the C stack pointer (a throw skips the wasm
+frames that would pop it; 75 such parses used to overrun the stack for good),
+resets the parser, and replaces the parser if it still cannot parse one word.
+The WASM module is loaded once per process and shared by every `Ruby`.
 
 A completion dot as the last statement before `end` (`k.` then `end`) parses as
 `k.end`: the keyword becomes the method name, the `end`s stop pairing, and every
@@ -196,7 +215,9 @@ export class Workspace {
    * (comments are NOT reliable tree siblings). If the parser throws, the text
    * is still stored, the tree is that of a blank text of the same lines, the
    * file has no defs, and `parseError(uri)` is set until a parse succeeds;
-   * diagnostics then report only that the file cannot be parsed. */
+   * diagnostics then report only that the file cannot be parsed. The tree
+   * this replaces is freed; the returned one is freed by the next
+   * `indexFile` / `removeFile` of the uri. */
   indexFile(uri: string, text: string): Tree;
   parseError(uri: string): string | undefined;
   /** Drops `fileText`/`fileTree` for `uri` and bumps `generation`. New
