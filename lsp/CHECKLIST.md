@@ -49,6 +49,9 @@ Show every method the engine or the project can actually reach.
       `[r]` / `[w]` / `[rw]` follow YARD. `shipped`
 - [x] A dot typed as the last statement before `end` keeps the enclosing `class`
       / `module` in the index, so it completes like any other dot. `shipped`
+- [x] A dot completes wherever the expression sits: hash value, element,
+      argument, keyword value, splat, interpolation, operand, block body, or
+      ternary branch. `shipped`
 - [ ] `require` path completion. `out` — DragonRuby has no gem load path.
       Vendored libraries are indexed as source.
 - [ ] Ruby keyword snippets. `out` — the editor owns snippets. ruby-lsp and

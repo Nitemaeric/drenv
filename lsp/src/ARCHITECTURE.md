@@ -406,7 +406,9 @@ perf hints are all version-independent and keep firing with an empty engine.
   constant chain such as `Geometry.` also lists the singleton methods the
   workspace index holds for that name), literal-receiver methods (union of
   `coreMethods(cls)` and `methodDocs(cls)` keys, with an `mruby` label
-  fallback), workspace fallback with unambiguous docs.
+  fallback), workspace fallback with unambiguous docs. The receiver before a dot
+  is climbed only through what binds as tightly as the dot (closing token, chain
+  link, constant path), so a pair, splat or operator around it is never taken.
 - `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api (only when the word
   is the method of a call whose receiver is an `engine.api` chain, or ends in
   one: `$gtk.args.outputs`); instance/class variables (attr-doc borrowing);

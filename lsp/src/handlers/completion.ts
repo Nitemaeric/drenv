@@ -200,12 +200,16 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   return items;
 };
 
-/** With the dangling dot blanked, the receiver's parents end at the dot too
- * (`y = k.` is the assignment `y = k`). A dot binds tighter than all of them,
- * so only a closing token, a chain link and a constant path are climbed. */
+/** Without the dot in the tree (blanked as dangling, or left in an ERROR),
+ * the receiver's parents end at the dot too (`y = k.` is the assignment
+ * `y = k`, `{ a: k. }` holds the pair `a: k`). A dot binds tighter than all of
+ * them, so only a closing token, a chain link and a constant path are
+ * climbed. */
 const bindsToDot = (child: Node, parent: Node): boolean => {
   if (!child.isNamed) return true; // `)` `]` `}` `"` close their parent
   if (parent.type === "scope_resolution") return true;
+  if (parent.type === "lambda") return child.type.endsWith("block");
+  if (parent.type === "yield") return child.text.endsWith(")");
   if (parent.type !== "call") return false;
   if (parent.childForFieldName("method")?.id === child.id) return true;
   if (child.type === "argument_list") return child.text.endsWith(")");
@@ -258,13 +262,12 @@ const receiverNode = (
   });
   // Climb to the whole receiver when it ends exactly at the dot
   // (`camera.ui.` → the call, `%w[a].` → the array, `(Klass).` → the parens).
-  // The completion call itself ends after the dot, so it is not climbed.
-  const blanked = ctx.ws.fileRepairs(uri).some((r) =>
-    r.start.line === pos.line && r.start.character === dotCol
-  );
+  // The completion call itself ends after the dot, so it is not climbed. Nor
+  // is anything looser than the dot: a blanked or unparsed dot (`{ a: k. }`)
+  // leaves the pair, splat or brace block around `k` ending here too.
   while (
     node?.parent &&
-    (!blanked || bindsToDot(node, node.parent)) &&
+    bindsToDot(node, node.parent) &&
     node.parent.endPosition.row === pos.line &&
     node.parent.endPosition.column === dotCol
   ) {
