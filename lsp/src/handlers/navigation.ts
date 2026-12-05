@@ -3,6 +3,7 @@ import { constantPath } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Def, Loc, Pos, Range } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
+import { knownMissing } from "./reach.ts";
 
 export const definition = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
   const { ws, resolver } = ctx;
@@ -44,6 +45,15 @@ export const definition = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
       return def ? [{ uri: def.uri, range: def.range }] : [];
     }
   }
+
+  // `recv.word` where recv's whole chain is visible and lacks `word`: no
+  // same-named method elsewhere stands in (hover agrees).
+  const call = node?.parent?.type === "call" &&
+      node.parent.childForFieldName("method")?.id === node.id
+    ? node.parent
+    : null;
+  const recv = call?.childForFieldName("receiver");
+  if (recv && knownMissing(ctx, uri, recv, word)) return [];
 
   const found = (ws.defs.get(word) ?? []).filter((d) =>
     !resolver.outOfReach(uri, node, d)

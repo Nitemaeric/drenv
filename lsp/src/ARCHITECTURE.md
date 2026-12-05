@@ -54,6 +54,7 @@ lsp/
       signature.ts     → workspace, engine
       diagnostics.ts   → workspace, engine, analyze, resolve, perf
       engine-receiver.ts  "is this receiver the engine chain X" → resolve
+      reach.ts         "recv's known chain lacks the method" → resolve
       manifest.ts      drenv.toml diagnostics + completion (P3) → utils/manifest (repo)
 ```
 
@@ -433,6 +434,16 @@ perf hints are all version-independent and keep firing with an empty engine.
   `{uri, range}` payloads (strip Def extras). References match the word as text,
   with `name`, `name?`, `name!`, and `name=` distinct; setters (`name=`) and
   operator methods are read from the tree (definitions and calling syntax).
+- `reach.ts`: `knownMissing(ctx, uri, recv, word)` — true when `recv` types to
+  one workspace class whose whole chain the index sees (every superclass,
+  `include` and `extend` on every opening resolves to a workspace namespace;
+  none is a core class or `Object`/`Kernel`; no body uses `method_missing`,
+  `define_method`, `alias`, `attr_gtk`, `*_eval`, `prepend`, hooks and the like;
+  no `Struct.new` superclass) and `callTargets` finds `word` on neither side,
+  and the project does not define `word` on `Object`/`Kernel`. Hover and
+  definition then answer nothing instead of falling back to a same-named method
+  of another class. False whenever the receiver does not type, so the
+  match-by-name fallback stays for untyped receivers.
 - `signature.ts`: `signatureHelp(ctx, uri, pos)` — tree-based active param for
   engine methods and for user methods. The call is the innermost one the cursor
   is still inside: past a closing `)` the enclosing call takes over. A

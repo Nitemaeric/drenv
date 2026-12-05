@@ -117,6 +117,12 @@ Show every method the engine or the project can actually reach.
       `extend Walk` and `Kid.new.helper` through `include Walk` hover, jump,
       complete and sign nothing. A superclass's `Kid.create` still does.
       `shipped`
+- [x] A typed receiver whose whole chain is in the workspace and lacks the
+      method (`A::B::C.new.ax`, `Kid.new.only_other`) hovers and jumps nowhere,
+      as completion offers nothing. The match by name stays when the receiver
+      does not type or its chain has an engine or core class, an unresolved
+      superclass or mixin, `method_missing`, `define_method` and the like, or
+      the project defines the method on `Object`. `shipped`
 - [x] References. Locals and parameters stay inside the method. `name`, `name?`,
       `name!`, and `name=` stay apart. An operator method lists its definitions
       and the syntax that calls it. `shipped`

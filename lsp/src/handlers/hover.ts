@@ -6,6 +6,7 @@ import { splitParam } from "../yard.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
 import { definedInWorkspace, engineChain } from "./engine-receiver.ts";
+import { knownMissing } from "./reach.ts";
 
 /** The last two path segments of a document URI, for "defined in". Any
  * scheme: an `untitled:` or `git:` buffer has no file path to convert. */
@@ -173,6 +174,11 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
         // The same dispatch as definition: Ruby's method resolution order,
         // `extend` included for a constant receiver.
         const nearest = resolver.callTargets(uri, recv, word);
+        // The receiver's whole chain is visible and none of it has `word`:
+        // no same-named method elsewhere stands in.
+        if (nearest.length === 0 && knownMissing(ctx, uri, recv, word)) {
+          return null;
+        }
         const names = [...new Set(nearest.map((f) => qualifiedName(f, word)))];
         if (names.length === 1 && nearest[0]) {
           const files = [...new Set(nearest.map((f) => rel(f.uri)))];
