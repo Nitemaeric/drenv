@@ -95,12 +95,12 @@ const receiverNarrow = (
 
 export const references = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
   const { ws, resolver } = ctx;
-  const word = resolver.wordAt(uri, pos);
-  if (!word) return [];
   const cursor = ws.fileTree(uri)?.rootNode.descendantForPosition({
     row: pos.line,
     column: pos.character,
   });
+  const word = resolver.wordAt(uri, pos) ?? operatorToken(cursor);
+  if (!word) return [];
   const global = word.startsWith("$");
 
   // An operator's text is everywhere (`|` of block parameters), so its
@@ -275,6 +275,24 @@ const operatorAtCursor = (
   if (parent?.type === "operator") return operatorName(parent.text);
   if (parent?.type === "unary") return UNARY[word] ?? word;
   return word;
+};
+
+/** The operator method a token names where `wordAt` reads no word: the `+=`
+ * of `a += 1` (and `a[2] += 1`) calls `+`, and `&:+` names `+`. */
+const operatorToken = (node: Node | null | undefined): string | null => {
+  if (!node) return null;
+  const parent = node.parent;
+  if (
+    parent?.type === "operator_assignment" &&
+    parent.childForFieldName("operator")?.id === node.id
+  ) {
+    const name = node.text.slice(0, -1);
+    return name && !NOT_METHODS.has(name) ? name : null;
+  }
+  if (node.type === "simple_symbol" && /^:[^\w"'@$]+$/.test(node.text)) {
+    return operatorName(node.text.slice(1));
+  }
+  return null;
 };
 
 /** Operator methods this node defines, names, or calls. */

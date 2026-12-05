@@ -903,6 +903,28 @@ describe("references — names and operators", () => {
     "n.name!=n", // 14
   ].join("\n");
 
+  it("finds an operator's references from `+=`, `a[0] +=` and `&:+`", () => {
+    const src = [
+      "class V", // 0
+      "  def +(o); end", // 1
+      "end", // 2
+      "v + 1", // 3
+      "v += 2", // 4
+      "a[0] += 3", // 5
+      "[v].reduce(&:+)", // 6
+      "v ||= 4", // 7
+    ].join("\n");
+    const plus = [1, 3, 4, 5, 6];
+    assertEquals(check(src, "+", 3), plus); // already worked
+    assertEquals(check(src, "+=", 4), plus);
+    assertEquals(check(src, "=", 4), plus); // the `=` of `+=`
+    assertEquals(check(src, "+=", 5), plus);
+    assertEquals(check(src, "+)", 6), plus);
+    assertEquals(check(src, ":+", 6), plus);
+    // `||=` is control flow, not a method.
+    assertEquals(check(src, "||=", 7), []);
+  });
+
   it("keeps name, name?, name! and name= apart", () => {
     assertEquals(check(NAMES, "name", 1), [1, 6, 11, 14]);
     assertEquals(check(NAMES, "name?", 2), [2, 7]);

@@ -125,7 +125,8 @@ Show every method the engine or the project can actually reach.
       the project defines the method on `Object`. `shipped`
 - [x] References. Locals and parameters stay inside the method. `name`, `name?`,
       `name!`, and `name=` stay apart. An operator method lists its definitions
-      and the syntax that calls it. `shipped`
+      and the syntax that calls it, started from any of them, `+=` and `&:+`
+      included. `shipped`
 - [x] The cursor reads the name Ruby reads: `a!=b` is `a`, `save!` and `empty?`
       keep their suffix. Hover, definition and references agree. `shipped`
 - [ ] References match the word, not the resolution. Accepted until a semantic
