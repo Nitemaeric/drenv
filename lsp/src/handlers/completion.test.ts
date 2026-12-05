@@ -1542,6 +1542,55 @@ describe("completion — a dot wherever the expression sits", () => {
     }
   };
 
+  it("completes after a dot with space before it", () => {
+    completes([
+      "pl .¦",
+      "pl  &.¦",
+      "pl . ¦",
+      "pl .h¦",
+      "x = pl .¦",
+      "puts pl .¦",
+      "x = { text: pl.twin() .¦ }",
+      "(pl) .¦",
+    ]);
+    completes(["[1] .¦", "x = [1, 2] .¦"], "map");
+    completes(["Player .¦"], "make");
+    completes(["Geometry .¦", "Geometry\n  .¦"], "distance");
+  });
+
+  it("completes a chain continued with a leading dot", () => {
+    completes([
+      "pl\n  .¦",
+      "pl\n.¦",
+      "pl\n  &.¦",
+      "pl\n  .h¦",
+      "pl\n  .h¦\n  x = 1",
+      "x = pl\n  .¦",
+      "x = pl\n  .¦\n  y = 2",
+      "pl # the player\n  .¦",
+      "pl\n  # its twin\n  .¦",
+      "pl\n  .twin\n  .¦",
+      "pl\n  .twin\n  .h¦",
+      "pl.twin()\n  .¦\n  .hp",
+    ]);
+    completes(["[1, 2]\n  .¦"], "map");
+    completes(["pl.twin { 1 }\n  .¦"]);
+  });
+
+  it("completes nothing after a dot with no receiver", () => {
+    for (
+      const body of [
+        // A blank line ends the statement above.
+        "pl\n\n  .¦",
+        "pl\n\n.¦",
+        "x = .¦",
+        "foo(pl, .¦)",
+        "pl && .¦",
+        "[1].each do\n    .¦\n  end",
+      ]
+    ) assertEquals(complete(body), [], body);
+  });
+
   it("completes in a hash value", () => {
     completes([
       "x = { text: pl.¦ }",

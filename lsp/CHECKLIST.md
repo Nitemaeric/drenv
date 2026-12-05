@@ -52,6 +52,8 @@ Show every method the engine or the project can actually reach.
 - [x] A dot completes wherever the expression sits: hash value, element,
       argument, keyword value, splat, interpolation, operand, block body, or
       ternary branch. `shipped`
+- [x] Space before the dot (`pl .`) and a leading-dot line continuing a chain
+      complete like `pl.`. `shipped`
 - [ ] `require` path completion. `out` — DragonRuby has no gem load path.
       Vendored libraries are indexed as source.
 - [ ] Ruby keyword snippets. `out` — the editor owns snippets. ruby-lsp and

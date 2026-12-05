@@ -456,7 +456,10 @@ perf hints are all version-independent and keep firing with an empty engine.
   keys, with an `mruby` label fallback), workspace fallback with unambiguous
   docs. The receiver before a dot is climbed only through what binds as tightly
   as the dot (closing token, chain link, constant path), so a pair, splat or
-  operator around it is never taken.
+  operator around it is never taken. Space may come between the receiver and the
+  dot, and a dot that starts its line continues the line above (past comment
+  lines, not a blank one); space only follows what ends an expression, and a dot
+  with no receiver completes nothing.
 - `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api (only when the word
   is the method of a call whose receiver `engineChain` accepts, unless the
   project redefines that method on the engine module: then the project's def,
