@@ -498,7 +498,8 @@ perf hints are all version-independent and keep firing with an empty engine.
   after a name or `key:` and a space, or after a comma, the buffer is parsed
   again aside with a placeholder at the cursor and that call is signed if it
   takes arguments; a local, or an operator after the cursor, is not such a call.
-  A space after a written argument keeps the paren-less call it ends.
+  A space after a written argument keeps the paren-less call it ends. The server
+  lists a space as a signature help trigger for this.
 - `diagnostics.ts`: `diagnostics(ctx, uri): unknown[]` — syntax errors,
   validity, arity, kwargs, duck shapes, perf hints. Validity/arity/kwargs/shape
   fire only when both `engine.validityReceivers.has(recv)` AND `engine.api` has
