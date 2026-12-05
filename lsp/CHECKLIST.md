@@ -79,8 +79,8 @@ Show every method the engine or the project can actually reach.
 
 ## Signature help
 
-- [x] Engine methods, paren-less calls included, with the active argument.
-      `shipped`
+- [x] Engine methods, paren-less calls included, with the active argument: the
+      one the cursor is in or touching, until a comma. `shipped`
 - [x] User methods. A method with no own or inherited `@param` / `@return` stays
       quiet. Engine signatures stay exact. `shipped`
 - [x] `@param` names and types on that signature. `shipped`

@@ -450,6 +450,84 @@ describe("signatureHelp — calls on self, closed calls, overloads", () => {
     };
   };
 
+  const ARGS = [
+    "class Ship",
+    "  # @param x [Integer]",
+    "  # @param y [Integer]",
+    "  # @param z [Integer]",
+    "  def go(x, y, z); end",
+    "  # @overload move(x, y)",
+    "  #   @param x [Integer]",
+    "  #   @param y [Integer]",
+    "  # @overload move(point)",
+    "  #   @param point [Hash]",
+    "  def move(*args); end",
+    "  def run(a, b)",
+    "    go(«open»)",
+    "    go(1«first»)",
+    "    go(1«before», 2)",
+    "    go(1 «spaced», 2)",
+    "    go(1,«comma»)",
+    "    go(1, «space»)",
+    "    go(1, 2«second»)",
+    "    go(1, 2 «second_spaced»)",
+    "    go 1«command»",
+    "    go 1, 2«command_second»",
+    "    go(go(1, 2)«after_inner», 3)",
+    "    go(go(1, 2«inner»), 3)",
+    '    go(1, "a,«string»b", 3)',
+    '    go(1, "#{a«interpolation»}")',
+    "    go(1, [1, 2«array»])",
+    "    go(1, { k: 1, j: 2«hash»})",
+    "    go(*a«splat»)",
+    "    go(*a, b«after_splat»)",
+    "    go(",
+    "      1«line_one»,",
+    "      «blank»",
+    "    )",
+    "    go(",
+    "      1, # one, two",
+    "      2«commented»",
+    "    )",
+    "    s = Ship.new",
+    "    s.move(1«one»)",
+    "    s.move(1,«two»)",
+    "    s.move(1«one_of_two», 2)",
+    "    s.move(1, &b«blocked»)",
+    "    Geometry.distance(a«engine»)",
+    "    Geometry.distance(a, b«engine_second»)",
+    "  end",
+    "end",
+    "",
+  ].join("\n");
+
+  it("highlights the argument the cursor is in or touching", () => {
+    const sig = fresh("args.rb", ARGS);
+    const go = "go(x: Integer, y: Integer, z: Integer)";
+    const at = (index: number, ...marks: string[]) => {
+      for (const mark of marks) {
+        assertEquals(sig(mark), `${go} @${index}`, mark);
+      }
+    };
+    at(0, "open", "first", "before", "spaced", "command", "after_inner");
+    at(0, "splat", "line_one");
+    at(1, "comma", "space", "second", "second_spaced", "command_second");
+    at(1, "inner", "string", "interpolation", "array", "hash");
+    at(1, "after_splat", "blank", "commented");
+    const engine = "Geometry.distance(point_one, point_two)";
+    assertEquals(sig("engine"), `${engine} @0`);
+    assertEquals(sig("engine_second"), `${engine} @1`);
+  });
+
+  it("picks the overload that holds the highlighted argument", () => {
+    const sig = fresh("args.rb", ARGS);
+    assertEquals(sig("one"), "s.move(point: Hash) @0");
+    assertEquals(sig("two"), "s.move(x: Integer, y: Integer) @1");
+    assertEquals(sig("one_of_two"), "s.move(x: Integer, y: Integer) @0");
+    // A block argument is not a second positional one.
+    assertEquals(sig("blocked"), "s.move(point: Hash) @0");
+  });
+
   const SELF = [
     "# @param kind [Symbol]",
     "# @param n [Integer]",
@@ -583,11 +661,7 @@ describe("signatureHelp — calls on self, closed calls, overloads", () => {
     );
     assertEquals(sig("inside"), "f.go(a: Integer, b: String) @1");
     assertEquals(sig("after"), null);
-    // Label only: at the end of an argument the active index is not locked.
-    assertEquals(
-      sig("outer")?.split(" @")[0],
-      "f.wrap(x: Integer, y: Integer)",
-    );
+    assertEquals(sig("outer"), "f.wrap(x: Integer, y: Integer) @0");
     assertEquals(sig("outer_last"), "f.wrap(x: Integer, y: Integer) @1");
     assertEquals(sig("block"), null);
     assertEquals(sig("engine"), null);
@@ -638,7 +712,7 @@ describe("signatureHelp — calls on self, closed calls, overloads", () => {
     // Within the written arguments the count still decides.
     assertEquals(sig("first"), "s.move(point: Hash) @0");
     assertEquals(sig("before"), `s.${xy} @1`);
-    assertEquals(sig("written")?.split(" @")[0], `s.${xy}`);
+    assertEquals(sig("written"), `s.${xy} @0`);
     // No argument, a third argument, or two overloads with room: quiet.
     assertEquals(sig("empty"), null);
     assertEquals(sig("third"), null);

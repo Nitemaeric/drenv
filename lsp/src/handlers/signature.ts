@@ -152,7 +152,7 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     }
   }
   if (entry?.params?.length) {
-    const active = activeIndex(node, pos);
+    const active = typedIndex(node, pos);
     return {
       signatures: [{
         label: `${receiver}.${entry.signature}`,
@@ -168,23 +168,8 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   return userSignature(ctx, uri, node, receiver, receiverNode, method, pos);
 };
 
-const activeIndex = (call: Node, pos: Pos): number => {
-  let active = 0;
-  const argsNode = call.childForFieldName("arguments");
-  if (!argsNode) return 0;
-  for (let i = 0; i < argsNode.namedChildCount; i++) {
-    const child = argsNode.namedChild(i)!;
-    if (beforeOrAt(pos, child.endPosition.row, child.endPosition.column)) {
-      active = i + 1;
-    } else {
-      active = i;
-      break;
-    }
-  }
-  return active;
-};
-
-/** Index of the argument the cursor is in: the commas written before it. */
+/** Index of the argument the cursor is in or touching: the commas written
+ * before it. Only a comma moves on, so `go(1|)` is still the first. */
 const typedIndex = (call: Node, pos: Pos): number => {
   const args = call.childForFieldName("arguments");
   let n = 0;
@@ -231,6 +216,7 @@ const argCount = (call: Node): number => {
   for (let i = 0; i < args.namedChildCount; i++) {
     const t = args.namedChild(i)!.type;
     if (t === "block" || t === "do_block" || t === "block_argument") continue;
+    if (t === "comment" || t === "heredoc_body") continue;
     n++;
   }
   return n;
@@ -270,7 +256,16 @@ const pickOverload = (
 ): YardSig | null => {
   const written = argCount(call);
   const typed = typedIndex(call, pos);
-  const needed = typed >= written && typed > 0 ? typed + 1 : written;
+  // `&blk` after the last comma takes no parameter slot.
+  const args = call.childForFieldName("arguments");
+  const block = args?.namedChildren.findLast((c) =>
+    c?.type === "block_argument"
+  );
+  const onBlock = !!block && typed >= written &&
+    beforeOrAt(pos, block.startPosition.row, block.startPosition.column);
+  const needed = !onBlock && typed >= written && typed > 0
+    ? typed + 1
+    : written;
   const room = overloads.filter((s) => holds(s, needed));
   if (needed > written && room.length === 1) return room[0]!;
   const fit = room.filter((s) => fits(s, written));
@@ -311,7 +306,7 @@ const renderUser = (
     if (requireTypes && !typed) return null;
   }
 
-  const active = activeIndex(call, pos);
+  const active = typedIndex(call, pos);
   const arrow = ret ? ` → ${formatType(ret)}` : "";
   const doc = target.doc
     ? {
