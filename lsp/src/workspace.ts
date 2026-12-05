@@ -183,7 +183,8 @@ export class Workspace {
     return this.#fileTree.get(uri);
   }
 
-  /** Dangling `.` / `&.` / `::` that the stored tree holds as spaces. */
+  /** What the stored tree holds differently from the text: half-typed code
+   * blanked with spaces, or a closer added at the end of a line. */
   fileRepairs(uri: string): readonly Repair[] {
     const tree = this.#fileTree.get(uri);
     return tree ? this.#ruby.repairs(tree) : [];

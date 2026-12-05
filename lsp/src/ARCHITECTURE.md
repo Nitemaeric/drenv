@@ -33,7 +33,8 @@ lsp/
   vendor/*.wasm        embedded grammars (do not modify)
   src/
     types.ts           shared types (no imports from src/)
-    ruby.ts            tree-sitter lifecycle          → types
+    ruby.ts            tree-sitter lifecycle          → repair, types
+    repair.ts          repair of half-typed text      → ruby (types only)
     protocol.ts        JSON-RPC framing               → types
     analyze.ts         pure tree analysis             → ruby, types
     workspace.ts       workspace index                → ruby, analyze, types
@@ -118,15 +119,20 @@ export class Ruby {
   parse(text: string): Tree;
   /** Size of the WASM heap, where trees live. It never shrinks. */
   static heapBytes(): number;
-  /** The tree the index and the handlers use. A `.`, `&.` or `::` left at the
-   * end of a line is replaced by spaces of the same length before parsing,
-   * when that removes errors. Positions are unchanged. */
+  /** The tree the index and the handlers use. Half-typed text is repaired
+   * before parsing when the plain tree lost the structure around it: text is
+   * blanked with spaces, or a closer is added at the end of a line. Rows and
+   * columns of real text are unchanged. */
   parseRepaired(text: string): Tree;
-  /** What `parseRepaired` blanked for this tree, in original-text positions. */
+  /** What `parseRepaired` changed for this tree, in real-text positions. */
   repairs(tree: Tree): readonly Repair[];
 }
+/** `blank`: `token` is real text from `start` to `end`, spaces in the tree.
+ * `insert`: `token` (`)`, `] )`, `end`) was added after the last character of
+ * line `end.line`; `start` to `end` is the code on that line. */
 export type Repair = {
-  token: "." | "&." | "::";
+  kind: "blank" | "insert";
+  token: string;
   start: { line: number; character: number };
   end: { line: number; character: number };
 };
@@ -149,22 +155,85 @@ frames that would pop it; 75 such parses used to overrun the stack for good),
 resets the parser, and replaces the parser if it still cannot parse one word.
 The WASM module is loaded once per process and shared by every `Ruby`.
 
-A completion dot as the last statement before `end` (`k.` then `end`) parses as
-`k.end`: the keyword becomes the method name, the `end`s stop pairing, and every
-enclosing `class` / `module` turns into `ERROR`. `Workspace.indexFile` therefore
-parses with `parseRepaired`. It blanks a line-ending `.` / `&.` / `::` only when
-the next code word cannot continue the chain (a reserved word, a closing
-bracket, the end of the file), only when the token is a real token in the plain
-tree (not text in a comment, string or heredoc), and keeps the repaired tree
-only when it has fewer errors than the plain one. `else` / `elsif` / `ensure` /
-`rescue` / `when` are the exception: `k.else` parses without an error, so there
-the repair is kept when it is no worse. A file with no such token is parsed once
-and gets the plain tree. `Workspace.fileText` is always the real text; only the
-tree has the spaces, and the lengths match, so every node position refers to the
-real text. `Workspace.fileRepairs(uri)` lists the blanked tokens. Diagnostics
-report each one as a syntax error on the token itself. Completion reads it to
-stop the receiver climb at the expression the dot binds to (`y = k.` completes
-`k`, not the assignment).
+**Parse repair** (`repair.ts`). Text on screen between two keystrokes is rarely
+whole: `k.` before `end`, `pl.hit(`, an `if` with no `end` yet. tree-sitter
+recovers from these well in a small piece of code and badly inside nested
+`class` / `module` / `def`: the `end`s stop pairing and every enclosing
+namespace turns into one `ERROR`. `Workspace.indexFile` therefore parses with
+`parseRepaired`:
+
+1. Parse the text as it is. With no error, that tree is used (one parse, as
+   before), with two exceptions below.
+2. With errors, decide whether the tree lost structure: `collapsed` (an `ERROR`
+   over several lines or over a `class` / `module` / `def` / `end`, a missing
+   `end`, an `end` left over at the top level), a heredoc that never ends, or
+   `lostHeader` (a structural header line, see 3, that is not the start of a
+   `class` / `module` / `def` node). If not, the error is local and the plain
+   tree is used: the handlers read some local `ERROR` shapes (`(Bar) ::Baz`,
+   `foo(k.)`), and those must stay.
+3. `segmentsOf` cuts the file by indentation. A `class` / `module` / `def` line
+   whose `end` is at the same indentation, with only deeper lines between, is
+   structural, provided the line above it in indentation is structural too (a
+   `def` inside `Struct.new do` is not cut out of its block) and the line is a
+   whole header by itself. A `def` with `rescue` at its own indentation stays
+   one piece. Blank lines, comments, heredoc bodies, `=begin` blocks and
+   everything from `__END__` carry no structure; a line that would cut a class
+   short is skipped when the plain tree has it inside a string. The lines
+   between structural lines are the segments: runs of whole statements. A header
+   line that is not whole (`class Foo <`, `def hit(n,`) is cut back, token by
+   token, to the part that is, and stays structural. Text after a structural
+   `end` is blanked.
+4. `repairSegment` parses each segment alone, where the parser's recovery is
+   local, and repairs it from what that tree reports, parsing again after each
+   round (six at most): dangling dots first, kept when the segment gets better;
+   a missing `)` / `]` / `}` / `end` is added at the end of its line; the token
+   before any other missing node is blanked (the `+` of `1 +`); an `ERROR` that
+   opens a bracket or block gets its closer; any other `ERROR` is blanked; the
+   `<<~ID` of a heredoc that never ends is blanked. If that does not end in a
+   clean parse, the lines the errors are on are blanked, and last the whole
+   segment (up to 200 lines). A missing `;` and an `ERROR` before a spaced `::`
+   are not repaired: they are how the parser reads valid `(Bar) ::Baz`.
+5. The patched text is parsed once. Its tree is used only when it scores lower
+   than the plain one (error weight, plus one for a lost header and for an open
+   heredoc); otherwise the plain tree stays.
+
+A closer is only ever added after the last character of a line (before the `\r`
+of a CRLF line), and blanking keeps the length, so every row and column of real
+text is the same in the tree and in `Workspace.fileText`, which is always the
+real text. Byte offsets differ after an insertion: handlers compare `startIndex`
+between nodes of one tree, never against the text. A node can end past the end
+of its line by the added closer; LSP clients clamp that.
+`Workspace.fileRepairs(uri)` lists the changes, and diagnostics report each one
+on the text it stands for (`syntax error: missing \`)\`` on the code of that
+line) instead of one error across the file.
+
+Two kinds of text parse without error and are still repaired. A line-ending `.`
+/ `&.` / `::` before `else` / `elsif` / `ensure` / `rescue` / `when` (`k.else`
+is a call) is blanked when the tree still has no error. And a line-ending dot or
+a bare `def` directly above a `def` / `class` / `module` line takes that keyword
+as a name (`k.def`): steps 3 to 5 run when a header line was lost that way.
+
+**Cost.** A clean file is one parse. For a broken one, everything between the
+plain parse and the parse of the patched text has a budget of twice the file's
+length plus 20,000 characters of parser input; a segment that would exceed it is
+left as it is. `Ruby` remembers, by text, what each segment and header line
+needed (`#fixes`, `#headers`, cleared past 4 MB of keys), so a keystroke parses
+again only the segment it changed: the plain text, that segment, the patched
+text. In a file with only local errors, dots are tried all together and then at
+most three alone. Measured at 1,500 lines: clean 22 ms, broken in one to nine
+places 31 to 45 ms per `indexFile`. The plain parse of broken text is itself
+slower than of clean text (tree-sitter's recovery), which this does not change:
+10,500 lines with an open bracket and eight dots take 366 ms against 161 ms
+clean.
+
+**Limits.** The cut is by indentation, so it follows the layout, not the
+grammar: an `end` typed at the indentation of an enclosing `class` closes that
+class for the repair, a multi-line string that holds `def` lines can be read as
+code while the file is broken elsewhere, and a file whose bodies are not
+indented is one segment (repaired from the parser's own recovery, within the
+budget). Text that the parser reads without error is not touched, even when it
+reads it oddly (`class Kid <` above a `def` takes that method as the
+superclass).
 
 ### protocol.ts
 

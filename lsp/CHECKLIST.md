@@ -49,6 +49,13 @@ Show every method the engine or the project can actually reach.
       `[r]` / `[w]` / `[rw]` follow YARD. `shipped`
 - [x] A dot typed as the last statement before `end` keeps the enclosing `class`
       / `module` in the index, so it completes like any other dot. `shipped`
+- [x] So does anything else left open while typing: `(`, `[`, `{`, `if` /
+      `unless` / `while` / `case`, `do |x|`, a string, a `def` or `class` line
+      without its `end`, a trailing operator, comma or `=`. Completion, hover,
+      definition and signature help work at the cursor (`pl.hit(` signs the
+      call, `foo(pl.` completes) and in the rest of the file. It relies on the
+      file being indented the usual way; a file that is not degrades to the
+      parser's own recovery. `shipped`
 - [x] A dot completes wherever the expression sits: hash value, element,
       argument, keyword value, splat, interpolation, operand, block body, or
       ternary branch. `shipped`
@@ -159,9 +166,12 @@ Show every method the engine or the project can actually reach.
 Warn only where the server owns the whole surface.
 
 - [x] Syntax errors from the tree. A dot left at the end of a line is underlined
-      at the dot, not across the code it would swallow. `shipped`
-- [x] A file the parser throws on gets one error and no defs, not a stale tree.
-      `shipped`
+      at the dot, and an unclosed bracket or block on its own line, not across
+      the code it would swallow. `shipped`
+- [x] A file the parser throws on gets one error, on its first line, and no
+      defs, not a stale tree. `shipped`
+- [x] A file with a syntax error re-indexes in bounded time: about twice a clean
+      file at 1,500 lines, however many places are broken. `shipped`
 - [x] Syntax trees are freed when a file is re-indexed or removed, so a long
       editing session does not exhaust the parser's memory. A parse that fails
       does not stop later ones. `shipped`
