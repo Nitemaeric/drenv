@@ -97,6 +97,9 @@ Show every method the engine or the project can actually reach.
 - [x] Bare calls and `self.` calls: the method `self` reaches in the enclosing
       class chain, then a top-level def. `shipped`
 - [x] Help ends at the closing paren. An enclosing call takes over. `shipped`
+- [x] Without parentheses, help appears after the space that follows a method
+      name taking arguments, and follows the commas, on later lines too.
+      `shipped`
 - [x] An argument that is itself a call (`go(1, pl.foo`) keeps the outer
       signature until it opens its own arguments. `shipped`
 - [x] Keyword arguments highlight the parameter of that name, wherever written,

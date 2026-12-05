@@ -911,3 +911,119 @@ describe("signatureHelp — calls on self, closed calls, overloads", () => {
     );
   });
 });
+
+describe("signature help without parentheses", () => {
+  let n = 0;
+  const sig = (body: string) => {
+    const source = [
+      "class Ship",
+      "  # @param x [Integer]",
+      "  # @param y [Integer]",
+      "  def go(x, y = 1, speed: 2); end",
+      "  # @return [Integer]",
+      "  def size; end",
+      "end",
+      "# @param a [Integer]",
+      "# @param b [Integer]",
+      "def go(a, b); end",
+      body,
+    ].join("\n");
+    const at = source.indexOf("«");
+    const before = source.slice(0, at).split("\n");
+    const uri = `file:///test/pending${n++}.rb`;
+    ctx.ws.indexFile(uri, source.replace("«", ""));
+    const help: Sig = signatureHelp(ctx, uri, {
+      line: before.length - 1,
+      character: before.at(-1)!.length,
+    });
+    ctx.ws.removeFile(uri);
+    return help ? `${help.signatures[0].label} @${help.activeParameter}` : null;
+  };
+  const ship = "s.go(x: Integer, y: Integer, speed: 2)";
+  const top = "go(a: Integer, b: Integer)";
+  const check = (expected: string | null, ...bodies: string[]) => {
+    for (const body of bodies) assertEquals(sig(body), expected, body);
+  };
+  const S = "s = Ship.new\n";
+
+  it("appears after the space that follows the method name", () => {
+    check(
+      `${ship} @0`,
+      `${S}s.go «`,
+      `${S}s&.go «`,
+      `${S}x = s.go «`,
+      `${S}puts s.go «`,
+      `${S}s.go « if true`,
+      `${S}s.go «# note`,
+      `${S}s.go «\ngo(1, 2)`,
+    );
+    check(`${top} @0`, "go «", "if go «\nend", "def f\n  go «\nend\n");
+  });
+
+  it("follows a written argument, commas and keywords", () => {
+    check(`${ship} @0`, `${S}s.go 1 «`, `${S}puts s.go 1 «`);
+    check(
+      `${ship} @1`,
+      `${S}s.go 1,«`,
+      `${S}s.go 1, «`,
+      `${S}puts s.go 1, «`,
+      `${S}s.go 1,\n  «\nputs 2`,
+      `${S}s.go 1, # c\n  «`,
+      "def f\n  s = Ship.new\n  s.go 1, «\nend\n",
+    );
+    check(
+      `${ship} @2`,
+      `${S}s.go speed: «`,
+      `${S}s.go speed: 2 «`,
+      `${S}s.go 1, speed: 2, «`,
+    );
+    check(
+      `${top} @1`,
+      "go 1, «",
+      "x = go 1, «",
+      "[go 1, «]",
+      "def f\n  go 1, «\nend\n",
+    );
+  });
+
+  it("keeps the enclosing class when the comma swallows its `end`", () => {
+    const body = (line: string) =>
+      [
+        "class A",
+        "  # @param n [Integer]",
+        "  def m(n, k); end",
+        "  def f",
+        `    ${line}`,
+        "  end",
+        "end",
+        "",
+      ].join("\n");
+    check("m(n: Integer, k) @0", body("m «"));
+    check("m(n: Integer, k) @1", body("m 1, «"));
+    check("self.m(n: Integer, k) @1", body("self.m 1, «"));
+  });
+
+  it("stays quiet for a local, an operator and a finished line", () => {
+    check(
+      null,
+      "total = 1\nx = total «",
+      "def f(go)\n  x = go «\nend\n",
+      `${S}a = s «`,
+      "go - «",
+      "go «- 2",
+      "go = «",
+      "go, «",
+      "def go «",
+      "def f(go, «)",
+      `${S}s.size «`,
+      `${S}s.go\n«`,
+      `${S}s.go 1\n«`,
+      `${S}s.go(1) «`,
+      `${S}s.go 1, # c «`,
+      `${S}# s.go «`,
+      `${S}"s.go «"`,
+    );
+    // Touching the name, the cursor is still an argument of the outer call.
+    check(null, `${S}puts s.go«`);
+  });
+});

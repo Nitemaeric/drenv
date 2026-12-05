@@ -1,3 +1,7 @@
+// The same specifier as ruby.ts, so both share one loaded module.
+// deno-lint-ignore no-import-prefix
+import { Parser, type Tree } from "npm:web-tree-sitter@0.25.3";
+
 import {
   constantPath,
   CORE_CLASSES,
@@ -117,9 +121,159 @@ const closedBefore = (call: Node, pos: Pos): boolean => {
     beforeOrAt(pos, close.endPosition.row, close.endPosition.column);
 };
 
+/** Stands in for the argument not typed yet. */
+const PENDING = "__drenv_pending";
+
+const offsetOf = (text: string, pos: Pos): number => {
+  let start = 0;
+  for (let line = 0; line < pos.line; line++) {
+    const next = text.indexOf("\n", start);
+    if (next < 0) return text.length;
+    start = next + 1;
+  }
+  return Math.min(text.length, start + pos.character);
+};
+
+const within = (node: Node | null, type: string): Node | null => {
+  for (let p = node; p; p = p.parent) if (p.type === type) return p;
+  return null;
+};
+
+/** The last token before the cursor, past blank space and, above the cursor's
+ * line, comments. Null when the cursor is in a comment. */
+const tokenBefore = (
+  tree: Tree,
+  text: string,
+  offset: number,
+): Node | null => {
+  const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
+  let end = offset;
+  while (true) {
+    end = text.slice(0, end).trimEnd().length;
+    if (end === 0) return null;
+    const leaf = tree.rootNode.descendantForIndex(end - 1, end);
+    const comment = within(leaf, "comment");
+    if (!comment) return leaf?.endIndex === end ? leaf : null;
+    if (comment.startIndex >= lineStart) return null;
+    end = comment.startIndex;
+  }
+};
+
+// One per grammar, to parse a buffer the workspace does not hold.
+const sideParsers = new WeakMap<Tree["language"], Parser>();
+
+const parseAside = (like: Tree, text: string): Tree | null => {
+  let parser = sideParsers.get(like.language);
+  if (!parser) {
+    parser = new Parser();
+    parser.setLanguage(like.language);
+    sideParsers.set(like.language, parser);
+  }
+  return parser.parse(text);
+};
+
+/** The signature of the paren-less call that `token`, just before the cursor,
+ * leaves waiting for an argument: a method name or `key:` and a space, or a
+ * comma. Ruby's grammar has no node for an argument not written yet (`s.go |`
+ * is a call with none, `go 1, |` leaves the comma outside), so the buffer is
+ * parsed again with a name at the cursor. */
+const pendingSignature = (
+  ctx: Ctx,
+  uri: string,
+  tree: Tree,
+  text: string,
+  token: Node,
+  pos: Pos,
+): unknown => {
+  const offset = offsetOf(text, pos);
+  const comma = token.type === ",";
+  const keyword = token.type === ":" && token.parent?.type === "pair";
+  const name = ["identifier", "constant", "super"].includes(token.type);
+  if (!comma && !keyword && !name) return null;
+  if (
+    !comma &&
+    (offset === token.endIndex || token.endPosition.row !== pos.line)
+  ) return null;
+  const after = text.slice(offset);
+  const space = /^[\p{L}\p{N}_]/u.test(after) ? " " : "";
+  const patched = parseAside(
+    tree,
+    text.slice(0, offset) + PENDING + space +
+      after,
+  );
+  if (!patched) return null;
+  try {
+    const stand = patched.rootNode.descendantForIndex(
+      offset,
+      offset + PENDING.length,
+    );
+    let list = stand?.text === PENDING ? stand.parent : null;
+    if (list?.type === "pair") list = list.parent;
+    const call = list?.type === "argument_list" ? list.parent : null;
+    if (call?.type !== "call" || list!.firstChild?.type === "(") return null;
+    const method = call.childForFieldName("method");
+    if (name) {
+      if (method?.startIndex !== token.startIndex) return null;
+      // `x = total ` reads a local. It is not waiting for an argument.
+      if (
+        !call.childForFieldName("receiver") &&
+        ctx.resolver.localsInScope(uri, pos).includes(token.text)
+      ) return null;
+    }
+    const help = signCall(ctx, uri, call, pos) as {
+      signatures: { parameters: { label: string }[] }[];
+    } | null;
+    const takes = help?.signatures[0]?.parameters.some((p) =>
+      !p.label.startsWith("&")
+    );
+    return takes ? help : null;
+  } finally {
+    patched.delete();
+  }
+};
+
+/** The paren-less call whose written arguments end at `token`: `go 1 |`. */
+const commandEndingAt = (token: Node): Node | null => {
+  for (let node: Node | null = token; node; node = node.parent) {
+    if (node.endIndex !== token.endIndex) return null;
+    if (
+      node.type === "argument_list" && node.firstChild?.type !== "(" &&
+      node.parent?.type === "call"
+    ) return node.parent;
+  }
+  return null;
+};
+
+/** What may follow the cursor when it waits for an argument of a paren-less
+ * call. Anything else (`total |- 1`) is not that. */
+const ENDS_ARGUMENT =
+  /^[ \t]*(?:$|\r|\n|#|;|[)\]}]|(?:if|unless|while|until|rescue|then)\b)/;
+
+/** Signature help for a paren-less call with the cursor past what is written:
+ * the tree puts the cursor outside such a call. */
+const commandSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
+  const tree = ctx.ws.fileTree(uri);
+  const text = ctx.ws.fileText(uri);
+  if (!tree || text === undefined) return null;
+  const offset = offsetOf(text, pos);
+  if (!ENDS_ARGUMENT.test(text.slice(offset))) return null;
+  const token = tokenBefore(tree, text, offset);
+  if (!token) return null;
+  const pending = pendingSignature(ctx, uri, tree, text, token, pos);
+  if (pending) return pending;
+  // Only blank space on this line separates the cursor from a written one.
+  if (offset === token.endIndex || token.endPosition.row !== pos.line) {
+    return null;
+  }
+  const call = commandEndingAt(token);
+  return call ? signCall(ctx, uri, call, pos) : null;
+};
+
 export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return null;
+  const command = commandSignature(ctx, uri, pos);
+  if (command) return command;
 
   const at = (column: number): Node | null =>
     tree.rootNode.descendantForPosition({
@@ -135,8 +289,11 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   if (owner) node = owner;
   // `f.go(1, 2)|` and the block after it are past that call.
   while (node && closedBefore(node, pos)) node = callFrom(node.parent);
-  if (!node) return null;
+  return node ? signCall(ctx, uri, node, pos) : null;
+};
 
+/** The signature of this call, with the parameter being typed at `pos`. */
+const signCall = (ctx: Ctx, uri: string, node: Node, pos: Pos): unknown => {
   const methodNode = node.childForFieldName("method");
   if (methodNode?.type === "super") {
     return superSignature(ctx, uri, node, pos);
@@ -228,7 +385,7 @@ const argumentsOf = (call: Node): { node: Node; index: number }[] => {
     const node = args!.child(i)!;
     if (node.type === ",") index++;
     else if (
-      node.isNamed &&
+      node.isNamed && node.text !== PENDING &&
       !["comment", "heredoc_body", "ERROR"].includes(node.type)
     ) out.push({ node, index });
   }
