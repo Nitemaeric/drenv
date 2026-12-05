@@ -774,6 +774,46 @@ describe("value constants", () => {
     assertStringIncludes(shown(ctx, at(src, "MAX", 6)), "Most kids.");
   });
 
+  it("finds a qualified constant in the named scope's ancestors", () => {
+    // Ruby: Game::Enemy::LIMIT -> 9 (from Player), UsesMix::MC -> 5 (from an
+    // include), Game::Enemy::Inner is Player's nested class.
+    const qsrc = [
+      "module Game", // 0
+      "  class Player", // 1
+      "    LIMIT = 9", // 2
+      "    class Inner; end", // 3
+      "  end", // 4
+      "  class Enemy < Player; end", // 5
+      "end", // 6
+      "module Mixc; MC = 5; end", // 7
+      "class UsesMix; include Mixc; end", // 8
+      "Game::Enemy::LIMIT", // 9
+      "UsesMix::MC", // 10
+      "Game::Enemy::Inner", // 11
+      "",
+    ].join("\n");
+    const ctx = ctxOf({ "qual.rb": qsrc });
+    for (
+      const [line, want, defLine] of [
+        [9, "**Game::Player::LIMIT**", 2],
+        [10, "**Mixc::MC**", 7],
+        [11, "**Game::Player::Inner**", 3],
+      ] as const
+    ) {
+      const pos = { line, character: qsrc.split("\n")[line].length - 1 };
+      assertStringIncludes(
+        (hover(ctx, uri("qual.rb"), pos) as { contents?: { value?: string } })
+          ?.contents?.value ?? "",
+        want,
+      );
+      assertEquals(
+        definition(ctx, uri("qual.rb"), pos).map((l) => l.range.start.line),
+        [defLine],
+        `line ${line}`,
+      );
+    }
+  });
+
   it("does not reach a nested constant from outside its namespace", () => {
     const ctx = ctxOf({ "consts.rb": src });
     assertEquals(definition(ctx, uri("consts.rb"), at(src, "MAX", 11)), []);

@@ -882,7 +882,8 @@ export class Resolver implements ConstResolver {
 
   /** Lexical scopes, then `ancestorsOf`'s ancestors (skipped when null, which
    * is how `ancestors` itself resolves mixins without recursing), then
-   * top-level. */
+   * top-level. A path `A::B` the index does not hold as written is `A`, then
+   * `B` in `A` or its ancestors (`#member`). */
   #lookupConst(
     path: string,
     scopes: readonly string[],
@@ -893,7 +894,8 @@ export class Resolver implements ConstResolver {
     // container (`Z::` + `::Game::Player`).
     if (path.startsWith("::")) {
       const abs = path.replace(/^::+/, "");
-      return abs && ns.has(abs) ? abs : null;
+      if (!abs) return null;
+      return ns.has(abs) ? abs : this.#qualified(abs, [""], null);
     }
     for (const scope of scopes) {
       const key = scope ? `${scope}::${path}` : path;
@@ -907,7 +909,49 @@ export class Resolver implements ConstResolver {
         if (ns.has(key)) return key;
       }
     }
-    return ns.has(path) ? path : null;
+    if (ns.has(path)) return path;
+    return this.#qualified(path, scopes, ancestorsOf);
+  }
+
+  /** Guards `#member` while it walks ancestors: building those can resolve a
+   * qualified mixin name, which must not walk them again. */
+  #inMember = false;
+
+  /** `A::B::C` segment by segment: `A` as a bare constant from here, then each
+   * next name in the one before it (`#member`). Null for a bare name. */
+  #qualified(
+    path: string,
+    scopes: readonly string[],
+    ancestorsOf: string | null,
+  ): string | null {
+    const parts = path.split("::");
+    if (parts.length < 2 || parts.some((p) => !p)) return null;
+    let cur = this.#lookupConst(parts[0]!, scopes, ancestorsOf);
+    for (let i = 1; cur && i < parts.length; i++) {
+      cur = this.#member(cur, parts[i]!);
+    }
+    return cur;
+  }
+
+  /** `scope::name`: defined in `scope`, else in its ancestors (a superclass
+   * or a mixin). Never top level: Ruby does not search `Object` (or what it
+   * mixes in) for a qualified constant, so `Foo::String` is a NameError. */
+  #member(scope: string, name: string): string | null {
+    const ns = this.namespaceIndex();
+    const direct = `${scope}::${name}`;
+    if (ns.has(direct)) return direct;
+    if (this.#inMember) return null;
+    this.#inMember = true;
+    try {
+      for (const anc of this.ancestors(scope)) {
+        if (anc === "Object") break;
+        const key = `${anc}::${name}`;
+        if (ns.has(key)) return key;
+      }
+    } finally {
+      this.#inMember = false;
+    }
+    return null;
   }
 
   resolveConst(

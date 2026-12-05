@@ -276,7 +276,9 @@ export class Resolver implements ConstResolver {
    * from the cref the indexer recorded at the class opening (`superclassCref`,
    * `cref`), so `class Game::Enemy < Player` is `::Player`, and `include X`
    * in `module A::B; class C` searches `A::B::C`, `A::B`, then `::X`, never
-   * `A::X`. */
+   * `A::X`. A path `A::B` the index does not hold as written is `A` from
+   * here, then `B` in `A` or its ancestors, stopping at `Object` (Ruby does
+   * not find a top-level constant through `Foo::`). */
   resolveConstName(
     path: string,
     container: string | readonly string[],

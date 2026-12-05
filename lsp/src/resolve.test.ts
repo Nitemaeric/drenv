@@ -290,6 +290,51 @@ describe("Resolver.resolveConstName / resolveConst", () => {
     assertEquals(resolver.resolveConst("Nope", "Game"), null);
   });
 
+  it("finds A::B in A's ancestors, never at top level", () => {
+    // Ruby 3.4: Game::Enemy::LIMIT -> 9, UsesMix::MC -> 5, Kid::Inner::DEEP
+    // -> 4, Plain::TOP / Plain::OBJ / Mixc::TOP -> NameError.
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Object; OBJ = 1; end",
+        "TOP = 2",
+        "module Game",
+        "  class Player; LIMIT = 9; end",
+        "  class Enemy < Player; end",
+        "end",
+        "module Mixc",
+        "  MC = 5",
+        "  class Inner; DEEP = 4; end",
+        "end",
+        "class UsesMix; include Mixc; end",
+        "class Plain < Object; end",
+        "class Pre; prepend Mixc; end",
+        // A mixin named through an inherited constant: building the
+        // ancestors resolves it, which must not walk them again.
+        "class Kid < UsesMix; include Kid::Inner; end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    const at = (path: string) => r.resolveConstName(path, [""]);
+    assertEquals(at("Game::Enemy::LIMIT"), "Game::Player::LIMIT");
+    assertEquals(at("::Game::Enemy::LIMIT"), "Game::Player::LIMIT");
+    assertEquals(at("UsesMix::MC"), "Mixc::MC");
+    assertEquals(at("UsesMix::Inner::DEEP"), "Mixc::Inner::DEEP");
+    assertEquals(at("Pre::MC"), "Mixc::MC");
+    assertEquals(at("Plain::OBJ"), null);
+    assertEquals(at("Plain::TOP"), null);
+    assertEquals(at("Mixc::TOP"), null);
+    assertEquals(at("Game::Enemy::Nope"), null);
+    // The head is a bare constant from where it is written.
+    assertEquals(
+      r.resolveConstName("Enemy::LIMIT", ["Game"]),
+      "Game::Player::LIMIT",
+    );
+    assertEquals(r.ancestors("Kid")[0], "Kid");
+  });
+
   it("resolveConst returns the matching Def", () => {
     const { resolver } = setup();
     const def = resolver.resolveConst("Entity", "Game::Player");
