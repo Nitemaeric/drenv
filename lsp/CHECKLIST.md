@@ -59,6 +59,8 @@ Show every method the engine or the project can actually reach.
 - [x] A dot completes wherever the expression sits: hash value, element,
       argument, keyword value, splat, interpolation, operand, block body, or
       ternary branch. `shipped`
+- [x] Space before the dot (`pl .`) and a leading-dot line continuing a chain
+      complete like `pl.`. `shipped`
 - [ ] `require` path completion. `out` — DragonRuby has no gem load path.
       Vendored libraries are indexed as source.
 - [ ] Ruby keyword snippets. `out` — the editor owns snippets. ruby-lsp and
@@ -104,13 +106,20 @@ Show every method the engine or the project can actually reach.
 - [x] Bare calls and `self.` calls: the method `self` reaches in the enclosing
       class chain, then a top-level def. `shipped`
 - [x] Help ends at the closing paren. An enclosing call takes over. `shipped`
+- [x] Without parentheses, help appears after the space that follows a method
+      name taking arguments, and follows the commas, on later lines too.
+      `shipped`
 - [x] An argument that is itself a call (`go(1, pl.foo`) keeps the outer
       signature until it opens its own arguments. `shipped`
 - [x] Keyword arguments highlight the parameter of that name, wherever written,
-      half-typed ones included; other keys go to `**`. `shipped`
-- [x] `@overload` picked by argument count when one variant fits. Past the last
-      comma, the variant must have room for the argument being typed. Zero or
-      several fits stay quiet. `shipped`
+      half-typed ones included; other keys go to `**`. Over an optional
+      positional, a word that starts a keyword and reads nothing is that
+      keyword. `shipped`
+- [x] `@overload` picked by the written or half-typed keyword names, then by
+      argument count when one variant fits. A positional argument rules out a
+      keyword variant with no place for it. Past the last comma, the variant
+      must have room for the argument being typed. Zero or several fits stay
+      quiet. `shipped`
 
 ## Navigation
 
@@ -239,9 +248,9 @@ In:
   like any other constant.
 - `@!method` and `@!attribute` become definitions: completion, hover, and
   definition.
-- `@overload` supplies signature help when the argument count selects one
-  variant. A cursor past the last comma counts the argument being typed. When no
-  single variant is selected, signature help stays quiet.
+- `@overload` supplies signature help when the keyword names or the argument
+  count select one variant. A cursor past the last comma counts the argument
+  being typed. When no single variant is selected, signature help stays quiet.
 - A method with no `@param` or `@return` inherits them from the nearest ancestor
   method of the same name and the same singleton bit.
 - `Factory.` lists singleton methods (own, inherited, `extend`). `class << self`

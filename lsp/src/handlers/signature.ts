@@ -1,3 +1,7 @@
+// The same specifier as ruby.ts, so both share one loaded module.
+// deno-lint-ignore no-import-prefix
+import { Parser, type Tree } from "npm:web-tree-sitter@0.25.3";
+
 import {
   constantPath,
   CORE_CLASSES,
@@ -117,9 +121,159 @@ const closedBefore = (call: Node, pos: Pos): boolean => {
     beforeOrAt(pos, close.endPosition.row, close.endPosition.column);
 };
 
+/** Stands in for the argument not typed yet. */
+const PENDING = "__drenv_pending";
+
+const offsetOf = (text: string, pos: Pos): number => {
+  let start = 0;
+  for (let line = 0; line < pos.line; line++) {
+    const next = text.indexOf("\n", start);
+    if (next < 0) return text.length;
+    start = next + 1;
+  }
+  return Math.min(text.length, start + pos.character);
+};
+
+const within = (node: Node | null, type: string): Node | null => {
+  for (let p = node; p; p = p.parent) if (p.type === type) return p;
+  return null;
+};
+
+/** The last token before the cursor, past blank space and, above the cursor's
+ * line, comments. Null when the cursor is in a comment. */
+const tokenBefore = (
+  tree: Tree,
+  text: string,
+  offset: number,
+): Node | null => {
+  const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
+  let end = offset;
+  while (true) {
+    end = text.slice(0, end).trimEnd().length;
+    if (end === 0) return null;
+    const leaf = tree.rootNode.descendantForIndex(end - 1, end);
+    const comment = within(leaf, "comment");
+    if (!comment) return leaf?.endIndex === end ? leaf : null;
+    if (comment.startIndex >= lineStart) return null;
+    end = comment.startIndex;
+  }
+};
+
+// One per grammar, to parse a buffer the workspace does not hold.
+const sideParsers = new WeakMap<Tree["language"], Parser>();
+
+const parseAside = (like: Tree, text: string): Tree | null => {
+  let parser = sideParsers.get(like.language);
+  if (!parser) {
+    parser = new Parser();
+    parser.setLanguage(like.language);
+    sideParsers.set(like.language, parser);
+  }
+  return parser.parse(text);
+};
+
+/** The signature of the paren-less call that `token`, just before the cursor,
+ * leaves waiting for an argument: a method name or `key:` and a space, or a
+ * comma. Ruby's grammar has no node for an argument not written yet (`s.go |`
+ * is a call with none, `go 1, |` leaves the comma outside), so the buffer is
+ * parsed again with a name at the cursor. */
+const pendingSignature = (
+  ctx: Ctx,
+  uri: string,
+  tree: Tree,
+  text: string,
+  token: Node,
+  pos: Pos,
+): unknown => {
+  const offset = offsetOf(text, pos);
+  const comma = token.type === ",";
+  const keyword = token.type === ":" && token.parent?.type === "pair";
+  const name = ["identifier", "constant", "super"].includes(token.type);
+  if (!comma && !keyword && !name) return null;
+  if (
+    !comma &&
+    (offset === token.endIndex || token.endPosition.row !== pos.line)
+  ) return null;
+  const after = text.slice(offset);
+  const space = /^[\p{L}\p{N}_]/u.test(after) ? " " : "";
+  const patched = parseAside(
+    tree,
+    text.slice(0, offset) + PENDING + space +
+      after,
+  );
+  if (!patched) return null;
+  try {
+    const stand = patched.rootNode.descendantForIndex(
+      offset,
+      offset + PENDING.length,
+    );
+    let list = stand?.text === PENDING ? stand.parent : null;
+    if (list?.type === "pair") list = list.parent;
+    const call = list?.type === "argument_list" ? list.parent : null;
+    if (call?.type !== "call" || list!.firstChild?.type === "(") return null;
+    const method = call.childForFieldName("method");
+    if (name) {
+      if (method?.startIndex !== token.startIndex) return null;
+      // `x = total ` reads a local. It is not waiting for an argument.
+      if (
+        !call.childForFieldName("receiver") &&
+        ctx.resolver.localsInScope(uri, pos).includes(token.text)
+      ) return null;
+    }
+    const help = signCall(ctx, uri, call, pos) as {
+      signatures: { parameters: { label: string }[] }[];
+    } | null;
+    const takes = help?.signatures[0]?.parameters.some((p) =>
+      !p.label.startsWith("&")
+    );
+    return takes ? help : null;
+  } finally {
+    patched.delete();
+  }
+};
+
+/** The paren-less call whose written arguments end at `token`: `go 1 |`. */
+const commandEndingAt = (token: Node): Node | null => {
+  for (let node: Node | null = token; node; node = node.parent) {
+    if (node.endIndex !== token.endIndex) return null;
+    if (
+      node.type === "argument_list" && node.firstChild?.type !== "(" &&
+      node.parent?.type === "call"
+    ) return node.parent;
+  }
+  return null;
+};
+
+/** What may follow the cursor when it waits for an argument of a paren-less
+ * call. Anything else (`total |- 1`) is not that. */
+const ENDS_ARGUMENT =
+  /^[ \t]*(?:$|\r|\n|#|;|[)\]}]|(?:if|unless|while|until|rescue|then)\b)/;
+
+/** Signature help for a paren-less call with the cursor past what is written:
+ * the tree puts the cursor outside such a call. */
+const commandSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
+  const tree = ctx.ws.fileTree(uri);
+  const text = ctx.ws.fileText(uri);
+  if (!tree || text === undefined) return null;
+  const offset = offsetOf(text, pos);
+  if (!ENDS_ARGUMENT.test(text.slice(offset))) return null;
+  const token = tokenBefore(tree, text, offset);
+  if (!token) return null;
+  const pending = pendingSignature(ctx, uri, tree, text, token, pos);
+  if (pending) return pending;
+  // Only blank space on this line separates the cursor from a written one.
+  if (offset === token.endIndex || token.endPosition.row !== pos.line) {
+    return null;
+  }
+  const call = commandEndingAt(token);
+  return call ? signCall(ctx, uri, call, pos) : null;
+};
+
 export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return null;
+  const command = commandSignature(ctx, uri, pos);
+  if (command) return command;
 
   const at = (column: number): Node | null =>
     tree.rootNode.descendantForPosition({
@@ -135,8 +289,11 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   if (owner) node = owner;
   // `f.go(1, 2)|` and the block after it are past that call.
   while (node && closedBefore(node, pos)) node = callFrom(node.parent);
-  if (!node) return null;
+  return node ? signCall(ctx, uri, node, pos) : null;
+};
 
+/** The signature of this call, with the parameter being typed at `pos`. */
+const signCall = (ctx: Ctx, uri: string, node: Node, pos: Pos): unknown => {
   const methodNode = node.childForFieldName("method");
   if (methodNode?.type === "super") {
     return superSignature(ctx, uri, node, pos);
@@ -149,7 +306,7 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   // `go(1, |)` is a call on `self`. The engine has no receiver-less entry.
   if (!receiverNode || !receiver) {
     const def = selfMethod(ctx, uri, node, method);
-    return def ? renderUser(ctx, def, node, pos, method, true) : null;
+    return def ? renderUser(ctx, uri, def, node, pos, method, true) : null;
   }
   // Cursor on `mp` in `unit.mp=(1)` signs the writer. Cursor on `=` is outside
   // the method token, so it may still see the reader.
@@ -188,6 +345,7 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
       entry.params.map((p) => p.label),
       node,
       pos,
+      reads(ctx, uri, pos),
     );
     return {
       signatures: [{
@@ -228,7 +386,7 @@ const argumentsOf = (call: Node): { node: Node; index: number }[] => {
     const node = args!.child(i)!;
     if (node.type === ",") index++;
     else if (
-      node.isNamed &&
+      node.isNamed && node.text !== PENDING &&
       !["comment", "heredoc_body", "ERROR"].includes(node.type)
     ) out.push({ node, index });
   }
@@ -274,25 +432,57 @@ const paramKind = (label: string): ParamKind => {
     : "positional";
 };
 
-/** The parameter for the argument at the cursor. A keyword goes to the
- * parameter of that name wherever it is written, else to `**`. Positional
- * arguments count commas, and a `*` parameter takes all from its place on.
- * With no keyword parameters, trailing `k: v` pairs are one positional
- * hash. */
-const activeParameter = (
-  labels: string[],
-  call: Node,
-  pos: Pos,
-): number => {
-  const typed = typedIndex(call, pos);
-  const clamp = (i: number) => Math.max(0, Math.min(i, labels.length - 1));
-  const kinds = labels.map(paramKind);
+/** True when a bare word at the cursor already reads something here: a local,
+ * a method on `self` or at top level, or an `attr_gtk` reader. */
+const reads = (ctx: Ctx, uri: string, pos: Pos) => (word: Node): boolean =>
+  ctx.resolver.localsInScope(uri, pos).includes(word.text) ||
+  !!selfMethod(ctx, uri, word, word.text) ||
+  !!ctx.ws.defs.get(word.text)?.some((d) =>
+    d.kind === "method" && !d.container && !d.singleton
+  ) ||
+  !!engineChain(ctx, uri, word);
+
+/** The parameters positional arguments fill, and the one the `n`th (from 0)
+ * goes to, if any. */
+const positionalSlot = (kinds: ParamKind[], n: number): number | undefined => {
   const slots = kinds.flatMap((k, i) =>
     k === "positional" || k === "rest" ? [i] : []
   );
   const rest = slots.findIndex((i) => kinds[i] === "rest");
-  const positional = (n: number): number | undefined =>
-    slots[rest >= 0 ? Math.min(n, rest) : n];
+  return slots[rest >= 0 ? Math.min(n, rest) : n];
+};
+
+/** The word the cursor is in or touching, standing as a whole argument: a
+ * keyword half typed, or an expression. */
+const wordAt = (call: Node, pos: Pos): Node | undefined => {
+  const current = argumentAt(call, pos);
+  return current?.type === "identifier" &&
+      current.endPosition.row === pos.line &&
+      pos.character <= current.endPosition.column
+    ? current
+    : undefined;
+};
+
+/** True when a positional argument may be left out here for a keyword. */
+const skippable = (labels: string[], slot: number): boolean =>
+  paramKind(labels[slot]!) === "rest" || labels[slot]!.includes("=");
+
+/** The parameter for the argument at the cursor. A keyword goes to the
+ * parameter of that name wherever it is written, else to `**`. Positional
+ * arguments count commas, and a `*` parameter takes all from its place on.
+ * With no keyword parameters, trailing `k: v` pairs are one positional
+ * hash. A word being typed where the positional may be left out is a keyword
+ * it starts, unless `known` says the word reads something. */
+const activeParameter = (
+  labels: string[],
+  call: Node,
+  pos: Pos,
+  known: (word: Node) => boolean,
+): number => {
+  const typed = typedIndex(call, pos);
+  const clamp = (i: number) => Math.max(0, Math.min(i, labels.length - 1));
+  const kinds = labels.map(paramKind);
+  const positional = (n: number) => positionalSlot(kinds, n);
 
   const current = argumentAt(call, pos);
   if (current?.type === "block_argument" && kinds.includes("block")) {
@@ -331,7 +521,11 @@ const activeParameter = (
   // Nothing positional may follow a keyword.
   if (firstHash === undefined || firstHash >= typed) {
     const slot = positional(typed);
-    if (slot !== undefined) return slot;
+    if (slot !== undefined) {
+      const word = skippable(labels, slot) ? wordAt(call, pos) : undefined;
+      const keyword = word ? startingWith(word.text) : undefined;
+      return keyword !== undefined && !known(word!) ? keyword : slot;
+    }
   }
   // `go(1, spe|)` is a keyword half typed; after a comma, the next one due.
   if (current?.type === "identifier") {
@@ -409,22 +603,101 @@ const argumentCounts = (sig: YardSig, call: Node, pos: Pos) => {
   };
 };
 
+/** True when the word the cursor is on reads nothing and starts a keyword of
+ * this overload, where a keyword may be written. */
+const beginsKeyword = (
+  sig: YardSig,
+  call: Node,
+  pos: Pos,
+  known: (word: Node) => boolean,
+): boolean => {
+  const word = wordAt(call, pos);
+  if (!word || known(word)) return false;
+  const labels = sig.params.map((p) => p.label);
+  const slot = positionalSlot(labels.map(paramKind), typedIndex(call, pos));
+  if (slot !== undefined && !skippable(labels, slot)) return false;
+  const written = argumentsOf(call).flatMap((a) => keywordOf(a.node) ?? []);
+  return declaredKeywords(sig).some((k) =>
+    k.startsWith(word.text) && !written.includes(k)
+  );
+};
+
+const declaredKeywords = (sig: YardSig): string[] =>
+  sig.params.flatMap((p) =>
+    paramKind(p.label) === "keyword"
+      ? [p.label.slice(0, p.label.indexOf(":"))]
+      : []
+  );
+
+/** False when an overload with keywords has no parameter for one of the
+ * positional arguments written: `move(1, |)` is not `move(point:, speed:)`. */
+const takesPositionals = (
+  sig: YardSig,
+  call: Node,
+  pos: Pos,
+  known: (word: Node) => boolean,
+): boolean => {
+  const kinds = sig.params.map((p) => paramKind(p.label));
+  if (!kinds.includes("keyword") && !kinds.includes("keyrest")) return true;
+  const half = beginsKeyword(sig, call, pos, known) ? wordAt(call, pos) : null;
+  return argumentsOf(call).every(({ node, index }) =>
+    isHashArgument(node) || node.id === half?.id ||
+    node.type === "block_argument" || node.type === "splat_argument" ||
+    positionalSlot(kinds, index) !== undefined
+  );
+};
+
+/** The overloads the written keywords point to: those declaring every name,
+ * else those whose `**` takes the rest, else none. A half-typed keyword counts
+ * as one. */
+const namedBy = (
+  overloads: YardSig[],
+  call: Node,
+  pos: Pos,
+  known: (word: Node) => boolean,
+): YardSig[] => {
+  const names = argumentsOf(call).flatMap((a) => keywordOf(a.node) ?? []);
+  const begun = overloads.filter((sig) => beginsKeyword(sig, call, pos, known));
+  if (!names.length) return begun;
+  const pool = begun.length ? begun : overloads;
+  const all = pool.filter((sig) =>
+    names.every((n) => declaredKeywords(sig).includes(n))
+  );
+  if (all.length) return all;
+  const open = pool.filter((sig) =>
+    sig.params.some((p) => paramKind(p.label) === "keyrest")
+  );
+  return open.length ? open : begun;
+};
+
 /** The overload for the argument being typed. `move(1, |)` is typing a second
  * argument, so `move(point)` is out even though one argument is written. A
  * cursor past the last comma needs an overload with room for one more: when
  * exactly one has it, that is the one. Otherwise the written arguments
- * decide, among the overloads with room. Zero or several stay quiet. */
+ * decide, among the overloads with room. Zero or several stay quiet. Before
+ * that, a keyword overload with no place for a positional argument written is
+ * out, and one overload the written keywords point to is the one. */
 const pickOverload = (
   overloads: YardSig[],
   call: Node,
   pos: Pos,
+  known: (word: Node) => boolean,
 ): YardSig | null => {
-  const room = overloads.map((sig) => {
+  const able = overloads.filter((sig) =>
+    takesPositionals(sig, call, pos, known)
+  );
+  const named = namedBy(able.length ? able : overloads, call, pos, known);
+  if (named.length === 1) return named[0]!;
+  const pool = named.length ? named : able.length ? able : overloads;
+  const room = pool.map((sig) => {
     const { written, typed } = argumentCounts(sig, call, pos);
     const more = typed >= written && typed > 0;
     return { sig, written, more, needed: more ? typed + 1 : written };
   }).filter((o) => holds(o.sig, o.needed));
-  if (room.length === 1 && room[0]!.more) return room[0]!.sig;
+  // Alone with room: for the argument being typed, or because the others
+  // cannot take a positional argument written here.
+  const narrowed = able.length < overloads.length;
+  if (room.length === 1 && (room[0]!.more || narrowed)) return room[0]!.sig;
   const fit = room.filter((o) => fits(o.sig, o.written));
   return fit.length === 1 ? fit[0]!.sig : null;
 };
@@ -437,6 +710,7 @@ const pieceOf = (
 
 const renderUser = (
   ctx: Ctx,
+  uri: string,
   target: Def,
   call: Node,
   pos: Pos,
@@ -450,7 +724,7 @@ const renderUser = (
   let written: string[];
   let ret: string | undefined;
   if (overloads.length) {
-    const sig = pickOverload(overloads, call, pos);
+    const sig = pickOverload(overloads, call, pos, reads(ctx, uri, pos));
     if (!sig) return null;
     pieces = sig.params.map((p) => pieceOf(p.name, p.label, p.type));
     written = sig.params.map((p) => p.label);
@@ -467,7 +741,7 @@ const renderUser = (
     if (requireTypes && !typed) return null;
   }
 
-  const active = activeParameter(written, call, pos);
+  const active = activeParameter(written, call, pos, reads(ctx, uri, pos));
   const arrow = ret ? ` → ${formatType(ret)}` : "";
   const doc = target.doc
     ? {
@@ -504,7 +778,7 @@ const superSignature = (
   );
   if (!def) return null;
   // `super` forwards to the method we're in, typed or not.
-  return renderUser(ctx, def, call, pos, "super", false);
+  return renderUser(ctx, uri, def, call, pos, "super", false);
 };
 
 const userSignature = (
@@ -540,5 +814,5 @@ const userSignature = (
     if (new Set(found).size === 1) def = found[0];
   }
   if (!def) return null;
-  return renderUser(ctx, def, call, pos, `${receiver}.${method}`, true);
+  return renderUser(ctx, uri, def, call, pos, `${receiver}.${method}`, true);
 };

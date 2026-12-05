@@ -6,7 +6,7 @@ import {
   selfKind,
   unwrapParens,
 } from "../resolve.ts";
-import type { Node } from "../ruby.ts";
+import type { Node, Tree } from "../ruby.ts";
 import type { Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
 import { engineChain, ownStatement } from "./engine-receiver.ts";
@@ -139,6 +139,9 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     return [];
   }
 
+  // After a dot with nothing before it (a blank line ends the statement).
+  if (AFTER_DOT.test(prefix)) return [];
+
   // Bare identifier (no receiver): only what Ruby could actually reach here —
   // locals in scope, methods on `self` (the enclosing class chain) or defined
   // at top level, and constants. NOT every method name in the workspace: a
@@ -211,6 +214,41 @@ const bindsToDot = (child: Node, parent: Node): boolean => {
   return child.type === "block" || child.type === "do_block";
 };
 
+/** A completion dot and the part of the method name typed after it. */
+const AFTER_DOT = /(?:&\.|\.)\s*[\p{L}\p{N}_?!]*$/u;
+
+/** Anonymous tokens an expression can end with. */
+const CLOSER = /^(?:[)\]}"'`/]|end)$/;
+
+/** The last token of the receiver of a dot at `row`, `column`. Ruby lets blank
+ * space come between them, and, before a dot that starts its line, the line
+ * above and any comment lines. A blank line ends the statement. Space follows
+ * only what ends an expression: `x = .` has no receiver. */
+const receiverTail = (
+  tree: Tree,
+  lines: string[],
+  row: number,
+  column: number,
+): { node: Node; row: number; column: number } | null => {
+  const at = (r: number, c: number) =>
+    tree.rootNode.descendantForPosition({ row: r, column: c });
+  let line = row;
+  let end = lines[row]!.slice(0, column).trimEnd().length;
+  while (end === 0) {
+    const above = lines[--line]?.trimEnd();
+    if (!above) return null;
+    const last = at(line, above.length - 1);
+    end = last?.type === "comment"
+      ? above.slice(0, last.startPosition.column).trimEnd().length
+      : above.length;
+  }
+  const node = at(line, end - 1);
+  if (!node) return null;
+  const spaced = line !== row || end !== column;
+  if (spaced && !node.isNamed && !CLOSER.test(node.type)) return null;
+  return { node, row: line, column: end };
+};
+
 // The receiver expression immediately before the completion dot. Returns the
 // full call node for a chained receiver (`camera.ui`), else the identifier/ivar.
 const receiverNode = (
@@ -221,14 +259,14 @@ const receiverNode = (
 ): Node | null => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return null;
-  const dot = prefix.match(/(?:&\.|\.)\s*[\p{L}\p{N}_?!]*$/u);
+  const dot = prefix.match(AFTER_DOT);
   if (!dot) return null;
   const dotCol = pos.character - dot[0].length;
   if (dotCol < 0) return null;
 
-  // A receiver on the previous line (`<<EOF` / `EOF` / `.each`) does not end
-  // on this line. The call that owns the method after this dot does.
-  if (dotCol === 0) {
+  // A receiver on an earlier line (`<<EOF` / `EOF` / `.each`) need not end
+  // just above. The call that owns the method after this dot has it.
+  if (!prefix.slice(0, dotCol).trim()) {
     let call: Node | null = tree.rootNode.descendantForPosition({
       row: pos.line,
       column: pos.character,
@@ -248,23 +286,22 @@ const receiverNode = (
       }
       call = call.parent;
     }
-    return null;
   }
 
-  let node: Node | null = tree.rootNode.descendantForPosition({
-    row: pos.line,
-    column: dotCol - 1,
-  });
+  const lines = (ctx.ws.fileText(uri) ?? "").split("\n");
+  const tail = receiverTail(tree, lines, pos.line, dotCol);
+  if (!tail) return null;
+  let node = tail.node;
   // Climb to the whole receiver when it ends exactly at the dot
   // (`camera.ui.` → the call, `%w[a].` → the array, `(Klass).` → the parens).
   // The completion call itself ends after the dot, so it is not climbed. Nor
   // is anything looser than the dot: a blanked or unparsed dot (`{ a: k. }`)
   // leaves the pair, splat or brace block around `k` ending here too.
   while (
-    node?.parent &&
+    node.parent &&
     bindsToDot(node, node.parent) &&
-    node.parent.endPosition.row === pos.line &&
-    node.parent.endPosition.column === dotCol
+    node.parent.endPosition.row === tail.row &&
+    node.parent.endPosition.column === tail.column
   ) {
     node = node.parent;
   }

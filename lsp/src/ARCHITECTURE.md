@@ -525,7 +525,10 @@ perf hints are all version-independent and keep firing with an empty engine.
   keys, with an `mruby` label fallback), workspace fallback with unambiguous
   docs. The receiver before a dot is climbed only through what binds as tightly
   as the dot (closing token, chain link, constant path), so a pair, splat or
-  operator around it is never taken.
+  operator around it is never taken. Space may come between the receiver and the
+  dot, and a dot that starts its line continues the line above (past comment
+  lines, not a blank one); space only follows what ends an expression, and a dot
+  with no receiver completes nothing.
 - `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api (only when the word
   is the method of a call whose receiver `engineChain` accepts, unless the
   project redefines that method on the engine module: then the project's def,
@@ -556,8 +559,16 @@ perf hints are all version-independent and keep firing with an empty engine.
   receiver-less call and `self.x` resolve like a call on `self` (enclosing class
   chain on the instance or singleton side, then a top-level def). The active
   argument is the one after the last comma before the cursor; a keyword, also
-  half typed, goes to the parameter of that name, else to `**`. An `@overload`
-  is chosen for the argument being typed, not only the ones written.
+  half typed, goes to the parameter of that name, else to `**`; so does a bare
+  word starting a keyword where the positional is optional, if it reads no local
+  or method. An `@overload` is chosen for the argument being typed, not only the
+  ones written, after the keyword names and positional arguments have narrowed
+  the choice. A paren-less call has no node for an argument not written yet, so
+  after a name or `key:` and a space, or after a comma, the buffer is parsed
+  again aside with a placeholder at the cursor and that call is signed if it
+  takes arguments; a local, or an operator after the cursor, is not such a call.
+  A space after a written argument keeps the paren-less call it ends. The server
+  lists a space as a signature help trigger for this.
 - `diagnostics.ts`: `diagnostics(ctx, uri): unknown[]` — syntax errors,
   validity, arity, kwargs, duck shapes, perf hints. Validity/arity/kwargs/shape
   fire only when both `engine.validityReceivers.has(recv)` AND `engine.api` has

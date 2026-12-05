@@ -911,3 +911,243 @@ describe("signatureHelp — calls on self, closed calls, overloads", () => {
     );
   });
 });
+
+let marked = 0;
+
+/** `help(source)` at the `«` in it, as `label @index`. */
+const helpAt = (source: string): string | null => {
+  const before = source.slice(0, source.indexOf("«")).split("\n");
+  const uri = `file:///test/marked${marked++}.rb`;
+  ctx.ws.indexFile(uri, source.replace("«", ""));
+  const help: Sig = signatureHelp(ctx, uri, {
+    line: before.length - 1,
+    character: before.at(-1)!.length,
+  });
+  ctx.ws.removeFile(uri);
+  return help ? `${help.signatures[0].label} @${help.activeParameter}` : null;
+};
+
+describe("signature help without parentheses", () => {
+  const sig = (body: string) =>
+    helpAt([
+      "class Ship",
+      "  # @param x [Integer]",
+      "  # @param y [Integer]",
+      "  def go(x, y = 1, speed: 2); end",
+      "  # @return [Integer]",
+      "  def size; end",
+      "end",
+      "# @param a [Integer]",
+      "# @param b [Integer]",
+      "def go(a, b); end",
+      body,
+    ].join("\n"));
+  const ship = "s.go(x: Integer, y: Integer, speed: 2)";
+  const top = "go(a: Integer, b: Integer)";
+  const check = (expected: string | null, ...bodies: string[]) => {
+    for (const body of bodies) assertEquals(sig(body), expected, body);
+  };
+  const S = "s = Ship.new\n";
+
+  it("appears after the space that follows the method name", () => {
+    check(
+      `${ship} @0`,
+      `${S}s.go «`,
+      `${S}s&.go «`,
+      `${S}x = s.go «`,
+      `${S}puts s.go «`,
+      `${S}s.go « if true`,
+      `${S}s.go «# note`,
+      `${S}s.go «\ngo(1, 2)`,
+    );
+    check(`${top} @0`, "go «", "if go «\nend", "def f\n  go «\nend\n");
+  });
+
+  it("follows a written argument, commas and keywords", () => {
+    check(`${ship} @0`, `${S}s.go 1 «`, `${S}puts s.go 1 «`);
+    check(
+      `${ship} @1`,
+      `${S}s.go 1,«`,
+      `${S}s.go 1, «`,
+      `${S}puts s.go 1, «`,
+      `${S}s.go 1,\n  «\nputs 2`,
+      `${S}s.go 1, # c\n  «`,
+      "def f\n  s = Ship.new\n  s.go 1, «\nend\n",
+    );
+    check(
+      `${ship} @2`,
+      `${S}s.go speed: «`,
+      `${S}s.go speed: 2 «`,
+      `${S}s.go 1, speed: 2, «`,
+    );
+    check(
+      `${top} @1`,
+      "go 1, «",
+      "x = go 1, «",
+      "[go 1, «]",
+      "def f\n  go 1, «\nend\n",
+    );
+  });
+
+  it("keeps the enclosing class when the comma swallows its `end`", () => {
+    const body = (line: string) =>
+      [
+        "class A",
+        "  # @param n [Integer]",
+        "  def m(n, k); end",
+        "  def f",
+        `    ${line}`,
+        "  end",
+        "end",
+        "",
+      ].join("\n");
+    check("m(n: Integer, k) @0", body("m «"));
+    check("m(n: Integer, k) @1", body("m 1, «"));
+    check("self.m(n: Integer, k) @1", body("self.m 1, «"));
+  });
+
+  it("stays quiet for a local, an operator and a finished line", () => {
+    check(
+      null,
+      "total = 1\nx = total «",
+      "def f(go)\n  x = go «\nend\n",
+      `${S}a = s «`,
+      "go - «",
+      "go «- 2",
+      "go = «",
+      "go, «",
+      "def go «",
+      "def f(go, «)",
+      `${S}s.size «`,
+      `${S}s.go\n«`,
+      `${S}s.go 1\n«`,
+      `${S}s.go(1) «`,
+      `${S}s.go 1, # c «`,
+      `${S}# s.go «`,
+      `${S}"s.go «"`,
+    );
+    // Touching the name, the cursor is still an argument of the outer call.
+    check(null, `${S}puts s.go«`);
+  });
+});
+
+describe("signature help for a half-typed keyword", () => {
+  const sig = (body: string) =>
+    helpAt([
+      "class Ship",
+      "  attr_reader :spare",
+      "  # @param x [Integer]",
+      "  # @param y [Integer]",
+      "  def go(x, y = 1, speed: 2, spare_part: 3); end",
+      "  # @param more [Integer]",
+      "  def many(*more, last: 1); end",
+      body,
+    ].join("\n"));
+  const go = "go(x: Integer, y: Integer, speed: 2, spare_part: 3)";
+  const outside = (index: number, ...lines: string[]) => {
+    for (const line of lines) {
+      const body = `end\ns = Ship.new\n${line}`;
+      assertEquals(sig(body), `s.${go} @${index}`, line);
+    }
+  };
+  const inside = (index: number, ...lines: string[]) => {
+    for (const line of lines) {
+      const body = `  def run\n    ${line}\n  end\nend`;
+      assertEquals(sig(body), `${go} @${index}`, line);
+    }
+  };
+
+  it("skips an optional positional for a word starting a keyword", () => {
+    outside(2, "s.go(1, spe«)", "s.go(1, s«pe)", "s.go(1, speed«)");
+    outside(2, "s.go 1, spee«");
+    outside(3, "s.go(1, spare_«)");
+    inside(2, "go(1, spe«)");
+    assertEquals(
+      sig("end\nShip.new.many(1, la«)"),
+      "Ship.new.many(more: Integer, last: 1) @1",
+    );
+  });
+
+  it("keeps the positional for a word that is something else", () => {
+    outside(1, "s.go(1, other«)", "s.go(1, spe + 1«)", "s.go(1, spe «)");
+    // A local, a method on `self`, a top-level def, and a required slot.
+    outside(1, "spe = 2\ns.go(1, spe«)", "def spee; end\ns.go(1, spee«)");
+    inside(1, "go(1, spare«)");
+    inside(1, "speed = 4\n    go(1, speed«)");
+    outside(0, "s.go(spe«)");
+  });
+});
+
+describe("signature help for overloads told apart by keywords", () => {
+  const sig = (line: string) =>
+    helpAt([
+      "class Sprite",
+      "  # @overload move(x, y)",
+      "  #   @param x [Integer]",
+      "  #   @param y [Integer]",
+      "  # @overload move(point:, speed:)",
+      "  #   @param point [Hash]",
+      "  #   @param speed [Integer]",
+      "  def move(*args, **opts); end",
+      "  # @overload turn(by:)",
+      "  #   @param by [Integer]",
+      "  # @overload turn(by:, ease:)",
+      "  #   @param by [Integer]",
+      "  #   @param ease [Symbol]",
+      "  # @overload turn(to:, **rest)",
+      "  #   @param to [Integer]",
+      "  def turn(**opts); end",
+      "end",
+      "s = Sprite.new",
+      line,
+    ].join("\n"));
+  const kw = "s.move(point: Hash, speed: Integer)";
+
+  it("picks the overload that has the written keywords", () => {
+    assertEquals(sig("s.move(point: p«)"), `${kw} @0`);
+    assertEquals(sig("s.move(point: p, «)"), `${kw} @1`);
+    assertEquals(sig("s.move(speed: 1«)"), `${kw} @1`);
+    assertEquals(sig("s.move point: p, «"), `${kw} @1`);
+    assertEquals(sig("s.move speed: «"), `${kw} @1`);
+    assertEquals(
+      sig("s.turn(ease: :in«)"),
+      "s.turn(by: Integer, ease: Symbol) @1",
+    );
+    // `**` takes a name none declares beside the written one.
+    assertEquals(
+      sig("s.turn(to: 1, far: 2«)"),
+      "s.turn(to: Integer, **rest) @1",
+    );
+  });
+
+  it("picks the overload a half-typed keyword starts", () => {
+    assertEquals(sig("s.move(spe«)"), `${kw} @1`);
+    assertEquals(sig("s.move(point: p, spe«)"), `${kw} @1`);
+    assertEquals(sig("s.move spe«"), `${kw} @1`);
+    // A local is a positional argument.
+    assertEquals(
+      sig("spe = 1\ns.move(1, spe«)"),
+      "s.move(x: Integer, y: Integer) @1",
+    );
+  });
+
+  it("falls back to the count when the keywords do not settle it", () => {
+    // Both `by:` overloads hold one argument; only one fits it.
+    assertEquals(sig("s.turn(by: 1«)"), "s.turn(by: Integer) @0");
+    assertEquals(
+      sig("s.turn(by: 1, «)"),
+      "s.turn(by: Integer, ease: Symbol) @1",
+    );
+    assertEquals(sig("s.move(nope: 1, «)"), null);
+  });
+
+  it("leaves out a keyword overload for a positional argument", () => {
+    const xy = "s.move(x: Integer, y: Integer)";
+    assertEquals(sig("s.move(1«)"), `${xy} @0`);
+    assertEquals(sig("s.move(1, «)"), `${xy} @1`);
+    assertEquals(sig("s.move 1, 2«"), `${xy} @1`);
+    // Ruby makes the pair a hash for `y`.
+    assertEquals(sig("s.move(1, point: p«)"), `${xy} @1`);
+    assertEquals(sig("s.move(1, 2, 3«)"), null);
+  });
+});

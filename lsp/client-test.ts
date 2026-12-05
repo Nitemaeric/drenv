@@ -221,6 +221,10 @@ const init: any = await request("initialize", {
   capabilities: {},
 });
 check("initialize", !!init?.capabilities?.completionProvider);
+check(
+  "initialize: a space asks for signature help (paren-less calls)",
+  init?.capabilities?.signatureHelpProvider?.triggerCharacters?.includes(" "),
+);
 
 await notify("initialized", {});
 await notify("textDocument/didOpen", {
