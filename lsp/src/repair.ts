@@ -29,6 +29,18 @@ export type Segment = { first: number; last: number };
 export type Skeleton = {
   segments: Segment[];
   headers: { line: number; character: number }[];
+  /** Header lines that are whole only with this fix. Its positions count
+   * from `character`, where the line's code starts. */
+  mended: { line: number; character: number; fix: Fix }[];
+  /** Text after the `end` of a structural line: nothing belongs there. */
+  trailing: { line: number; start: number; end: number }[];
+};
+
+const NOTHING: Skeleton = {
+  segments: [],
+  headers: [],
+  mended: [],
+  trailing: [],
 };
 
 /** A segment's lines as they should be parsed, and what was changed. Lines
@@ -120,7 +132,7 @@ const repairWeight = (tree: Tree, root = tree.rootNode): number => {
 };
 
 const HEADER = /^(?:class|module|def)\b/;
-const END_LINE = /^end\s*(?:#.*)?$/;
+const ENDS = /^end\b/;
 const CONTINUES = /^(?:rescue|ensure|else)\b/;
 const HEADER_NODES = new Set([
   "class",
@@ -129,6 +141,8 @@ const HEADER_NODES = new Set([
   "singleton_method",
   "singleton_class",
 ]);
+/** Tokens cut from the end of a header line that is not whole. */
+const MAX_CUTS = 8;
 const HEREDOC = /<<([~-]?)(["'`]?)([A-Za-z_]\w*)\2/g;
 
 /** Length of the line without its `\r`. */
@@ -142,6 +156,8 @@ type Open = {
   parent: Open | null;
   end?: number;
   continued?: boolean;
+  /** Not a whole header by itself, and not one that could be mended. */
+  invalid?: boolean;
   structural?: boolean;
 };
 
@@ -153,8 +169,12 @@ type Open = {
 export const segmentsOf = (
   lines: string[],
   parse: BudgetParse,
-  /** Header lines already checked, by their text. Filled here. */
-  checked: Map<string, boolean> = new Map(),
+  /** Header lines already checked, by their text: whole, not a header, or
+   * how to make it whole. Filled here. */
+  checked: Map<string, boolean | Fix> = new Map(),
+  /** True when this position is inside a string or heredoc of the plain
+   * tree. A line of a multi-line string does not end a `class`. */
+  inText: (line: number, character: number) => boolean = () => false,
 ): Skeleton => {
   // Lines that carry no structure: blank, comment, heredoc body, =begin
   // block, and everything from `__END__`.
@@ -208,32 +228,45 @@ export const segmentsOf = (
 
   const headers: Open[] = [];
   const stack: Open[] = [];
+  const trailing: Skeleton["trailing"] = [];
   for (let i = 0; i < stop; i++) {
     const text = code[i];
     if (text === null) continue;
     const indent = indents[i];
+    const deeper = (than: Open) =>
+      indent.length > than.indent.length && indent.startsWith(than.indent);
+    // The header at this line's indentation, which an `end` here closes,
+    // and whether any header would be cut short otherwise.
+    let hit: Open | undefined;
+    let cuts = false;
+    for (let j = stack.length - 1; j >= 0 && !deeper(stack[j]); j--) {
+      if (!stack[j].header) continue;
+      cuts = true;
+      if (stack[j].indent === indent) hit = stack[j];
+    }
     let taken = false;
-    while (stack.length > 0) {
-      const top = stack[stack.length - 1];
-      if (indent.length > top.indent.length && indent.startsWith(top.indent)) {
-        break;
+    if (hit && ENDS.test(text)) {
+      hit.end = i;
+      const junk = text.slice(3);
+      if (junk.trim() !== "" && !junk.trimStart().startsWith("#")) {
+        trailing.push({
+          line: i,
+          start: indent.length + 3 + (junk.length - junk.trimStart().length),
+          end: indent.length + text.length,
+        });
       }
-      if (top.header && indent === top.indent) {
-        if (END_LINE.test(text)) {
-          top.end = i;
-          stack.pop();
-          taken = true;
-          break;
-        }
-        // `rescue` at the `def`'s own indentation: the body is not a run of
-        // whole statements, so the method stays one piece.
-        if (CONTINUES.test(text)) {
-          top.continued = true;
-          taken = true;
-          break;
-        }
-      }
-      stack.pop();
+      while (stack.pop() !== hit);
+      taken = true;
+    } else if (hit && CONTINUES.test(text)) {
+      // `rescue` at the `def`'s own indentation: the body is not a run of
+      // whole statements, so the method stays one piece.
+      hit.continued = true;
+      while (stack[stack.length - 1] !== hit) stack.pop();
+      taken = true;
+    } else if (cuts && inText(i, indent.length)) {
+      taken = true;
+    } else {
+      while (stack.length > 0 && !deeper(stack[stack.length - 1])) stack.pop();
     }
     if (taken) continue;
     const open: Open = {
@@ -246,32 +279,67 @@ export const segmentsOf = (
     if (open.header) headers.push(open);
   }
 
-  // Parents come first in `headers`.
-  const settle = () => {
-    for (const h of headers) {
-      h.structural = h.structural !== false && h.end !== undefined &&
-        !h.continued && (h.parent === null || h.parent.structural === true);
-    }
-  };
-  settle();
-
-  // A header must be whole by itself: `def hit(n,` is not.
-  const candidates: Open[] = [];
-  for (const h of headers) {
-    if (!h.structural) continue;
-    const known = checked.get(code[h.line]!);
-    if (known === undefined) candidates.push(h);
-    else if (!known) h.structural = false;
-  }
   const validHeader = (node: Node | null, row: number): boolean =>
     !!node && HEADER_NODES.has(node.type) &&
     (!node.hasError || repairWeight(node.tree, node) === 0) &&
     node.startPosition.row === row && node.endPosition.row === row + 1;
-  if (candidates.length > 0) {
-    const batch = parse(
-      candidates.map((h) => `${code[h.line]}\nend\n`).join(""),
-    );
-    if (!batch) return { segments: [], headers: [] };
+  /** True when the line and an `end` are one whole header. Undefined when
+   * the budget is spent. */
+  const wholeAlone = (text: string): boolean | undefined => {
+    const tree = parse(`${text}\nend\n`);
+    if (!tree) return undefined;
+    try {
+      const root = tree.rootNode;
+      return root.namedChildCount === 1 && validHeader(root.namedChild(0), 0);
+    } finally {
+      tree.delete();
+    }
+  };
+  /** `class Foo <` is no header, but `class Foo` is. The end of the line is
+   * cut back, one token at a time, until the rest is a whole header: the
+   * line stays structural and so does everything under it. */
+  const mend = (text: string): false | Fix | undefined => {
+    const tokens = [...text.matchAll(/[\p{L}\p{N}_?!]+|[^\s\p{L}\p{N}_]/gu)];
+    const least = Math.max(2, tokens.length - MAX_CUTS);
+    for (let k = tokens.length - 1; k >= least; k--) {
+      const cut = tokens[k].index;
+      const whole = wholeAlone(text.slice(0, cut).trimEnd());
+      if (whole === undefined) return undefined;
+      if (!whole) continue;
+      return {
+        lines: [text.slice(0, cut) + " ".repeat(text.length - cut)],
+        repairs: [{
+          kind: "blank",
+          token: text.slice(cut),
+          start: { line: 0, character: cut },
+          end: { line: 0, character: text.length },
+        }],
+      };
+    }
+    return false;
+  };
+
+  // A header must be whole by itself: `def hit(n,` is not. A header under
+  // one that is not structural is not looked at, so this goes level by level.
+  for (;;) {
+    // Parents come first in `headers`.
+    for (const h of headers) {
+      h.structural = h.end !== undefined && !h.continued && !h.invalid &&
+        (h.parent === null || h.parent.structural === true);
+    }
+    const unknown: Open[] = [];
+    let settled = true;
+    for (const h of headers) {
+      if (!h.structural || h.invalid !== undefined) continue;
+      settled = false;
+      const known = checked.get(code[h.line]!);
+      if (known === undefined) unknown.push(h);
+      else h.invalid = known === false;
+    }
+    if (settled) break;
+    if (unknown.length === 0) continue;
+    const batch = parse(unknown.map((h) => `${code[h.line]}\nend\n`).join(""));
+    if (!batch) return NOTHING;
     const unsure: Open[] = [];
     try {
       const byRow = new Map<number, Node>();
@@ -280,33 +348,34 @@ export const segmentsOf = (
         const child = root.namedChild(i)!;
         byRow.set(child.startPosition.row, child);
       }
-      // One broken header can swallow the ones after it in the batch.
-      const trusted = repairWeight(batch) === 0;
-      candidates.forEach((h, i) => {
-        const valid = validHeader(byRow.get(2 * i) ?? null, 2 * i);
-        if (valid || trusted) {
-          checked.set(code[h.line]!, valid);
-          h.structural = valid;
+      unknown.forEach((h, i) => {
+        if (validHeader(byRow.get(2 * i) ?? null, 2 * i)) {
+          checked.set(code[h.line]!, true);
+          h.invalid = false;
         } else unsure.push(h);
       });
     } finally {
       batch.delete();
     }
+    // One broken header can swallow the ones after it in the batch.
     for (const h of unsure) {
-      const tree = parse(`${code[h.line]}\nend\n`);
-      if (!tree) return { segments: [], headers: [] };
-      try {
-        const root = tree.rootNode;
-        const valid = root.namedChildCount === 1 &&
-          validHeader(root.namedChild(0), 0);
-        checked.set(code[h.line]!, valid);
-        h.structural = valid;
-      } finally {
-        tree.delete();
+      const text = code[h.line]!;
+      let known = checked.get(text);
+      if (known === undefined) {
+        known = wholeAlone(text) || mend(text);
+        if (known === undefined) return NOTHING;
+        checked.set(text, known);
       }
+      h.invalid = known === false;
     }
   }
-  settle();
+  const mended: Skeleton["mended"] = [];
+  for (const h of headers) {
+    const known = h.structural ? checked.get(code[h.line]!) : undefined;
+    if (typeof known === "object") {
+      mended.push({ line: h.line, character: h.indent.length, fix: known });
+    }
+  }
 
   const structural = new Uint8Array(lines.length);
   for (const h of headers) {
@@ -331,7 +400,12 @@ export const segmentsOf = (
     line: h.line,
     character: h.indent.length,
   }));
-  return { segments, headers: starts };
+  return {
+    segments,
+    headers: starts,
+    mended,
+    trailing: trailing.filter((t) => structural[t.line]),
+  };
 };
 
 /** True when a structural header line is not the start of a `class` /

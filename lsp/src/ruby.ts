@@ -135,7 +135,7 @@ export class Ruby {
   #fixes = new Map<string, Fix | null>();
   #fixesSize = 0;
   /** Header lines `segmentsOf` has checked. */
-  #headers = new Map<string, boolean>();
+  #headers = new Map<string, boolean | Fix>();
 
   private constructor(newParser: () => RubyParser) {
     this.#newParser = newParser;
@@ -375,7 +375,16 @@ export class Ruby {
       this.#headers.clear();
       this.#fixesSize = 0;
     }
-    const { segments, headers } = segmentsOf(lines, parse, this.#headers);
+    const root = plain.rootNode;
+    const { segments, headers, mended, trailing } = segmentsOf(
+      lines,
+      parse,
+      this.#headers,
+      (row, column) =>
+        /^(?:string|heredoc)_content$/.test(
+          root.descendantForPosition({ row, column })?.type ?? "",
+        ),
+    );
     const lost = lostHeader(plain, headers, weight === 0);
     if (!open && !lost && !(weight > 0 && collapsed(plain))) return null;
     const byLine = new Map<number, Dangling[]>();
@@ -386,6 +395,31 @@ export class Ruby {
     }
     const patched = lines.slice();
     const repairs: Repair[] = [];
+    for (const { line, character, fix } of mended) {
+      const real = lines[line];
+      const code = real.slice(character).trimEnd();
+      patched[line] = real.slice(0, character) + fix.lines[0] +
+        real.slice(character + code.length);
+      for (const r of fix.repairs) {
+        if (r.start.line !== 0) continue;
+        repairs.push({
+          ...r,
+          start: { line, character: r.start.character + character },
+          end: { line, character: r.end.character + character },
+        });
+      }
+    }
+    for (const { line, start, end } of trailing) {
+      const real = patched[line];
+      repairs.push({
+        kind: "blank",
+        token: real.slice(start, end),
+        start: { line, character: start },
+        end: { line, character: end },
+      });
+      patched[line] = real.slice(0, start) + " ".repeat(end - start) +
+        real.slice(end);
+    }
     for (const { first, last } of segments) {
       const own = lines.slice(first, last + 1);
       const dots: Dangling[] = [];
@@ -419,6 +453,9 @@ export class Ruby {
       }
     }
     if (repairs.length === 0) return null;
+    repairs.sort((a, b) =>
+      a.start.line - b.start.line || a.start.character - b.start.character
+    );
     const repaired = this.parse(patched.join("\n"));
     const score = (tree: Tree, open: boolean, lost: boolean) =>
       errorWeight(tree) + (open ? 1 : 0) + (lost ? 1 : 0);
