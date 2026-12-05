@@ -35,7 +35,9 @@ const isToml = (uri: string) => uri.endsWith(".toml");
 // Only Ruby enters the Ruby index; a README or YAML buffer is left alone.
 const isRuby = (uri: string, languageId: unknown) =>
   languageId === "ruby" || uri.endsWith(".rb");
-const isManifest = (uri: string) => basename(fromFileUrl(uri)) === "drenv.toml";
+// Only a file on disk is a manifest: `fromFileUrl` throws on `untitled:`.
+const isManifest = (uri: string) =>
+  uri.startsWith("file:") && basename(fromFileUrl(uri)) === "drenv.toml";
 
 // Apply LSP contentChanges to a plain string (manifest buffers stay out of the
 // tree-sitter overlay). JS string indices are UTF-16 code units, matching the

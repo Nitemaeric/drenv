@@ -878,3 +878,41 @@ describe("hover — misses", () => {
     );
   });
 });
+
+describe("hover — buffers that are not files", () => {
+  it("names a def in an untitled:, git: or other-scheme buffer", () => {
+    const src = [
+      "class Scratch", // 0
+      "  def m; end", // 1
+      "end", // 2
+      "Scratch.new.m", // 3
+      "Scratch.new", // 4
+    ].join("\n");
+    for (
+      const [doc, where] of [
+        ["untitled:Untitled-1", "Untitled-1"],
+        ["git:/proj/mygame/app/main.rb?ref=HEAD", "app/main.rb"],
+        ["zed://scratch/1.rb", "1.rb"],
+      ]
+    ) {
+      const ws = new Workspace(ruby);
+      ws.indexFile(doc, src);
+      const resolver = new Resolver(ws);
+      const ctx = {
+        ws,
+        resolver,
+        yard: new YardRenderer(resolver),
+        engine: emptyEngine,
+      };
+      const lines = src.split("\n");
+      assertEquals(
+        value(hover(ctx, doc, { line: 3, character: lines[3].length - 1 })),
+        `**Scratch#m** — defined in ${where}`,
+      );
+      assertEquals(
+        value(hover(ctx, doc, at(src, "Scratch", 4))),
+        `**Scratch** — defined in ${where}`,
+      );
+    }
+  });
+});

@@ -7,6 +7,23 @@ import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
 import { definedInWorkspace, engineChain } from "./engine-receiver.ts";
 
+/** The last two path segments of a document URI, for "defined in". Any
+ * scheme: an `untitled:` or `git:` buffer has no file path to convert. */
+const rel = (uri: string): string => {
+  let path = uri;
+  try {
+    path = uri.startsWith("file:") ? fromFileUrl(uri) : new URL(uri).pathname;
+  } catch {
+    // Not a URL at all: show it as written.
+  }
+  try {
+    path = uri.startsWith("file:") ? path : decodeURIComponent(path);
+  } catch {
+    // Malformed escapes stay encoded.
+  }
+  return path.split("/").filter(Boolean).slice(-2).join("/") || uri;
+};
+
 /** The indexed method was synthesized from `attr`, `attr_reader`, or similar. */
 const isAttrLine = (ws: Ctx["ws"], def: Def): boolean => {
   const line = ws.fileText(def.uri)?.split("\n")[def.range.start.line] ?? "";
@@ -153,8 +170,6 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
         return md(`**${cls}#${word}** — DragonRuby ${engine.label}\n\n${doc}`);
       }
       if (!CORE_CLASSES.has(cls)) {
-        const rel = (u: string) =>
-          fromFileUrl(u).split("/").slice(-2).join("/");
         // The same dispatch as definition: Ruby's method resolution order,
         // `extend` included for a constant receiver.
         const nearest = resolver.callTargets(uri, recv, word);
@@ -179,7 +194,6 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     !resolver.outOfReach(uri, nodeAt, f)
   );
   if (found?.length) {
-    const rel = (u: string) => fromFileUrl(u).split("/").slice(-2).join("/");
     const qualified = (f: Def) => qualifiedName(f, word);
 
     // Hovering the def itself pins down exactly which one it is.

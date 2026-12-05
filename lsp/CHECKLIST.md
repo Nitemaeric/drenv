@@ -68,6 +68,8 @@ Show every method the engine or the project can actually reach.
       (`module Geometry; def self.distance`) hovers as the project's def and
       says it overrides the engine's, as definition and diagnostics already
       treat it. `shipped`
+- [x] Hover works in buffers that are not files (`untitled:`, `git:`): "defined
+      in" names the buffer's path. `shipped`
 - [x] Leading comments rendered as markdown, with RDoc `+code+`. `shipped`
 - [x] YARD rendered on hover: `@param`, `@return`, `@yield`, `@yieldparam`,
       `@yieldreturn`, `@raise`, `@note`, `@deprecated`, `@see`, `@example`.
