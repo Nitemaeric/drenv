@@ -40,8 +40,11 @@ export type Def = Loc & {
    * body's `include` / `extend` names resolve from itself, then these. */
   cref?: string[];
   singleton?: boolean; // P3: `def self.x` — display `Class.x`, not `Class#x`
-  includes?: string[]; // module names from `include X` in this body, as written
-  extends?: string[]; // module names from `extend X` in this body, as written
+  /** Module names from `include X` in this body, as written, in the order
+   * Ruby mixes them in: `include A, B` is stored as `B`, `A`. */
+  includes?: string[];
+  extends?: string[]; // `extend X`, ordered like `includes`
+  prepends?: string[]; // `prepend X`, ordered like `includes`
 };
 
 export type Param = {

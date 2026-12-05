@@ -99,7 +99,13 @@ Show every method the engine or the project can actually reach.
 
 - [x] Definition for methods, lexically resolved constants, locals, and
       parameters. Constants include values (`MAX = 3`, `Point = Struct.new(…)`),
-      bare or as `Kid::MAX`, with hover. `shipped`
+      bare or as `Kid::MAX`, with hover. `Kid::MAX` also finds a `MAX` from
+      `Kid`'s superclass or mixins, but never a top-level one.
+      `Point = Struct.new(:x, :y) do … end` and
+      `Klass = Class.new(Base) do …
+      end` are classes: the block's methods,
+      the members `x`, `x=`, and `Base`'s methods are on their instances.
+      `shipped`
 - [x] Constants follow Ruby's cref: compact `class Game::Enemy` is one scope, so
       `Player` there is `::Player`; then the innermost scope's ancestors, then
       top level. Hover and definition agree. `shipped`
@@ -110,6 +116,10 @@ Show every method the engine or the project can actually reach.
 - [x] A call on a typed or constant receiver jumps to the one override Ruby
       calls, the same def hover names: `include`s before the superclass, and
       `extend` for `Kid.walk`. `shipped`
+- [x] Mixins follow Ruby's `ancestors`: `include A, B` and `extend A, B` put `A`
+      first, a later `include` is nearer, a repeated one does nothing, and
+      `prepend P` answers before the class's own method. Hover, definition,
+      completion and signature help share it. `shipped`
 - [x] A module's `def self.helper` stays on the module: `Kid.helper` through
       `extend Walk` and `Kid.new.helper` through `include Walk` hover, jump,
       complete and sign nothing. A superclass's `Kid.create` still does.
@@ -167,6 +177,8 @@ Warn only where the server owns the whole surface.
       workspace gets an idle server. `shipped`
 - [x] Indexes `mygame/` and `vendor/`. A `path:` dependency is not indexed
       twice. `shipped`
+- [x] One file on disk is one index entry, however the client spells it: a
+      symlinked root or file, `//`, `.` and `..`. `shipped`
 - [x] Engine index cached under `~/.drenv/cache/lsp`. `shipped`
 - [x] `drenv lsp doctor`. `shipped`
 

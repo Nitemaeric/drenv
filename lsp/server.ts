@@ -5,10 +5,12 @@ import { basename, fromFileUrl, resolve } from "@std/path";
 import { Connection, readMessages, type RpcMessage } from "./src/protocol.ts";
 import { Ruby } from "./src/ruby.ts";
 import {
-  canonicalUri,
   detectProjectDirs,
   detectWorkspaceEngine,
+  type RootAlias,
+  rootAliases,
   Workspace,
+  workspaceUri,
 } from "./src/workspace.ts";
 import { Resolver } from "./src/resolve.ts";
 import { YardRenderer } from "./src/yard.ts";
@@ -110,8 +112,11 @@ export default async function lsp() {
   // Open `drenv.toml` buffers, held as raw text (never the ruby index).
   const tomlDocs = new Map<string, string>();
 
-  // Every uri is held in `canonicalUri` form, the spelling the scan writes.
-  // Replies about an open document use the spelling the client opened it with.
+  // Every uri is held in `workspaceUri` form, the spelling the scan writes for
+  // that file on disk. Replies about an open document use the spelling the
+  // client opened it with.
+  let aliases: RootAlias[] = [];
+  const toKey = (uri: string) => workspaceUri(uri, aliases);
   const clientUris = new Map<string, string>();
   const toClient = (uri: string) => clientUris.get(uri) ?? uri;
   const locsToClient = (locs: { uri: string }[]) =>
@@ -154,6 +159,7 @@ export default async function lsp() {
       ? await EngineIndex.build(ruby, { rootDir: wsEngine })
       : await EngineIndex.build(ruby);
     indexedRoots = new Set([root, ...roots].map((p) => resolve(p)));
+    aliases = rootAliases(indexedRoots);
     await ws.scan(roots, indexedRoots);
 
     const resolver = new Resolver(ws);
@@ -199,7 +205,7 @@ export default async function lsp() {
     if (!ctx) return;
     let rescan = false;
     for (const ev of params?.changes ?? []) {
-      const uri = canonicalUri(ev.uri);
+      const uri = toKey(ev.uri);
       const type: number = ev.type; // 1 Created, 2 Changed, 3 Deleted
       if (uri.endsWith(".rb")) {
         // An open buffer's overlay is authoritative over disk; skip every watch
@@ -318,7 +324,7 @@ export default async function lsp() {
 
     const sentUri = params?.textDocument?.uri;
     if (typeof sentUri === "string") {
-      params.textDocument.uri = canonicalUri(sentUri);
+      params.textDocument.uri = toKey(sentUri);
     }
 
     switch (method) {

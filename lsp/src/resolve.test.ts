@@ -290,6 +290,51 @@ describe("Resolver.resolveConstName / resolveConst", () => {
     assertEquals(resolver.resolveConst("Nope", "Game"), null);
   });
 
+  it("finds A::B in A's ancestors, never at top level", () => {
+    // Ruby 3.4: Game::Enemy::LIMIT -> 9, UsesMix::MC -> 5, Kid::Inner::DEEP
+    // -> 4, Plain::TOP / Plain::OBJ / Mixc::TOP -> NameError.
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "class Object; OBJ = 1; end",
+        "TOP = 2",
+        "module Game",
+        "  class Player; LIMIT = 9; end",
+        "  class Enemy < Player; end",
+        "end",
+        "module Mixc",
+        "  MC = 5",
+        "  class Inner; DEEP = 4; end",
+        "end",
+        "class UsesMix; include Mixc; end",
+        "class Plain < Object; end",
+        "class Pre; prepend Mixc; end",
+        // A mixin named through an inherited constant: building the
+        // ancestors resolves it, which must not walk them again.
+        "class Kid < UsesMix; include Kid::Inner; end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    const at = (path: string) => r.resolveConstName(path, [""]);
+    assertEquals(at("Game::Enemy::LIMIT"), "Game::Player::LIMIT");
+    assertEquals(at("::Game::Enemy::LIMIT"), "Game::Player::LIMIT");
+    assertEquals(at("UsesMix::MC"), "Mixc::MC");
+    assertEquals(at("UsesMix::Inner::DEEP"), "Mixc::Inner::DEEP");
+    assertEquals(at("Pre::MC"), "Mixc::MC");
+    assertEquals(at("Plain::OBJ"), null);
+    assertEquals(at("Plain::TOP"), null);
+    assertEquals(at("Mixc::TOP"), null);
+    assertEquals(at("Game::Enemy::Nope"), null);
+    // The head is a bare constant from where it is written.
+    assertEquals(
+      r.resolveConstName("Enemy::LIMIT", ["Game"]),
+      "Game::Player::LIMIT",
+    );
+    assertEquals(r.ancestors("Kid")[0], "Kid");
+  });
+
   it("resolveConst returns the matching Def", () => {
     const { resolver } = setup();
     const def = resolver.resolveConst("Entity", "Game::Player");
@@ -889,6 +934,120 @@ describe("Resolver.methodsOf", () => {
     assertEquals(
       r.methodsOf("C", { singleton: true }).map((d) => nameOfDef(ws, d)),
       ["own_s", "build", "from_b", "build", "from_a"],
+    );
+  });
+
+  it("orders mixins the way Ruby's ancestors does", () => {
+    // Ruby 3.4 (`ruby -e 'p K.ancestors'`) for each class below.
+    const ws = new Workspace(ruby);
+    const mods = ["A", "B", "M", "N", "In", "P", "Q"]
+      .map((m) => `module ${m}\n  def m\n  end\nend`);
+    ws.indexFile(
+      uri,
+      [
+        ...mods,
+        "module Out",
+        "  include In",
+        "end",
+        "module Pre",
+        "  prepend Q",
+        "end",
+        "class Pair", // include A, B is include B; include A
+        "  include A, B",
+        "end",
+        "class Again",
+        "  include M",
+        "  include N",
+        "  include M", // already there: does nothing
+        "end",
+        "class Late", // In is already mixed in; Out goes before it
+        "  include In",
+        "  include Out",
+        "end",
+        "class Base",
+        "  include M",
+        "end",
+        "class Kid < Base", // Base already has M
+        "  include M",
+        "  include N",
+        "end",
+        "class Wrap",
+        "  prepend P, Q",
+        "end",
+        "class Wrap2",
+        "  prepend P",
+        "  prepend Q",
+        "  prepend P",
+        "end",
+        "class Deep",
+        "  prepend Out",
+        "  include Pre",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    // A class reopened in another file: its include is a later call.
+    ws.indexFile("file:///workspace/b.rb", "class Pair\n  include M\nend\n");
+    const r = new Resolver(ws);
+    assertEquals(r.ancestors("Pair"), ["Pair", "M", "A", "B"]);
+    assertEquals(r.ancestors("Again"), ["Again", "N", "M"]);
+    assertEquals(r.ancestors("Late"), ["Late", "Out", "In"]);
+    assertEquals(r.ancestors("Kid"), ["Kid", "N", "Base", "M"]);
+    assertEquals(r.ancestors("Wrap"), ["P", "Q", "Wrap"]);
+    assertEquals(r.ancestors("Wrap2"), ["Q", "P", "Wrap2"]);
+    assertEquals(r.ancestors("Deep"), ["Out", "In", "Deep", "Q", "Pre"]);
+    // The nearest owner answers: dispatch follows the chain.
+    assertEquals(r.nearestMethod("Again", "m")?.container, "N");
+    assertEquals(r.nearestMethod("Wrap", "m")?.container, "P");
+    // `Out` has no `m` of its own; the module it includes does.
+    assertEquals(r.nearestMethod("Deep", "m")?.container, "In");
+    // A prepended module answers before the class's own method.
+    const own = new Workspace(ruby);
+    own.indexFile(
+      uri,
+      "module P\n  def m\n  end\nend\nclass K\n  prepend P\n  def m\n  end\nend\n",
+    );
+    assertEquals(new Resolver(own).nearestMethod("K", "m")?.container, "P");
+  });
+
+  it("orders extends the way Ruby's singleton ancestors does", () => {
+    // Ruby: `class S1; extend M; end; class S2 < S1; extend M, N; end`
+    // gives `S2.singleton_class.ancestors` [#<Class:S2>, N, #<Class:S1>, M].
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module M",
+        "  def m",
+        "  end",
+        "end",
+        "module N",
+        "  def m",
+        "  end",
+        "end",
+        "class Pair",
+        "  extend M, N",
+        "end",
+        "class S1",
+        "  extend M",
+        "  def self.s1",
+        "  end",
+        "end",
+        "class S2 < S1",
+        "  extend M, N",
+        "  def self.s2",
+        "  end",
+        "end",
+        "",
+      ].join("\n"),
+    );
+    const r = new Resolver(ws);
+    assertEquals(r.nearestMethod("Pair", "m", true)?.container, "M");
+    assertEquals(
+      r.methodsOf("S2", { singleton: true }).map((d) =>
+        `${d.container}.${d.name}`
+      ),
+      ["S2.s2", "N.m", "S1.s1", "M.m"],
     );
   });
 

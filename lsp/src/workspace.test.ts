@@ -9,8 +9,10 @@ import {
   canonicalUri,
   detectProjectDirs,
   detectWorkspaceEngine,
+  rootAliases,
   vendorSkips,
   Workspace,
+  workspaceUri,
 } from "./workspace.ts";
 
 let ruby: Ruby;
@@ -1209,6 +1211,112 @@ describe("canonicalUri", () => {
   });
 });
 
+describe("Workspace.indexFile — Struct.new and Class.new", () => {
+  it("files a block's methods and a Struct's members under the constant", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(
+      uri,
+      [
+        "module Geo",
+        "  Point = Struct.new(:x, :y, keyword_init: true) do",
+        "    include Comparable",
+        "    def dist; end",
+        "    def self.origin; end",
+        "  end",
+        "end",
+        "Kls = Class.new(Geo::Point) { def k; end }",
+        "Plain = Struct.new(:a)",
+        "def top; end",
+        "",
+      ].join("\n"),
+    );
+    const at = (name: string) =>
+      (ws.defs.get(name) ?? []).map((d) =>
+        `${d.container ?? "(top)"}${d.singleton ? "." : "#"}${name}`
+      );
+    assertEquals(at("dist"), ["Geo::Point#dist"]);
+    assertEquals(at("origin"), ["Geo::Point.origin"]);
+    assertEquals(at("x"), ["Geo::Point#x"]);
+    assertEquals(at("y="), ["Geo::Point#y="]);
+    assertEquals(at("keyword_init"), []);
+    assertEquals(at("k"), ["Kls#k"]);
+    assertEquals(at("a"), ["Plain#a"]);
+    assertEquals(at("a="), ["Plain#a="]);
+    assertEquals(at("top"), ["(top)#top"]);
+    assertEquals(ws.defs.get("Point")![0].includes, ["Comparable"]);
+    assertEquals(ws.defs.get("Kls")![0].superclass, "Geo::Point");
+    const r = new Resolver(ws);
+    assertEquals(r.ancestors("Kls"), ["Kls", "Geo::Point"]);
+  });
+});
+
+describe("workspaceUri", () => {
+  it("drops a doubled slash, `.` and `..`", () => {
+    for (
+      const sent of [
+        "file:///p/app//util.rb",
+        "file:///p//app///util.rb",
+        "file:///p/lib/../app/util.rb",
+        "file:///p/app/./util.rb",
+      ]
+    ) assertEquals(canonicalUri(sent), "file:///p/app/util.rb");
+    // A UNC path keeps its host.
+    assertEquals(
+      canonicalUri("file://server/share//x.rb"),
+      "file://server/share/x.rb",
+    );
+  });
+
+  // Creating a symlink on Windows needs a privilege CI may not have.
+  it({
+    name: "keys a file reached through a symlink under the scanned root",
+    ignore: Deno.build.os === "windows",
+    fn: async () => {
+      const tmp = await Deno.makeTempDir();
+      try {
+        const real = join(tmp, "proj");
+        const link = join(tmp, "link");
+        await Deno.mkdir(join(real, "mygame", "app"), { recursive: true });
+        await Deno.writeTextFile(
+          join(real, "mygame", "app", "util.rb"),
+          "def helper_one\nend\n",
+        );
+        await Deno.symlink(real, link);
+        const ws = new Workspace(ruby);
+        await ws.scan([link], new Set());
+        const scanned = canonicalUri(
+          toFileUrl(join(link, "mygame", "app", "util.rb")).href,
+        );
+        assertEquals([...ws.fileUris()], [scanned]);
+        const aliases = rootAliases([link]);
+        const key = (path: string) =>
+          workspaceUri(toFileUrl(path).href, aliases);
+        // The real path, the link path and a doubled slash: one key.
+        assertEquals(key(join(real, "mygame", "app", "util.rb")), scanned);
+        assertEquals(key(join(link, "mygame", "app", "util.rb")), scanned);
+        assertEquals(
+          workspaceUri(scanned.replace("/app/", "/app//"), aliases),
+          scanned,
+        );
+        // A new unsaved file has no real path: its directory's stands in.
+        assertEquals(
+          key(join(real, "mygame", "app", "new.rb")),
+          canonicalUri(toFileUrl(join(link, "mygame", "app", "new.rb")).href),
+        );
+        // Outside every root, and another scheme, keep their spelling.
+        const outside = toFileUrl(join(tmp, "elsewhere", "x.rb")).href;
+        assertEquals(workspaceUri(outside, aliases), canonicalUri(outside));
+        assertEquals(
+          workspaceUri("untitled:Untitled-1", aliases),
+          "untitled:Untitled-1",
+        );
+      } finally {
+        await Deno.remove(tmp, { recursive: true });
+      }
+    },
+  });
+});
+
 describe("detectWorkspaceEngine", () => {
   it("finds an engine unpacked at the workspace root (game in mygame/)", async () => {
     const root = await Deno.makeTempDir();
@@ -1438,8 +1546,10 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
     );
     assertEquals(ws.defs.get("HostSpace")![0].includes, ["A::B"]);
     assertEquals(ws.defs.get("HostSpace")![0].extends, ["C::D"]);
-    assertEquals(ws.defs.get("HostPair")![0].includes, ["A::B", "C::D"]);
-    assertEquals(ws.defs.get("HostComma")![0].includes, ["Shown", "::A"]);
+    // One call's names are stored last first: Ruby mixes in `include A, B`
+    // as `include B; include A`.
+    assertEquals(ws.defs.get("HostPair")![0].includes, ["C::D", "A::B"]);
+    assertEquals(ws.defs.get("HostComma")![0].includes, ["::A", "Shown"]);
     assertEquals(ws.defs.get("HostSemi")![0].includes, ["Shown"]);
     assertEquals(ws.defs.get("HostNest")![0].includes, ["A::B::B"]);
     assertEquals(ws.defs.get("HostWrap")![0].includes, ["A::B"]);

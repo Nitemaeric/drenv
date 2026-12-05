@@ -438,6 +438,53 @@ export const superclassPath = (classNode: Node): string | null => {
 /** An `include` / `extend` name and the cref of the body that wrote it. */
 type Mixin = { name: string; scopes: string[] };
 
+type Mixins = { includes: Mixin[]; extends: Mixin[]; prepends: Mixin[] };
+
+/** Ruby's ancestor chain for `head`, given the ancestors of each module it
+ * `prepend`s and `include`s (in call order, `include A, B` already split into
+ * `include B; include A`) and of its superclass. Each call inserts the module's
+ * ancestors next to `head` (before it for `prepend`), so a later call is
+ * nearer. A module already in the chain is not added again: a repeated
+ * `include` does nothing, and an `include` skips a module the superclass
+ * already has. Where one is already there, the next module goes after it.
+ * Names only: a duplicate Ruby would keep is listed once, at the nearer. */
+const linearize = (
+  head: string,
+  prepends: readonly (readonly string[])[],
+  includes: readonly (readonly string[])[],
+  above: readonly string[],
+): string[] => {
+  const own = [head];
+  let at = 0; // index of `head`
+  for (const mods of prepends) {
+    let c = 0;
+    for (const m of mods) {
+      const i = own.indexOf(m);
+      if (i !== -1 && i < at) {
+        c = i + 1;
+        continue;
+      }
+      if (m === head) continue;
+      own.splice(c++, 0, m);
+      at++;
+    }
+  }
+  for (const mods of includes) {
+    let c = at + 1;
+    for (const m of mods) {
+      const i = own.indexOf(m, at + 1);
+      if (i !== -1) {
+        c = i + 1;
+        continue;
+      }
+      if (m === head || above.includes(m)) continue;
+      own.splice(c++, 0, m);
+    }
+  }
+  // `include M; prepend M` puts `M` on both sides. The nearer one answers.
+  return [...new Set([...own, ...above])];
+};
+
 /** `A::B::C` read as block-form nesting: `A::B::C`, `A::B`, `A`. */
 const nestedScopes = (container: string): string[] => {
   const parts = container ? container.split("::") : [];
@@ -450,7 +497,7 @@ export class Resolver implements ConstResolver {
   #nsGeneration = -1;
   #methodsByContainer = new Map<string, Def[]>();
   #methodsGeneration = -1;
-  #mixinIndex = new Map<string, { includes: Mixin[]; extends: Mixin[] }>();
+  #mixinIndex = new Map<string, Mixins>();
   #mixinGeneration = -1;
 
   constructor(ws: Workspace) {
@@ -835,7 +882,8 @@ export class Resolver implements ConstResolver {
 
   /** Lexical scopes, then `ancestorsOf`'s ancestors (skipped when null, which
    * is how `ancestors` itself resolves mixins without recursing), then
-   * top-level. */
+   * top-level. A path `A::B` the index does not hold as written is `A`, then
+   * `B` in `A` or its ancestors (`#member`). */
   #lookupConst(
     path: string,
     scopes: readonly string[],
@@ -846,19 +894,64 @@ export class Resolver implements ConstResolver {
     // container (`Z::` + `::Game::Player`).
     if (path.startsWith("::")) {
       const abs = path.replace(/^::+/, "");
-      return abs && ns.has(abs) ? abs : null;
+      if (!abs) return null;
+      return ns.has(abs) ? abs : this.#qualified(abs, [""], null);
     }
     for (const scope of scopes) {
       const key = scope ? `${scope}::${path}` : path;
       if (ns.has(key)) return key;
     }
     if (ancestorsOf) {
-      for (const anc of this.ancestors(ancestorsOf).slice(1)) {
+      // A prepended module comes before the class itself.
+      for (const anc of this.ancestors(ancestorsOf)) {
+        if (anc === ancestorsOf) continue;
         const key = `${anc}::${path}`;
         if (ns.has(key)) return key;
       }
     }
-    return ns.has(path) ? path : null;
+    if (ns.has(path)) return path;
+    return this.#qualified(path, scopes, ancestorsOf);
+  }
+
+  /** Guards `#member` while it walks ancestors: building those can resolve a
+   * qualified mixin name, which must not walk them again. */
+  #inMember = false;
+
+  /** `A::B::C` segment by segment: `A` as a bare constant from here, then each
+   * next name in the one before it (`#member`). Null for a bare name. */
+  #qualified(
+    path: string,
+    scopes: readonly string[],
+    ancestorsOf: string | null,
+  ): string | null {
+    const parts = path.split("::");
+    if (parts.length < 2 || parts.some((p) => !p)) return null;
+    let cur = this.#lookupConst(parts[0]!, scopes, ancestorsOf);
+    for (let i = 1; cur && i < parts.length; i++) {
+      cur = this.#member(cur, parts[i]!);
+    }
+    return cur;
+  }
+
+  /** `scope::name`: defined in `scope`, else in its ancestors (a superclass
+   * or a mixin). Never top level: Ruby does not search `Object` (or what it
+   * mixes in) for a qualified constant, so `Foo::String` is a NameError. */
+  #member(scope: string, name: string): string | null {
+    const ns = this.namespaceIndex();
+    const direct = `${scope}::${name}`;
+    if (ns.has(direct)) return direct;
+    if (this.#inMember) return null;
+    this.#inMember = true;
+    try {
+      for (const anc of this.ancestors(scope)) {
+        if (anc === "Object") break;
+        const key = `${anc}::${name}`;
+        if (ns.has(key)) return key;
+      }
+    } finally {
+      this.#inMember = false;
+    }
+    return null;
   }
 
   resolveConst(
@@ -1063,24 +1156,16 @@ export class Resolver implements ConstResolver {
     this.#ensureMethodIndex();
     const out: Def[] = [];
     if (opts.singleton === true) {
-      // `Class.x`: each class in the superclass chain contributes its own
-      // singleton methods plus the *instance* methods of the modules it
-      // `extend`s (extend adds a module's instance methods as class methods).
-      for (const ns of this.#classChain(qualifiedClass)) {
+      // `Class.x`: the singleton class's ancestors. Each class in the
+      // superclass chain contributes its own singleton methods, preceded by
+      // the *instance* methods of the modules it `extend`s (extend adds a
+      // module's instance methods, including those it `include`s, as class
+      // methods).
+      for (
+        const { ns, singleton } of this.#singletonAncestors(qualifiedClass)
+      ) {
         for (const m of this.#methodsByContainer.get(ns) ?? []) {
-          if (m.singleton) out.push(m);
-        }
-        // Last `extend` wins. Copy — the mixin list is cached. `extend`
-        // publishes the module's instance methods, including those it
-        // `include`s, as singleton methods.
-        for (const mod of this.#mixins(ns).extends.toReversed()) {
-          const q = this.#lookupConst(mod.name, mod.scopes, null);
-          if (!q) continue;
-          for (const anc of this.ancestors(q)) {
-            for (const m of this.#methodsByContainer.get(anc) ?? []) {
-              if (!m.singleton) out.push(m);
-            }
-          }
+          if (!!m.singleton === singleton) out.push(m);
         }
       }
     } else {
@@ -1094,38 +1179,82 @@ export class Resolver implements ConstResolver {
   }
 
   /** Qualified names whose instance methods are reachable on an instance of
-   * `qualified`: itself, the modules it `include`s (recursively, last include
-   * first — Ruby's newest mixin wins), and its superclass chain (each expanded
-   * likewise), nearest first. `extend` mixes in singleton methods, not instance
-   * methods, so it's excluded here. Cycle-guarded — reopened classes and mutual
-   * includes both terminate. */
+   * `qualified`, nearest first: Ruby's `ancestors`, workspace names only. The
+   * modules it `prepend`s, itself, the modules it `include`s (each expanded to
+   * its own ancestors), then its superclass's ancestors. `extend` mixes in
+   * singleton methods, not instance methods, so it's excluded here.
+   * Cycle-guarded — reopened classes and mutual includes both terminate. */
   ancestors(qualified: string): string[] {
-    const out: string[] = [];
-    const seen = new Set<string>();
-    const visit = (ns: string) => {
-      if (!ns || seen.has(ns)) return;
-      seen.add(ns);
-      out.push(ns);
-      // Copy. `reverse()` would flip the cached mixin list on the next call.
-      for (const mod of this.#mixins(ns).includes.toReversed()) {
+    return this.#ancestors(qualified, new Map(), new Set());
+  }
+
+  #ancestors(
+    ns: string,
+    memo: Map<string, string[]>,
+    open: Set<string>,
+  ): string[] {
+    if (!ns) return [];
+    const done = memo.get(ns);
+    if (done) return done;
+    if (open.has(ns)) return [];
+    open.add(ns);
+    const mixins = this.#mixins(ns);
+    const superclass = this.#superclassOf(ns);
+    const above = superclass ? this.#ancestors(superclass, memo, open) : [];
+    const modules = (list: Mixin[]) =>
+      list.map((mod) => {
         const q = this.#lookupConst(mod.name, mod.scopes, null);
-        if (q) visit(q);
-      }
-      visit(this.#superclassOf(ns));
-    };
-    visit(qualified);
+        return q ? this.#ancestors(q, memo, open) : [];
+      });
+    const out = linearize(
+      ns,
+      modules(mixins.prepends),
+      modules(mixins.includes),
+      above,
+    );
+    open.delete(ns);
+    memo.set(ns, out);
     return out;
   }
 
-  /** `include` / `extend` module names declared on a namespace, unioned across
-   * every file that reopens it. Cached against `ws.generation`. */
-  #mixins(qualified: string): { includes: Mixin[]; extends: Mixin[] } {
+  /** The singleton class's ancestors of `qualified`, nearest first: for each
+   * class in the superclass chain, its own singleton methods (`singleton`)
+   * after the modules it `extend`s, whose instance methods are class methods
+   * here. A module `extend`ed lower in the chain is not repeated higher. */
+  #singletonAncestors(
+    qualified: string,
+  ): { ns: string; singleton: boolean }[] {
+    const memo = new Map<string, string[]>();
+    const open = new Set<string>();
+    // A singleton class is a key no constant can spell.
+    const meta = (ns: string) => `#<${ns}>`;
+    let chain: string[] = [];
+    const classes = this.#classChain(qualified);
+    for (let i = classes.length - 1; i >= 0; i--) {
+      const ns = classes[i]!;
+      const extended = this.#mixins(ns).extends.map((mod) => {
+        const q = this.#lookupConst(mod.name, mod.scopes, null);
+        return q ? this.#ancestors(q, memo, open) : [];
+      });
+      chain = linearize(meta(ns), [], extended, chain);
+    }
+    return chain.map((key) =>
+      key.startsWith("#<")
+        ? { ns: key.slice(2, -1), singleton: true }
+        : { ns: key, singleton: false }
+    );
+  }
+
+  /** `include` / `extend` / `prepend` module names declared on a namespace,
+   * unioned across every file that reopens it, each in the order Ruby mixes
+   * them in. Cached against `ws.generation`. */
+  #mixins(qualified: string): Mixins {
     if (this.#mixinGeneration !== this.#ws.generation) {
       this.#mixinIndex = new Map();
       for (const [name, locs] of this.#ws.defs) {
         for (const loc of locs) {
-          if (loc.kind !== "class" && loc.kind !== "module") continue;
-          if (!loc.includes && !loc.extends) continue;
+          // A constant too: `Point = Struct.new do include M end`.
+          if (!loc.includes && !loc.extends && !loc.prepends) continue;
           const q = loc.container ? `${loc.container}::${name}` : name;
           // The body that wrote the mixin is the innermost scope, then the
           // bodies around that opening: `module A::B; class C` is `A::B::C`,
@@ -1135,19 +1264,23 @@ export class Resolver implements ConstResolver {
             ...(loc.cref ?? nestedScopes(loc.container ?? "")),
           ];
           const bag = this.#mixinIndex.get(q) ??
-            { includes: [], extends: [] };
+            { includes: [], extends: [], prepends: [] };
           for (const mod of loc.includes ?? []) {
             bag.includes.push({ name: mod, scopes });
           }
           for (const mod of loc.extends ?? []) {
             bag.extends.push({ name: mod, scopes });
           }
+          for (const mod of loc.prepends ?? []) {
+            bag.prepends.push({ name: mod, scopes });
+          }
           this.#mixinIndex.set(q, bag);
         }
       }
       this.#mixinGeneration = this.#ws.generation;
     }
-    return this.#mixinIndex.get(qualified) ?? { includes: [], extends: [] };
+    return this.#mixinIndex.get(qualified) ??
+      { includes: [], extends: [], prepends: [] };
   }
 
   /** One explicit hop of receiver typing (§3.2). Returns a core class or a

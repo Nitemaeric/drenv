@@ -82,8 +82,10 @@ export type Def = Loc & {
   superclassCref?: string[]; // bodies around the class that wrote `superclass`
   cref?: string[]; // class/module: bodies around this opening, innermost first
   singleton?: boolean; // P3: `def self.x` — display `Class.x`, not `Class#x`
-  includes?: string[]; // `include X` module names in this body, as written
-  extends?: string[]; // `extend X` module names in this body, as written
+  includes?: string[]; // `include X` names as written, in Ruby's mix-in order:
+  //                       `include A, B` is stored `B`, `A` (`include B; include A`)
+  extends?: string[]; // `extend X`, ordered like `includes`
+  prepends?: string[]; // `prepend X`, ordered like `includes`
 };
 export type Param = {
   label: string;
@@ -211,7 +213,10 @@ export class Workspace {
    * value constants (`MAX = 3`, `A, B = …`, `X ||= …` in a namespace body or
    * at top level; kind `constant`, resolved like a class by `resolveConst`),
    * attr_reader/writer/accessor symbol defs, superclass capture, `include`/
-   * `extend` module-name capture on the enclosing namespace, line-walk docAbove
+   * `extend`/`prepend` module-name capture on the enclosing namespace,
+   * `X = Struct.new(:a) do … end` / `X = Class.new(Base) do … end` as class
+   * bodies of the constant `X` (Struct members become readers and writers,
+   * `Base` its superclass), line-walk docAbove
    * (comments are NOT reliable tree siblings). If the parser throws, the text
    * is still stored, the tree is that of a blank text of the same lines, the
    * file has no defs, and `parseError(uri)` is set until a parse succeeds;
@@ -295,20 +300,28 @@ export class Resolver implements ConstResolver {
    * from the cref the indexer recorded at the class opening (`superclassCref`,
    * `cref`), so `class Game::Enemy < Player` is `::Player`, and `include X`
    * in `module A::B; class C` searches `A::B::C`, `A::B`, then `::X`, never
-   * `A::X`. */
+   * `A::X`. A path `A::B` the index does not hold as written is `A` from
+   * here, then `B` in `A` or its ancestors, stopping at `Object` (Ruby does
+   * not find a top-level constant through `Foo::`). */
   resolveConstName(
     path: string,
     container: string | readonly string[],
   ): string | null;
   resolveConst(path: string, container: string | readonly string[]): Def | null;
-  /** A class's instance-method ancestry, nearest first: itself, the modules it
-   * `include`s (recursively), and its superclass chain (each expanded likewise);
-   * cycle-guarded. `extend` adds singleton methods, so it's excluded here (see
-   * methodsOf's singleton branch). */
+  /** A class's instance-method ancestry, nearest first, as Ruby's `ancestors`
+   * builds it (workspace names only): the modules it `prepend`s, itself, the
+   * modules it `include`s, then its superclass's ancestors. Each call inserts
+   * the module's own ancestors next to the class, so a later call is nearer and
+   * `include A, B` is `include B; include A`; a module already in the chain
+   * (or, for `include`, in the superclass's) is not added again. Reopened
+   * classes contribute their calls in index order. Cycle-guarded. `extend`
+   * adds singleton methods, so it's excluded here (see methodsOf's singleton
+   * branch). */
   ancestors(qualified: string): string[];
   /** Instance (default) or singleton methods reachable on a class. Instance:
-   * walks `ancestors`. Singleton: each class in the superclass chain contributes
-   * its own `def self.x` methods plus the instance methods of modules it
+   * walks `ancestors`. Singleton: the singleton class's ancestors, built the
+   * same way: each class in the superclass chain contributes its own
+   * `def self.x` methods, then the instance methods of the modules it
    * `extend`s. */
   methodsOf(qualified: string, opts?: { singleton?: boolean }): Def[];
   /** Every copy of `name` in the nearest owner of `methodsOf`'s order (a
@@ -488,9 +501,13 @@ handler failure logs to stderr and answers `null` (never an LSP error object) �
 it must never kill the server.** Unknown methods: respond `null` to requests,
 ignore notifications. Preserve the spike's initialize response shape. Every uri
 the client sends (document sync, watch events, request params) is mapped through
-`canonicalUri`, the spelling `scan` writes, so one file is one index entry;
-diagnostics and locations for an open document use the spelling the client
-opened it with.
+`workspaceUri`, so one file on disk is one index entry: `canonicalUri` fixes the
+spelling (percent-escapes, drive letter, `.`, `..`, `//`), then a file whose
+real path lies in an indexed root is spelled under that root as `scan` spells
+it, however the client reached it (a symlinked root, macOS `/private/tmp`). A
+file that does not exist yet resolves through its nearest existing directory.
+Diagnostics and locations for an open document use the spelling the client
+opened it with; other files use the root's spelling.
 
 ## Fleet contracts (P2 + P3)
 

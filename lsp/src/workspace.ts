@@ -68,13 +68,16 @@ const splitAbsolute = (
 
 /** One spelling per file, the one the scan writes. Clients percent-encode
  * `(`, `)` and `+`, and VS Code on Windows sends `file:///c%3A/` for `C:`.
- * Any other scheme is returned as is. */
+ * `.` and `..` segments and a doubled `/` are dropped. Symlinks are not
+ * resolved here (see `workspaceUri`). Any other scheme is returned as is. */
 export const canonicalUri = (uri: string): string => {
   if (!uri.startsWith("file:")) return uri;
   try {
     const url = new URL(uri);
     const path = decodeURIComponent(url.pathname)
-      .replace(/^\/([a-zA-Z]):/, (_, drive) => `/${drive.toUpperCase()}:`);
+      .replace(/^\/([a-zA-Z]):/, (_, drive) => `/${drive.toUpperCase()}:`)
+      // `app//x.rb` is `app/x.rb`. (`URL` already reads `file:////x` as `/x`.)
+      .replace(/\/{2,}/g, "/");
     // What `toFileUrl` writes for this path, on any platform.
     const out = new URL("file:///");
     out.host = url.host;
@@ -84,6 +87,69 @@ export const canonicalUri = (uri: string): string => {
   } catch {
     return uri;
   }
+};
+
+/** An indexed root: its real path on disk, and the spelling `scan` writes the
+ * files under it with. */
+export type RootAlias = { real: string; spelled: string };
+
+/** `RootAlias` for each root that exists, a nested root first. */
+export const rootAliases = (roots: Iterable<string>): RootAlias[] => {
+  const out: RootAlias[] = [];
+  for (const spelled of roots) {
+    try {
+      out.push({ real: Deno.realPathSync(spelled), spelled });
+    } catch {
+      // A root that is gone maps nothing.
+    }
+  }
+  return out.sort((a, b) => b.real.length - a.real.length);
+};
+
+/** The real path of `path`. A file that does not exist yet (a new unsaved
+ * buffer) is its nearest existing directory's real path plus the rest. Null
+ * when nothing on the way resolves. */
+const realPathOf = (path: string): string | null => {
+  const rest: string[] = [];
+  for (let dir = path;;) {
+    try {
+      return join(Deno.realPathSync(dir), ...rest);
+    } catch {
+      const parent = dirname(dir);
+      if (parent === dir) return null;
+      rest.unshift(relative(parent, dir));
+      dir = parent;
+    }
+  }
+};
+
+/** `canonicalUri`, then one key per file on disk: a file whose real path lies
+ * in an indexed root is spelled under that root as `scan` spells it, however
+ * the client reached it (a symlinked root, macOS `/tmp` for `/private/tmp`).
+ * Outside every root, or for another scheme, the canonical spelling stays. */
+export const workspaceUri = (
+  uri: string,
+  aliases: readonly RootAlias[],
+): string => {
+  const canonical = canonicalUri(uri);
+  if (!canonical.startsWith("file:") || aliases.length === 0) {
+    return canonical;
+  }
+  let real: string | null;
+  try {
+    real = realPathOf(fromFileUrl(canonical));
+  } catch {
+    return canonical;
+  }
+  if (!real) return canonical;
+  for (const alias of aliases) {
+    const rel = relative(alias.real, real);
+    if (rel === "" || /^\.\.(?:[\\/]|$)/.test(rel) || isAbsolute(rel)) {
+      continue;
+    }
+    return canonicalUri(toFileUrl(join(alias.spelled, rel)).href);
+  }
+  return canonical;
 };
 
 const SKIP_VENDOR = [/[/\\]vendor[/\\]/];
@@ -199,6 +265,8 @@ export class Workspace {
       if (loc.kind === "class") this.#keepSuper(list);
     };
 
+    const MIXINS = new Set(["include", "extend", "prepend"]);
+
     const ATTRS = new Set([
       "attr",
       "attr_reader",
@@ -239,6 +307,61 @@ export class Workspace {
       });
     };
 
+    // `Point = Struct.new(:x, :y) do ... end` and `Klass = Class.new(Base) do
+    // ... end` make a class: a `def` in the block is its instance method, and
+    // `self` there is the class. Constants in the block stay in the outer
+    // cref. A Struct's members are readers and writers on its instances.
+    const claimed = new Set<number>();
+    const classFactory = (
+      right: Node | null,
+      qualified: string,
+      def: Def,
+      cref: string[],
+    ) => {
+      const call = unwrapParens(right);
+      if (call?.type !== "call") return;
+      const recv = constantPath(call.childForFieldName("receiver"));
+      const factory = recv?.replace(/^::/, "");
+      if (
+        (factory !== "Struct" && factory !== "Class") ||
+        call.childForFieldName("method")?.text !== "new"
+      ) {
+        return;
+      }
+      const args = call.childForFieldName("arguments")?.namedChildren ?? [];
+      if (factory === "Class") {
+        const base = args[0] ? constantPath(args[0]) : null;
+        if (base) {
+          def.superclass = base;
+          def.superclassCref = def.cref = cref;
+        }
+      } else {
+        for (const arg of args) {
+          if (arg?.type !== "simple_symbol") continue;
+          const member = arg.text.slice(1);
+          for (const name of [member, `${member}=`]) {
+            addDef(name, {
+              uri,
+              range: nodeRange(arg),
+              kind: "method",
+              name,
+              container: qualified,
+              ...(name.endsWith("=")
+                ? { rubyParams: [{ name: member, label: member }] }
+                : {}),
+            });
+          }
+        }
+      }
+      const block = call.childForFieldName("block");
+      if (!block) return;
+      claimed.add(block.id);
+      def.cref ??= cref;
+      for (const child of block.namedChildren) {
+        if (child) visit(child, qualified, def, "instance", cref);
+      }
+    };
+
     // `cref`: the class/module bodies around `node`, innermost first.
     // `module A::B; class C` is two bodies, `A::B` and `A::B::C`.
     const visit = (
@@ -248,6 +371,8 @@ export class Workspace {
       mode: Mode,
       cref: string[] = [],
     ) => {
+      // A `Struct.new` / `Class.new` block already visited as its class body.
+      if (claimed.has(node.id)) return;
       if (
         (node.type === "class" || node.type === "module") &&
         node.childForFieldName("name")
@@ -332,16 +457,17 @@ export class Workspace {
         if (name) addMethod(node, name, container, true);
       }
 
-      // `include M` / `extend M` recorded on the enclosing namespace's Def.
-      // `self.include` / `self.extend` at class scope are the same call.
-      // An instance-method body is not the class. `def self` runs as the
-      // class, so its include stays. `include` inside `class << self` is the
-      // singleton's include, stored as `extends`. `extend` there is not.
-      // `extend self` publishes this module's instance methods as singletons.
+      // `include M` / `extend M` / `prepend M` recorded on the enclosing
+      // namespace's Def. `self.include` / `self.extend` at class scope are the
+      // same call. An instance-method body is not the class. `def self` runs
+      // as the class, so its include stays. `include` inside `class << self`
+      // is the singleton's include, stored as `extends`. `extend` there is
+      // not. `extend self` publishes this module's instance methods as
+      // singletons. Ruby mixes in `include A, B` as `include B; include A`,
+      // so each call's names are stored last argument first.
       if (
         node.type === "call" && owner &&
-        (node.childForFieldName("method")?.text === "include" ||
-          node.childForFieldName("method")?.text === "extend")
+        MIXINS.has(node.childForFieldName("method")?.text ?? "")
       ) {
         // `(self).include` is `self.include`. A different receiver is not.
         const recv = unwrapParens(node.childForFieldName("receiver"));
@@ -358,6 +484,7 @@ export class Workspace {
             args.push(argsNode!.namedChild(n)!);
           }
           const lead = argsNode?.previousNamedSibling;
+          const names: string[] = [];
           for (let i = 0; record && i < args.length; i++) {
             // `extend (self)` and `include (Shown)` are the same calls.
             const argNode = args[i]!;
@@ -370,26 +497,27 @@ export class Workspace {
             const joined = leadJoin ?? nextJoin;
             if (joined) {
               if (nextJoin) i++;
-              const bag = record === "include"
-                ? (owner.includes ??= [])
-                : (owner.extends ??= []);
-              bag.push(joined);
+              names.push(joined);
               continue;
             }
             const arg = unwrapParens(argNode) ?? argNode;
             if (arg.type === "self" && record === "extend") {
               // The module itself, not a constant lookup of its short name.
               // `Game::Voice` must not bind a nested `Voice`.
-              if (container) (owner.extends ??= []).push(container);
+              if (container) names.push(container);
               continue;
             }
             // `(PathMod)::Baz` is PathMod::Baz. A call in the path is not.
             const path = constantPath(argNode);
-            if (!path) continue;
+            if (path) names.push(path);
+          }
+          if (names.length > 0) {
             const bag = record === "include"
               ? (owner.includes ??= [])
+              : record === "prepend"
+              ? (owner.prepends ??= [])
               : (owner.extends ??= []);
-            bag.push(path);
+            bag.push(...names.toReversed());
           }
         }
       }
@@ -467,13 +595,19 @@ export class Workspace {
           const owner = absolute
             ? scope
             : [container, scope].filter(Boolean).join("::");
-          addDef(nameNode!.text, {
+          const def: Def = {
             uri,
             range: nodeRange(nameNode!),
             kind: "constant",
             container: owner || undefined,
             doc: docAbove(node.startPosition.row),
-          });
+          };
+          addDef(nameNode!.text, def);
+          if (node.type === "assignment" && targets.length === 1) {
+            const qualified = [owner, nameNode!.text].filter(Boolean)
+              .join("::");
+            classFactory(node.childForFieldName("right"), qualified, def, cref);
+          }
         }
       }
 
