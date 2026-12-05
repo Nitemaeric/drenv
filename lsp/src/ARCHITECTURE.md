@@ -490,8 +490,9 @@ perf hints are all version-independent and keep firing with an empty engine.
   half typed, goes to the parameter of that name, else to `**`; so does a bare
   word starting a keyword where the positional is optional, if it reads no local
   or method. An `@overload` is chosen for the argument being typed, not only the
-  ones written. A paren-less call has no node for an argument not written yet,
-  so after a name or `key:` and a space, or after a comma, the buffer is parsed
+  ones written, after the keyword names and positional arguments have narrowed
+  the choice. A paren-less call has no node for an argument not written yet, so
+  after a name or `key:` and a space, or after a comma, the buffer is parsed
   again aside with a placeholder at the cursor and that call is signed if it
   takes arguments; a local, or an operator after the cursor, is not such a call.
   A space after a written argument keeps the paren-less call it ends.

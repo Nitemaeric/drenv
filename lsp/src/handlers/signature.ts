@@ -442,6 +442,31 @@ const reads = (ctx: Ctx, uri: string, pos: Pos) => (word: Node): boolean =>
   ) ||
   !!engineChain(ctx, uri, word);
 
+/** The parameters positional arguments fill, and the one the `n`th (from 0)
+ * goes to, if any. */
+const positionalSlot = (kinds: ParamKind[], n: number): number | undefined => {
+  const slots = kinds.flatMap((k, i) =>
+    k === "positional" || k === "rest" ? [i] : []
+  );
+  const rest = slots.findIndex((i) => kinds[i] === "rest");
+  return slots[rest >= 0 ? Math.min(n, rest) : n];
+};
+
+/** The word the cursor is in or touching, standing as a whole argument: a
+ * keyword half typed, or an expression. */
+const wordAt = (call: Node, pos: Pos): Node | undefined => {
+  const current = argumentAt(call, pos);
+  return current?.type === "identifier" &&
+      current.endPosition.row === pos.line &&
+      pos.character <= current.endPosition.column
+    ? current
+    : undefined;
+};
+
+/** True when a positional argument may be left out here for a keyword. */
+const skippable = (labels: string[], slot: number): boolean =>
+  paramKind(labels[slot]!) === "rest" || labels[slot]!.includes("=");
+
 /** The parameter for the argument at the cursor. A keyword goes to the
  * parameter of that name wherever it is written, else to `**`. Positional
  * arguments count commas, and a `*` parameter takes all from its place on.
@@ -457,12 +482,7 @@ const activeParameter = (
   const typed = typedIndex(call, pos);
   const clamp = (i: number) => Math.max(0, Math.min(i, labels.length - 1));
   const kinds = labels.map(paramKind);
-  const slots = kinds.flatMap((k, i) =>
-    k === "positional" || k === "rest" ? [i] : []
-  );
-  const rest = slots.findIndex((i) => kinds[i] === "rest");
-  const positional = (n: number): number | undefined =>
-    slots[rest >= 0 ? Math.min(n, rest) : n];
+  const positional = (n: number) => positionalSlot(kinds, n);
 
   const current = argumentAt(call, pos);
   if (current?.type === "block_argument" && kinds.includes("block")) {
@@ -502,14 +522,8 @@ const activeParameter = (
   if (firstHash === undefined || firstHash >= typed) {
     const slot = positional(typed);
     if (slot !== undefined) {
-      const skippable = kinds[slot] === "rest" || labels[slot]!.includes("=");
-      // The cursor is in or touching the word.
-      const word = current?.type === "identifier" &&
-          current.endPosition.row === pos.line &&
-          pos.character <= current.endPosition.column
-        ? current
-        : undefined;
-      const keyword = skippable && word ? startingWith(word.text) : undefined;
+      const word = skippable(labels, slot) ? wordAt(call, pos) : undefined;
+      const keyword = word ? startingWith(word.text) : undefined;
       return keyword !== undefined && !known(word!) ? keyword : slot;
     }
   }
@@ -589,22 +603,101 @@ const argumentCounts = (sig: YardSig, call: Node, pos: Pos) => {
   };
 };
 
+/** True when the word the cursor is on reads nothing and starts a keyword of
+ * this overload, where a keyword may be written. */
+const beginsKeyword = (
+  sig: YardSig,
+  call: Node,
+  pos: Pos,
+  known: (word: Node) => boolean,
+): boolean => {
+  const word = wordAt(call, pos);
+  if (!word || known(word)) return false;
+  const labels = sig.params.map((p) => p.label);
+  const slot = positionalSlot(labels.map(paramKind), typedIndex(call, pos));
+  if (slot !== undefined && !skippable(labels, slot)) return false;
+  const written = argumentsOf(call).flatMap((a) => keywordOf(a.node) ?? []);
+  return declaredKeywords(sig).some((k) =>
+    k.startsWith(word.text) && !written.includes(k)
+  );
+};
+
+const declaredKeywords = (sig: YardSig): string[] =>
+  sig.params.flatMap((p) =>
+    paramKind(p.label) === "keyword"
+      ? [p.label.slice(0, p.label.indexOf(":"))]
+      : []
+  );
+
+/** False when an overload with keywords has no parameter for one of the
+ * positional arguments written: `move(1, |)` is not `move(point:, speed:)`. */
+const takesPositionals = (
+  sig: YardSig,
+  call: Node,
+  pos: Pos,
+  known: (word: Node) => boolean,
+): boolean => {
+  const kinds = sig.params.map((p) => paramKind(p.label));
+  if (!kinds.includes("keyword") && !kinds.includes("keyrest")) return true;
+  const half = beginsKeyword(sig, call, pos, known) ? wordAt(call, pos) : null;
+  return argumentsOf(call).every(({ node, index }) =>
+    isHashArgument(node) || node.id === half?.id ||
+    node.type === "block_argument" || node.type === "splat_argument" ||
+    positionalSlot(kinds, index) !== undefined
+  );
+};
+
+/** The overloads the written keywords point to: those declaring every name,
+ * else those whose `**` takes the rest, else none. A half-typed keyword counts
+ * as one. */
+const namedBy = (
+  overloads: YardSig[],
+  call: Node,
+  pos: Pos,
+  known: (word: Node) => boolean,
+): YardSig[] => {
+  const names = argumentsOf(call).flatMap((a) => keywordOf(a.node) ?? []);
+  const begun = overloads.filter((sig) => beginsKeyword(sig, call, pos, known));
+  if (!names.length) return begun;
+  const pool = begun.length ? begun : overloads;
+  const all = pool.filter((sig) =>
+    names.every((n) => declaredKeywords(sig).includes(n))
+  );
+  if (all.length) return all;
+  const open = pool.filter((sig) =>
+    sig.params.some((p) => paramKind(p.label) === "keyrest")
+  );
+  return open.length ? open : begun;
+};
+
 /** The overload for the argument being typed. `move(1, |)` is typing a second
  * argument, so `move(point)` is out even though one argument is written. A
  * cursor past the last comma needs an overload with room for one more: when
  * exactly one has it, that is the one. Otherwise the written arguments
- * decide, among the overloads with room. Zero or several stay quiet. */
+ * decide, among the overloads with room. Zero or several stay quiet. Before
+ * that, a keyword overload with no place for a positional argument written is
+ * out, and one overload the written keywords point to is the one. */
 const pickOverload = (
   overloads: YardSig[],
   call: Node,
   pos: Pos,
+  known: (word: Node) => boolean,
 ): YardSig | null => {
-  const room = overloads.map((sig) => {
+  const able = overloads.filter((sig) =>
+    takesPositionals(sig, call, pos, known)
+  );
+  const named = namedBy(able.length ? able : overloads, call, pos, known);
+  if (named.length === 1) return named[0]!;
+  const pool = named.length ? named : able.length ? able : overloads;
+  const room = pool.map((sig) => {
     const { written, typed } = argumentCounts(sig, call, pos);
     const more = typed >= written && typed > 0;
     return { sig, written, more, needed: more ? typed + 1 : written };
   }).filter((o) => holds(o.sig, o.needed));
-  if (room.length === 1 && room[0]!.more) return room[0]!.sig;
+  // Alone with room: for the argument being typed, or because the others
+  // cannot take a positional argument written here.
+  const narrowed = able.length < overloads.length;
+  if (room.length === 1 && (room[0]!.more || narrowed)) return room[0]!.sig;
   const fit = room.filter((o) => fits(o.sig, o.written));
   return fit.length === 1 ? fit[0]!.sig : null;
 };
@@ -631,7 +724,7 @@ const renderUser = (
   let written: string[];
   let ret: string | undefined;
   if (overloads.length) {
-    const sig = pickOverload(overloads, call, pos);
+    const sig = pickOverload(overloads, call, pos, reads(ctx, uri, pos));
     if (!sig) return null;
     pieces = sig.params.map((p) => pieceOf(p.name, p.label, p.type));
     written = sig.params.map((p) => p.label);

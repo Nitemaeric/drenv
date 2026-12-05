@@ -106,9 +106,11 @@ Show every method the engine or the project can actually reach.
       half-typed ones included; other keys go to `**`. Over an optional
       positional, a word that starts a keyword and reads nothing is that
       keyword. `shipped`
-- [x] `@overload` picked by argument count when one variant fits. Past the last
-      comma, the variant must have room for the argument being typed. Zero or
-      several fits stay quiet. `shipped`
+- [x] `@overload` picked by the written or half-typed keyword names, then by
+      argument count when one variant fits. A positional argument rules out a
+      keyword variant with no place for it. Past the last comma, the variant
+      must have room for the argument being typed. Zero or several fits stay
+      quiet. `shipped`
 
 ## Navigation
 
@@ -234,9 +236,9 @@ In:
   like any other constant.
 - `@!method` and `@!attribute` become definitions: completion, hover, and
   definition.
-- `@overload` supplies signature help when the argument count selects one
-  variant. A cursor past the last comma counts the argument being typed. When no
-  single variant is selected, signature help stays quiet.
+- `@overload` supplies signature help when the keyword names or the argument
+  count select one variant. A cursor past the last comma counts the argument
+  being typed. When no single variant is selected, signature help stays quiet.
 - A method with no `@param` or `@return` inherits them from the nearest ancestor
   method of the same name and the same singleton bit.
 - `Factory.` lists singleton methods (own, inherited, `extend`). `class << self`

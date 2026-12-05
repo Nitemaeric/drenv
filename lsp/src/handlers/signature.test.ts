@@ -1077,3 +1077,77 @@ describe("signature help for a half-typed keyword", () => {
     outside(0, "s.go(spe«)");
   });
 });
+
+describe("signature help for overloads told apart by keywords", () => {
+  const sig = (line: string) =>
+    helpAt([
+      "class Sprite",
+      "  # @overload move(x, y)",
+      "  #   @param x [Integer]",
+      "  #   @param y [Integer]",
+      "  # @overload move(point:, speed:)",
+      "  #   @param point [Hash]",
+      "  #   @param speed [Integer]",
+      "  def move(*args, **opts); end",
+      "  # @overload turn(by:)",
+      "  #   @param by [Integer]",
+      "  # @overload turn(by:, ease:)",
+      "  #   @param by [Integer]",
+      "  #   @param ease [Symbol]",
+      "  # @overload turn(to:, **rest)",
+      "  #   @param to [Integer]",
+      "  def turn(**opts); end",
+      "end",
+      "s = Sprite.new",
+      line,
+    ].join("\n"));
+  const kw = "s.move(point: Hash, speed: Integer)";
+
+  it("picks the overload that has the written keywords", () => {
+    assertEquals(sig("s.move(point: p«)"), `${kw} @0`);
+    assertEquals(sig("s.move(point: p, «)"), `${kw} @1`);
+    assertEquals(sig("s.move(speed: 1«)"), `${kw} @1`);
+    assertEquals(sig("s.move point: p, «"), `${kw} @1`);
+    assertEquals(sig("s.move speed: «"), `${kw} @1`);
+    assertEquals(
+      sig("s.turn(ease: :in«)"),
+      "s.turn(by: Integer, ease: Symbol) @1",
+    );
+    // `**` takes a name none declares beside the written one.
+    assertEquals(
+      sig("s.turn(to: 1, far: 2«)"),
+      "s.turn(to: Integer, **rest) @1",
+    );
+  });
+
+  it("picks the overload a half-typed keyword starts", () => {
+    assertEquals(sig("s.move(spe«)"), `${kw} @1`);
+    assertEquals(sig("s.move(point: p, spe«)"), `${kw} @1`);
+    assertEquals(sig("s.move spe«"), `${kw} @1`);
+    // A local is a positional argument.
+    assertEquals(
+      sig("spe = 1\ns.move(1, spe«)"),
+      "s.move(x: Integer, y: Integer) @1",
+    );
+  });
+
+  it("falls back to the count when the keywords do not settle it", () => {
+    // Both `by:` overloads hold one argument; only one fits it.
+    assertEquals(sig("s.turn(by: 1«)"), "s.turn(by: Integer) @0");
+    assertEquals(
+      sig("s.turn(by: 1, «)"),
+      "s.turn(by: Integer, ease: Symbol) @1",
+    );
+    assertEquals(sig("s.move(nope: 1, «)"), null);
+  });
+
+  it("leaves out a keyword overload for a positional argument", () => {
+    const xy = "s.move(x: Integer, y: Integer)";
+    assertEquals(sig("s.move(1«)"), `${xy} @0`);
+    assertEquals(sig("s.move(1, «)"), `${xy} @1`);
+    assertEquals(sig("s.move 1, 2«"), `${xy} @1`);
+    // Ruby makes the pair a hash for `y`.
+    assertEquals(sig("s.move(1, point: p«)"), `${xy} @1`);
+    assertEquals(sig("s.move(1, 2, 3«)"), null);
+  });
+});
