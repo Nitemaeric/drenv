@@ -1,19 +1,20 @@
-import {
-  Language,
-  type Node,
-  Parser,
-  type Tree,
-} from "npm:web-tree-sitter@0.25.3";
+import { Language, Parser, type Tree } from "npm:web-tree-sitter@0.25.3";
 
 export type { Node, Tree } from "npm:web-tree-sitter@0.25.3";
 
-/** A dangling `.`, `&.` or `::` that `parseRepaired` blanked. Positions are
- * in the original text; the tree holds spaces there. */
-export type Repair = {
-  token: "." | "&." | "::";
-  start: { line: number; character: number };
-  end: { line: number; character: number };
-};
+import {
+  type BudgetParse,
+  collapsed,
+  type Dangling,
+  errorWeight,
+  type Fix,
+  lostHeader,
+  type Repair,
+  repairSegment,
+  segmentsOf,
+} from "./repair.ts";
+
+export type { Repair } from "./repair.ts";
 
 // A token that ends its line, then the first word of the next code line.
 const DANGLING =
@@ -59,47 +60,32 @@ const RESERVED = new Set([
   "yield",
 ]);
 
-const MAX_REPAIRS = 8;
+// `k.` or `def self.` above a method: the `def` becomes the method name.
+const HEADER_WORDS = new Set(["class", "def", "module"]);
+// A line that is only `def`: the next line's `def` becomes its name.
+const BARE_DEF = /^[ \t]*def[ \t]*\r?$/m;
 
-/** Characters under ERROR nodes, plus one per ERROR and per missing node. An
- * `end` with nothing left to close is not an ERROR: tree-sitter reads it as
- * an identifier at the top level. It counts too. */
-const errorWeight = (tree: Tree): number => {
-  let weight = 0;
-  const visit = (node: Node) => {
-    if (node.isMissing) {
-      weight++;
-      return;
+type Dot = Dangling & { at: number; header: boolean };
+
+/** True when the file ends inside a heredoc whose terminator never comes.
+ * That is no ERROR: everything below the `<<~ID` is its body. */
+const endsInOpenHeredoc = (tree: Tree): boolean => {
+  let node = tree.rootNode;
+  for (;;) {
+    if (node.type === "heredoc_body") {
+      const end = node.lastChild;
+      return end?.type !== "heredoc_end" || end.endIndex === end.startIndex;
     }
-    if (node.type === "ERROR") {
-      weight += node.endIndex - node.startIndex + 1;
-      return;
-    }
-    if (!node.hasError) return;
-    for (let i = 0; i < node.childCount; i++) visit(node.child(i)!);
-  };
-  const root = tree.rootNode;
-  visit(root);
-  for (let i = 0; i < root.namedChildCount; i++) {
-    const child = root.namedChild(i)!;
-    if (child.type === "identifier" && child.text === "end") weight++;
+    const last = node.lastChild;
+    if (!last) return node.type === "heredoc_beginning";
+    node = last;
   }
-  return weight;
 };
 
-const positionAt = (text: string, index: number) => {
-  let line = 0;
-  let lineStart = 0;
-  for (
-    let nl = text.indexOf("\n");
-    nl !== -1 && nl < index;
-    nl = text.indexOf("\n", nl + 1)
-  ) {
-    line++;
-    lineStart = nl + 1;
-  }
-  return { line, character: index - lineStart };
-};
+/** Dangling dots tried one at a time in a file whose structure is whole. */
+const MAX_ALONE = 8;
+/** Segment repairs remembered between parses, in characters of key. */
+const MAX_REMEMBERED = 4_000_000;
 
 // `Parser.init` swaps the WASM module under every parser and tree made before
 // it, so it runs once per process however many `Ruby`s there are.
@@ -144,6 +130,12 @@ export class Ruby {
   #parser: RubyParser;
   #newParser: () => RubyParser;
   #repairs = new WeakMap<Tree, Repair[]>();
+  /** What `repairSegment` answered for a segment's text: null when it needs
+   * no repair. Typing in one method leaves every other segment as it was. */
+  #fixes = new Map<string, Fix | null>();
+  #fixesSize = 0;
+  /** Header lines `segmentsOf` has checked. */
+  #headers = new Map<string, boolean>();
 
   private constructor(newParser: () => RubyParser) {
     this.#newParser = newParser;
@@ -220,20 +212,60 @@ export class Ruby {
     }
   }
 
-  /** Tree for the index and the handlers. A completion dot left at the end of
-   * a line (`k.` before `end`) makes tree-sitter take the next keyword as the
-   * method name, so the `end`s no longer pair up and every enclosing
-   * `class` / `module` becomes ERROR. Such a `.`, `&.` or `::` is replaced by
-   * spaces, which keeps every position, and the text is parsed again. The
-   * repaired tree is used only when it has fewer errors than the plain one,
-   * or no more when the next word is `else` / `when` / `rescue` and the like. `repairs` lists what
-   * was blanked. */
+  /** Tree for the index and the handlers. Half-typed code (`k.` before `end`,
+   * an open `(`, an `if` with no `end` yet) makes tree-sitter turn every
+   * enclosing `class` / `module` into ERROR. When the plain tree has such an
+   * error (`collapsed`), the file is cut into segments by indentation
+   * (`segmentsOf`), each is repaired by itself (`repairSegment`) and the
+   * patched text is parsed. That tree is used only when it has fewer errors
+   * than the plain one. Text is blanked with spaces or added at the end of a
+   * line, so every row and column of real text is the same in both. `repairs`
+   * lists the changes.
+   *
+   * Any other text is parsed once and kept, errors and all, except a
+   * line-ending dot: it is blanked when that removes an error, and before
+   * `else` / `when` / `rescue` and the like (`k.else` is a call) when the
+   * result is no worse. */
   parseRepaired(text: string): Tree {
     const plain = this.parse(text);
-    type Candidate = { at: number; token: Repair["token"]; tie: boolean };
-    const candidates: Candidate[] = [];
+    try {
+      const weight = errorWeight(plain);
+      const open = endsInOpenHeredoc(plain);
+      const dangling = this.#dangling(text, plain);
+      // A tree with no error can still have taken the `def` below as the
+      // method name of `k.` or of a bare `def`.
+      if (
+        weight > 0 || open || dangling.some((d) => d.header) ||
+        BARE_DEF.test(text)
+      ) {
+        const repaired = this.#repairSegments(
+          text,
+          plain,
+          weight,
+          open,
+          dangling,
+        );
+        if (repaired) return repaired;
+      }
+      return this.#repairDots(
+        text,
+        plain,
+        weight,
+        weight === 0 ? dangling.filter((d) => d.tie) : dangling,
+      );
+    } catch (error) {
+      plain.delete();
+      throw error;
+    }
+  }
+
+  /** Line-ending `.` / `&.` / `::` that the next code word cannot continue. */
+  #dangling(text: string, plain: Tree): Dot[] {
+    const out: Dot[] = [];
+    let line = 0;
+    let lineStart = 0;
     for (const match of text.matchAll(DANGLING)) {
-      const token = match[1] as Repair["token"];
+      const token = match[1];
       const next = match[2];
       // `foo.\n  bar` is a chain, and `foo.\n  (1)` is `foo.call(1)`.
       const tie = next !== undefined && SPLIT_WORDS.has(next);
@@ -248,16 +280,34 @@ export class Ruby {
       ) {
         continue;
       }
-      candidates.push({ at, token, tie });
-      if (candidates.length === MAX_REPAIRS) break;
+      for (
+        let nl = text.indexOf("\n", lineStart);
+        nl !== -1 && nl < at;
+        nl = text.indexOf("\n", nl + 1)
+      ) {
+        line++;
+        lineStart = nl + 1;
+      }
+      const header = next !== undefined && HEADER_WORDS.has(next);
+      out.push({ at, line, character: at - lineStart, token, tie, header });
     }
-    if (candidates.length === 0) return plain;
+    return out;
+  }
 
+  /** `plain` has no error that reaches past its line. Each dot is blanked
+   * when the tree gets better, or no worse before `else` and the like: all
+   * together, then one at a time. Takes over `plain`. */
+  #repairDots(
+    text: string,
+    plain: Tree,
+    weight: number,
+    dots: Dot[],
+  ): Tree {
+    if (dots.length === 0) return plain;
     let tree = plain;
-    let weight = errorWeight(plain);
     let current = text;
-    let kept: Candidate[] = [];
-    const attempt = (group: Candidate[]): boolean => {
+    let kept: typeof dots = [];
+    const attempt = (group: typeof dots): boolean => {
       let candidate = current;
       for (const { at, token } of group) {
         candidate = candidate.slice(0, at) + " ".repeat(token.length) +
@@ -266,42 +316,133 @@ export class Ruby {
       const repaired = this.parse(candidate);
       const repairedWeight = errorWeight(repaired);
       const better = repairedWeight < weight ||
-        (repairedWeight === weight && group.every((c) => c.tie));
+        (repairedWeight === weight && group.every((d) => d.tie));
       if (!better) {
         repaired.delete();
         return false;
       }
-      tree.delete();
+      if (tree !== plain) tree.delete();
       tree = repaired;
       weight = repairedWeight;
       current = candidate;
       kept = [...kept, ...group];
       return true;
     };
-    // Two dangling dots each hide the other's repair: with one blanked the
-    // file is still one ERROR. All together first, then one at a time.
     try {
-      if (!attempt(candidates) && candidates.length > 1) {
-        for (const candidate of candidates) attempt([candidate]);
+      if (!attempt(dots) && dots.length > 1) {
+        for (const dot of dots.slice(0, MAX_ALONE)) attempt([dot]);
       }
     } catch (error) {
-      tree.delete();
+      // The caller frees `plain`.
+      if (tree !== plain) tree.delete();
       throw error;
     }
-    if (kept.length > 0) {
-      this.#repairs.set(
-        tree,
-        kept.sort((a, b) => a.at - b.at).map(({ at, token }) => ({
-          token,
-          start: positionAt(text, at),
-          end: positionAt(text, at + token.length),
-        })),
-      );
-    }
+    if (tree === plain) return plain;
+    plain.delete();
+    this.#repairs.set(
+      tree,
+      kept.sort((a, b) => a.at - b.at).map((d) => ({
+        kind: "blank" as const,
+        token: d.token,
+        start: { line: d.line, character: d.character },
+        end: { line: d.line, character: d.character + d.token.length },
+      })),
+    );
     return tree;
   }
 
-  /** What `parseRepaired` blanked to build this tree. */
+  /** Null when no error of `plain` reaches past its line and every header
+   * line is still a header in the tree, or when the patched text is no
+   * better: `plain` is then still the caller's. Else takes over `plain`. The
+   * work beyond the plain parse and the parse of the patched text is bounded
+   * by the size of the file. */
+  #repairSegments(
+    text: string,
+    plain: Tree,
+    weight: number,
+    open: boolean,
+    dangling: Dangling[],
+  ): Tree | null {
+    const lines = text.split("\n");
+    let budget = 2 * text.length + 20_000;
+    const parse: BudgetParse = (piece) => {
+      if (piece.length > budget) return null;
+      budget -= piece.length;
+      return this.parse(piece);
+    };
+    if (this.#fixesSize > MAX_REMEMBERED) {
+      this.#fixes.clear();
+      this.#headers.clear();
+      this.#fixesSize = 0;
+    }
+    const { segments, headers } = segmentsOf(lines, parse, this.#headers);
+    const lost = lostHeader(plain, headers, weight === 0);
+    if (!open && !lost && !(weight > 0 && collapsed(plain))) return null;
+    const byLine = new Map<number, Dangling[]>();
+    for (const d of dangling) {
+      const list = byLine.get(d.line) ?? [];
+      list.push(d);
+      byLine.set(d.line, list);
+    }
+    const patched = lines.slice();
+    const repairs: Repair[] = [];
+    for (const { first, last } of segments) {
+      const own = lines.slice(first, last + 1);
+      const dots: Dangling[] = [];
+      for (let row = first; row <= last; row++) {
+        for (const d of byLine.get(row) ?? []) {
+          dots.push({ ...d, line: row - first });
+        }
+      }
+      const key = own.join("\n") +
+        dots.map((d) => `\0${d.line}:${d.character}:${d.tie}`).join("");
+      let fix = this.#fixes.get(key);
+      if (fix === undefined) {
+        const whole = first === 0 && last === lines.length - 1
+          ? plain
+          : undefined;
+        fix = repairSegment(own, dots, parse, whole);
+        if (fix === undefined) continue;
+        this.#fixes.set(key, fix);
+        this.#fixesSize += key.length;
+      }
+      if (!fix) continue;
+      for (let row = 0; row < fix.lines.length; row++) {
+        patched[first + row] = fix.lines[row];
+      }
+      for (const r of fix.repairs) {
+        repairs.push({
+          ...r,
+          start: { line: r.start.line + first, character: r.start.character },
+          end: { line: r.end.line + first, character: r.end.character },
+        });
+      }
+    }
+    if (repairs.length === 0) return null;
+    const repaired = this.parse(patched.join("\n"));
+    const score = (tree: Tree, open: boolean, lost: boolean) =>
+      errorWeight(tree) + (open ? 1 : 0) + (lost ? 1 : 0);
+    let better: boolean;
+    try {
+      better = score(
+        repaired,
+        endsInOpenHeredoc(repaired),
+        lostHeader(repaired, headers, weight === 0),
+      ) < score(plain, open, lost);
+    } catch (error) {
+      repaired.delete();
+      throw error;
+    }
+    if (!better) {
+      repaired.delete();
+      return null;
+    }
+    plain.delete();
+    this.#repairs.set(repaired, repairs);
+    return repaired;
+  }
+
+  /** What `parseRepaired` changed to build this tree. */
   repairs(tree: Tree): readonly Repair[] {
     return this.#repairs.get(tree) ?? [];
   }

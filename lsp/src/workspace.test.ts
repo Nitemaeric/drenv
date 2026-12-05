@@ -343,6 +343,7 @@ describe("Workspace.indexFile with a dangling dot", () => {
     assertEquals(ws.fileText(uri), text);
     assertEquals(ws.fileTree(uri)!.rootNode.hasError, false);
     assertEquals(ws.fileRepairs(uri), [{
+      kind: "blank",
       token: "&.",
       start: { line: 2, character: 5 },
       end: { line: 2, character: 7 },

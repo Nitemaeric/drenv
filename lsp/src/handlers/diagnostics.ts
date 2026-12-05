@@ -153,9 +153,10 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   if (ctx.ws.parseError(uri) !== undefined) {
     // The tree is blank (see Workspace.indexFile); nothing else to check.
     return [{
+      // The first line: an empty range is not drawn.
       range: {
         start: { line: 0, character: 0 },
-        end: { line: 0, character: 0 },
+        end: { line: 1, character: 0 },
       },
       severity: 1,
       source: "drenv",
@@ -167,14 +168,21 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   const out: unknown[] = [];
   const severityAt: SeverityAt = tickReachability(ctx.ws);
 
-  // A dangling `.` / `&.` / `::` is blanked in the tree so the rest of the
-  // file still parses. The error is the token, not everything it swallowed.
+  // Half-typed code is blanked or closed in the tree so the rest of the file
+  // still parses. The error is that text, not everything it swallowed.
   for (const repair of ctx.ws.fileRepairs(uri)) {
     out.push({
       range: { start: repair.start, end: repair.end },
       severity: 1,
       source: "drenv",
-      message: `syntax error: expected a name after \`${repair.token}\``,
+      message: repair.kind === "insert"
+        ? `syntax error: missing ${
+          [...new Set(repair.token.split(" "))].map((t) => `\`${t}\``)
+            .join(" and ")
+        }`
+        : /^(?:\.|&\.|::)$/.test(repair.token)
+        ? `syntax error: expected a name after \`${repair.token}\``
+        : "syntax error",
     });
   }
 

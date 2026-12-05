@@ -196,7 +196,7 @@ describe("diagnostics — syntax errors", () => {
   });
 
   it("flags a bare ERROR node", () => {
-    const diags = run(engine, "def foo(\n");
+    const diags = run(engine, "x =\n");
     const err = diags.find((d) => d.message === "syntax error");
     assert(err, messages(diags).join(" | "));
     assertEquals(err.severity, 1);
