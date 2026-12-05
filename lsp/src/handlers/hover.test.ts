@@ -11,6 +11,8 @@ import { EngineIndex } from "../engine.ts";
 import type { Ctx } from "./ctx.ts";
 import { hover } from "./hover.ts";
 import { definition } from "./navigation.ts";
+import { completion } from "./completion.ts";
+import { signatureHelp } from "./signature.ts";
 
 let ruby: Ruby;
 let base: string;
@@ -201,6 +203,143 @@ describe("hover — engine api", () => {
       show(at(src, "solids", 5)),
       "**args.outputs.solids** — DragonRuby",
     );
+  });
+
+  it("shows the project's def for an engine module method the project redefines", async () => {
+    const dir = join(base, "engine-override", "7.11");
+    await ensureDir(join(dir, "docs", "oss", "dragon"));
+    await Deno.writeTextFile(
+      join(dir, "docs", "oss", "dragon", "geometry.rb"),
+      "module Geometry\n  def self.distance a, b\n  end\n" +
+        "  def self.angle_to a, b\n  end\nend\n",
+    );
+    const engine = await EngineIndex.build(ruby, dir);
+    const src = [
+      "module Geometry", // 0
+      "  # Project distance.", // 1
+      "  def self.distance(a, b, c); end", // 2
+      "end", // 3
+      "def tick args", // 4
+      "  Geometry.distance(1, 2, 3)", // 5
+      "  Geometry.angle_to(1, 2)", // 6
+      "end", // 7
+    ].join("\n");
+    const ctx = ctxOf({ "o.rb": src }, engine);
+    const out = value(hover(ctx, uri("o.rb"), at(src, "distance", 5)));
+    assertStringIncludes(out, "**Geometry.distance** — defined in");
+    assertStringIncludes(out, "Overrides DragonRuby's `Geometry.distance`.");
+    assertStringIncludes(out, "Project distance.");
+    assertEquals(
+      definition(ctx, uri("o.rb"), at(src, "distance", 5)).map((l) =>
+        l.range.start.line
+      ),
+      [2],
+    );
+    // A method the project leaves alone keeps the engine doc.
+    assertStringIncludes(
+      value(hover(ctx, uri("o.rb"), at(src, "angle_to", 6))),
+      "**Geometry.angle_to** — DragonRuby 7.11",
+    );
+  });
+
+  it("hover, completion and signature help agree on every engine receiver spelling", async () => {
+    const engine = await EngineIndex.build(ruby, join(base, "no-engine-2"));
+    engine.api.set("args", [{ label: "outputs", doc: "Engine outputs." }]);
+    engine.api.set("args.outputs", [{ label: "solids", doc: "Solids." }]);
+    engine.api.set("args.inputs.keyboard", [{ label: "left", doc: "Left." }]);
+    engine.api.set("args.gtk", [{
+      label: "notify",
+      doc: "Notify.",
+      signature: "notify(msg)",
+      params: [{ label: "msg", name: "msg", kind: "required" }],
+    }]);
+    // `«x»` marks a cursor; the marker is removed from the text.
+    const marked = (raw: string) => {
+      const marks: Record<string, { line: number; character: number }> = {};
+      const lines = raw.split("\n").map((line, row) =>
+        line.replace(/«(\w+)»/g, (_m, name: string, col: number) => {
+          const before = line.slice(0, col).replace(/«\w+»/g, "");
+          marks[name] = { line: row, character: before.length };
+          return "";
+        })
+      );
+      return { text: lines.join("\n"), marks };
+    };
+    const { text, marks } = marked([
+      "class Scene", // a superclass that has the readers
+      "  attr_gtk",
+      "end",
+      "class Game < Scene",
+      "  def tick",
+      "    $args.outputs.«a»solids",
+      "    @args.outputs.«b»solids",
+      "    $gtk.«c»notify",
+      "    self.args.outputs.«d»solids",
+      "    outputs.«e»solids",
+      "    self.outputs.«f»solids",
+      "    keyboard.«g»left",
+      "    $gtk.args.outputs.«h»solids",
+      "    gtk.«sig»notify(1)",
+      "    $args.outputs.«ca»",
+      "    x = 1",
+      "    outputs.«ce»",
+      "    x = 1",
+      "  end",
+      "  def self.build",
+      "    outputs.«n1»solids", // the class has no `outputs`
+      "  end",
+      "  def alias_local",
+      "    outputs = $args.outputs",
+      "    outputs.«n2»solids", // a local, even with attr_gtk
+      "    outputs.«cn2»",
+      "    x = 1",
+      "  end",
+      "end",
+      "class Plain",
+      "  def tick",
+      "    outputs.«n3»solids", // no attr_gtk here
+      "    my_outputs.«n4»solids",
+      "  end",
+      "end",
+      "class Mixed",
+      "  include AttrGTK",
+      "  def tick",
+      "    inputs.keyboard.«m»left",
+      "  end",
+      "end",
+      "",
+    ].join("\n"));
+    const ctx = ctxOf({ "g.rb": text }, engine);
+    const show = (k: string) =>
+      value(hover(ctx, uri("g.rb"), marks[k])).split("\n")[0];
+    const offers = (k: string) =>
+      (completion(ctx, uri("g.rb"), marks[k]) as { label: string }[]).map(
+        (i) => i.label,
+      );
+
+    for (const k of ["a", "b", "d", "e", "f", "h"]) {
+      assertEquals(show(k), "**args.outputs.solids** — DragonRuby unknown", k);
+    }
+    assertEquals(show("c"), "**args.gtk.notify** — DragonRuby unknown");
+    assertEquals(
+      show("g"),
+      "**args.inputs.keyboard.left** — DragonRuby unknown",
+    );
+    assertEquals(
+      show("m"),
+      "**args.inputs.keyboard.left** — DragonRuby unknown",
+    );
+    for (const k of ["n1", "n2", "n3", "n4"]) {
+      assert(!show(k).includes("DragonRuby"), `${k}: ${show(k)}`);
+    }
+    assertEquals(offers("ca"), ["solids"]);
+    assertEquals(offers("ce"), ["solids"]);
+    assertEquals(offers("cn2"), []);
+    const sig = signatureHelp(ctx, uri("g.rb"), {
+      line: marks.sig.line,
+      character: marks.sig.character + "notify(".length,
+    }) as { signatures: { label: string }[] } | null;
+    assertEquals(sig?.signatures[0].label, "gtk.notify(msg)");
   });
 });
 
@@ -737,5 +876,43 @@ describe("hover — misses", () => {
       hover(ctx, uri("a.rb"), at("def go\n  nowhere\nend\n", "nowhere", 1)),
       null,
     );
+  });
+});
+
+describe("hover — buffers that are not files", () => {
+  it("names a def in an untitled:, git: or other-scheme buffer", () => {
+    const src = [
+      "class Scratch", // 0
+      "  def m; end", // 1
+      "end", // 2
+      "Scratch.new.m", // 3
+      "Scratch.new", // 4
+    ].join("\n");
+    for (
+      const [doc, where] of [
+        ["untitled:Untitled-1", "Untitled-1"],
+        ["git:/proj/mygame/app/main.rb?ref=HEAD", "app/main.rb"],
+        ["zed://scratch/1.rb", "1.rb"],
+      ]
+    ) {
+      const ws = new Workspace(ruby);
+      ws.indexFile(doc, src);
+      const resolver = new Resolver(ws);
+      const ctx = {
+        ws,
+        resolver,
+        yard: new YardRenderer(resolver),
+        engine: emptyEngine,
+      };
+      const lines = src.split("\n");
+      assertEquals(
+        value(hover(ctx, doc, { line: 3, character: lines[3].length - 1 })),
+        `**Scratch#m** — defined in ${where}`,
+      );
+      assertEquals(
+        value(hover(ctx, doc, at(src, "Scratch", 4))),
+        `**Scratch** — defined in ${where}`,
+      );
+    }
   });
 });

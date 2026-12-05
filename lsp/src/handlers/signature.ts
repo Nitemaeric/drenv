@@ -9,6 +9,7 @@ import type { Node } from "../ruby.ts";
 import type { ApiEntry, Def, Pos, YardSig } from "../types.ts";
 import { typeArms } from "../yard.ts";
 import type { Ctx } from "./ctx.ts";
+import { engineChain } from "./engine-receiver.ts";
 
 const entryFor = (
   ctx: Ctx,
@@ -165,7 +166,8 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   // the receiver text the cursor is on.
   let entry = entryFor(
     ctx,
-    engineReceiverKey(receiverNode) ?? receiver,
+    engineChain(ctx, uri, receiverNode) ?? engineReceiverKey(receiverNode) ??
+      receiver,
     method,
     true,
   );

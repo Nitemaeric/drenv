@@ -1,11 +1,29 @@
 import { fromFileUrl } from "@std/path";
 
 import type { Resolver } from "../resolve.ts";
-import { constantPath, CORE_CLASSES, unwrapParens } from "../resolve.ts";
-import type { Node } from "../ruby.ts";
+import { constantPath, CORE_CLASSES } from "../resolve.ts";
 import { splitParam } from "../yard.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
+import { definedInWorkspace, engineChain } from "./engine-receiver.ts";
+import { knownMissing } from "./reach.ts";
+
+/** The last two path segments of a document URI, for "defined in". Any
+ * scheme: an `untitled:` or `git:` buffer has no file path to convert. */
+const rel = (uri: string): string => {
+  let path = uri;
+  try {
+    path = uri.startsWith("file:") ? fromFileUrl(uri) : new URL(uri).pathname;
+  } catch {
+    // Not a URL at all: show it as written.
+  }
+  try {
+    path = uri.startsWith("file:") ? path : decodeURIComponent(path);
+  } catch {
+    // Malformed escapes stay encoded.
+  }
+  return path.split("/").filter(Boolean).slice(-2).join("/") || uri;
+};
 
 /** The indexed method was synthesized from `attr`, `attr_reader`, or similar. */
 const isAttrLine = (ws: Ctx["ws"], def: Def): boolean => {
@@ -40,58 +58,17 @@ const commentFor = (
   return undefined;
 };
 
-/** The text of a call chain made of bare names: `args.outputs`, `$gtk.args`.
- * null when any link has arguments, a block, or is not a name. */
-const chainText = (node: Node): string | null => {
-  const bare = unwrapParens(node) ?? node;
-  if (bare.type === "identifier" || bare.type === "global_variable") {
-    return bare.text;
-  }
-  if (bare.type !== "call") return null;
-  if (bare.childForFieldName("arguments") || bare.childForFieldName("block")) {
-    return null;
-  }
-  const recv = bare.childForFieldName("receiver");
-  const method = bare.childForFieldName("method");
-  if (!recv || method?.type !== "identifier") return null;
-  const left = chainText(recv);
-  return left ? `${left}.${method.text}` : null;
-};
-
-/** The engine API chain whose member `nodeAt` names: the receiver of the call
- * `nodeAt` is the method of, read as `Geometry` / `::Geometry`, or as a chain
- * of bare names that is, or ends in, an engine chain (`$gtk.args.outputs` is
- * `args.outputs`). A local, a user method, or `my_outputs` is not. */
-const engineChainOf = (
-  nodeAt: Node | null | undefined,
-  isChain: (key: string) => boolean,
-): string | null => {
-  const call = nodeAt?.parent;
-  if (
-    !nodeAt || call?.type !== "call" ||
-    call.childForFieldName("method")?.id !== nodeAt.id
-  ) {
-    return null;
-  }
-  const recv = call.childForFieldName("receiver");
-  if (!recv) return null;
-  const bare = unwrapParens(recv) ?? recv;
-  if (bare.type === "constant") return isChain(bare.text) ? bare.text : null;
-  if (bare.type === "scope_resolution" && !bare.childForFieldName("scope")) {
-    const name = bare.childForFieldName("name");
-    return name?.type === "constant" && isChain(name.text) ? name.text : null;
-  }
-  const parts = chainText(bare)?.split(".") ?? [];
-  for (let i = 0; i < parts.length; i++) {
-    const key = parts.slice(i).join(".");
-    if (isChain(key)) return key;
-  }
-  return null;
-};
-
 export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const { ws, resolver, yard, engine } = ctx;
-  const md = (value: string) => ({ contents: { kind: "markdown", value } });
+  // Set when the project redefines the engine method under the cursor: the
+  // project's def is shown, with this line under its title.
+  let overrides = "";
+  const md = (value: string) => ({
+    contents: {
+      kind: "markdown",
+      value: overrides ? value.replace(/\n|$/, `\n\n${overrides}\n`) : value,
+    },
+  });
 
   // Instance/class variables resolve by enclosing class, not by name.
   const nodeAt = ws.fileTree(uri)?.rootNode.descendantForPosition({
@@ -122,11 +99,18 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   // Engine API doc? Only when the word under the cursor is the method of a
   // call whose receiver is an engine chain (`args.outputs`, `Geometry`), not
   // when the line merely contains `chain.word` somewhere else.
-  const chain = engineChainOf(nodeAt, (key) => engine.api.has(key));
+  const chain = nodeAt?.parent?.type === "call" &&
+      nodeAt.parent.childForFieldName("method")?.id === nodeAt.id
+    ? engineChain(ctx, uri, nodeAt.parent.childForFieldName("receiver"))
+    : null;
   const entry = chain
     ? engine.api.get(chain)?.find((e) => e.label === word)
     : undefined;
-  if (chain && entry) {
+  // `module Geometry; def self.distance` in the project replaces the
+  // engine's: hover follows definition and diagnostics to the project's def.
+  if (chain && entry && definedInWorkspace(ctx, chain, word)) {
+    overrides = `Overrides DragonRuby's \`${chain}.${word}\`.`;
+  } else if (chain && entry) {
     return md(
       `**${chain}.${word}** — DragonRuby ${engine.label}\n\n${entry.doc}`,
     );
@@ -187,11 +171,14 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
         return md(`**${cls}#${word}** — DragonRuby ${engine.label}\n\n${doc}`);
       }
       if (!CORE_CLASSES.has(cls)) {
-        const rel = (u: string) =>
-          fromFileUrl(u).split("/").slice(-2).join("/");
         // The same dispatch as definition: Ruby's method resolution order,
         // `extend` included for a constant receiver.
         const nearest = resolver.callTargets(uri, recv, word);
+        // The receiver's whole chain is visible and none of it has `word`:
+        // no same-named method elsewhere stands in.
+        if (nearest.length === 0 && knownMissing(ctx, uri, recv, word)) {
+          return null;
+        }
         const names = [...new Set(nearest.map((f) => qualifiedName(f, word)))];
         if (names.length === 1 && nearest[0]) {
           const files = [...new Set(nearest.map((f) => rel(f.uri)))];
@@ -213,7 +200,6 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     !resolver.outOfReach(uri, nodeAt, f)
   );
   if (found?.length) {
-    const rel = (u: string) => fromFileUrl(u).split("/").slice(-2).join("/");
     const qualified = (f: Def) => qualifiedName(f, word);
 
     // Hovering the def itself pins down exactly which one it is.

@@ -63,6 +63,16 @@ Show every method the engine or the project can actually reach.
 - [x] Engine hover reads the call under the cursor: its receiver must be an
       engine chain (`args.outputs`, `Geometry`). A local, a user method, or
       `my_outputs.solids` on the same line is not engine API. `shipped`
+- [x] Hover, completion and signature help share one engine-receiver test:
+      `$args.`, `@args.`, `self.args.`, `$gtk.`, `$gtk.args.` and, in a class
+      with `attr_gtk`, the bare `outputs.` / `inputs.` / `keyboard.` / `gtk.`. A
+      local alias (`outputs = args.outputs; outputs.`) gets neither. `shipped`
+- [x] A method the project redefines on an engine module
+      (`module Geometry; def self.distance`) hovers as the project's def and
+      says it overrides the engine's, as definition and diagnostics already
+      treat it. `shipped`
+- [x] Hover works in buffers that are not files (`untitled:`, `git:`): "defined
+      in" names the buffer's path. `shipped`
 - [x] Leading comments rendered as markdown, with RDoc `+code+`. `shipped`
 - [x] YARD rendered on hover: `@param`, `@return`, `@yield`, `@yieldparam`,
       `@yieldreturn`, `@raise`, `@note`, `@deprecated`, `@see`, `@example`.
@@ -124,9 +134,16 @@ Show every method the engine or the project can actually reach.
       `extend Walk` and `Kid.new.helper` through `include Walk` hover, jump,
       complete and sign nothing. A superclass's `Kid.create` still does.
       `shipped`
+- [x] A typed receiver whose whole chain is in the workspace and lacks the
+      method (`A::B::C.new.ax`, `Kid.new.only_other`) hovers and jumps nowhere,
+      as completion offers nothing. The match by name stays when the receiver
+      does not type or its chain has an engine or core class, an unresolved
+      superclass or mixin, `method_missing`, `define_method` and the like, or
+      the project defines the method on `Object`. `shipped`
 - [x] References. Locals and parameters stay inside the method. `name`, `name?`,
       `name!`, and `name=` stay apart. An operator method lists its definitions
-      and the syntax that calls it. `shipped`
+      and the syntax that calls it, started from any of them, `+=` and `&:+`
+      included. `shipped`
 - [x] The cursor reads the name Ruby reads: `a!=b` is `a`, `save!` and `empty?`
       keep their suffix. Hover, definition and references agree. `shipped`
 - [ ] References match the word, not the resolution. Accepted until a semantic

@@ -9,6 +9,7 @@ import {
 import type { Node } from "../ruby.ts";
 import type { Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
+import { engineChain, ownStatement } from "./engine-receiver.ts";
 
 export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   const { ws, resolver, yard, engine } = ctx;
@@ -54,32 +55,28 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     }));
   }
 
-  const chainMatch = prefix.match(
-    /([A-Za-z_][\w.]*)(?:&\.|\.)\s*[\p{L}\p{N}_?!]*$/u,
-  );
-  if (chainMatch) {
-    const chain = chainMatch[1]!;
-    const before = prefix.slice(0, chainMatch.index ?? 0);
-    // `Array.` and `::Array.` are the engine class. `Nest::Array.` is not.
-    const qualified = /[\w)\]]\s*::$/.test(before);
-    const entries = qualified ? undefined : engine.api.get(chain);
-    if (entries) {
-      const items: unknown[] = entries.map((e) => ({
-        label: e.label,
-        kind: 2, // Method
-        detail: e.signature,
-        documentation: { kind: "markdown", value: e.doc },
-      }));
-      // The project can reopen an engine module (`module Geometry; def
-      // self.my_helper`). Those methods are on the same receiver.
-      if (/^[A-Z]\w*$/.test(chain)) {
-        const seen = new Set(entries.map((e) => e.label));
-        for (const item of methodCompletions(ctx, chain, true)) {
-          if (!seen.has((item as { label: string }).label)) items.push(item);
-        }
+  // Engine receiver (`args.outputs.`, `$args.`, `@args.inputs.`, `Geometry.`,
+  // `attr_gtk`'s `outputs.`): the same test hover uses, on the receiver node.
+  const rawRecv = receiverNode(ctx, uri, pos, prefix);
+  const recv = rawRecv && ownStatement(expressionOf(rawRecv));
+  const chain = recv ? engineChain(ctx, uri, recv) : null;
+  const entries = chain ? engine.api.get(chain) : undefined;
+  if (chain && entries) {
+    const items: unknown[] = entries.map((e) => ({
+      label: e.label,
+      kind: 2, // Method
+      detail: e.signature,
+      documentation: { kind: "markdown", value: e.doc },
+    }));
+    // The project can reopen an engine module (`module Geometry; def
+    // self.my_helper`). Those methods are on the same receiver.
+    if (/^[A-Z]\w*$/.test(chain)) {
+      const seen = new Set(entries.map((e) => e.label));
+      for (const item of methodCompletions(ctx, chain, true)) {
+        if (!seen.has((item as { label: string }).label)) items.push(item);
       }
-      return items;
     }
+    return items;
   }
 
   const cls = engine.literalClass(prefix);
@@ -88,8 +85,6 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // One-hop typed receiver: `enemies = []` → `enemies.` completes Array;
   // `@anim = Klass.new` → `@anim.` completes the class's methods (inherited too);
   // `h = { f: 1 }` → `h.` completes the hash's keys (DragonRuby dot-access) too.
-  const rawRecv = receiverNode(ctx, uri, pos, prefix);
-  const recv = rawRecv && expressionOf(rawRecv);
   if (recv) {
     const lit = literalCoreClass(recv);
     const guess = lit

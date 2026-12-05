@@ -53,6 +53,8 @@ lsp/
       navigation.ts    → workspace, resolve, analyze
       signature.ts     → workspace, engine
       diagnostics.ts   → workspace, engine, analyze, resolve, perf
+      engine-receiver.ts  "is this receiver the engine chain X" → resolve
+      reach.ts         "recv's known chain lacks the method" → resolve
       manifest.ts      drenv.toml diagnostics + completion (P3) → utils/manifest (repo)
 ```
 
@@ -436,25 +438,48 @@ exactly as the spike does — literal-receiver core completion
 (`coreMethods`/`literalClass`), syntax-error diagnostics, and array-manipulation
 perf hints are all version-independent and keep firing with an empty engine.
 
-- `completion.ts`: `completion(ctx, uri, pos): unknown[]` — engine chains (a
-  constant chain such as `Geometry.` also lists the singleton methods the
-  workspace index holds for that name), literal-receiver methods (union of
-  `coreMethods(cls)` and `methodDocs(cls)` keys, with an `mruby` label
-  fallback), workspace fallback with unambiguous docs. The receiver before a dot
-  is climbed only through what binds as tightly as the dot (closing token, chain
-  link, constant path), so a pair, splat or operator around it is never taken.
+- `engine-receiver.ts`: `engineChain(ctx, uri, receiver)` — the one test of
+  "this receiver node is the engine chain X" that completion, hover and
+  signature help share. Roots: `args`, `$args`, `@args`, `self.args`, any
+  `x.args` (`$gtk.args`), `$gtk` (`args.gtk`), `Geometry` / `::Geometry`, and in
+  a class whose ancestors call `attr_gtk` / `attr_dr` (or include `AttrGTK`) the
+  AttrDR readers (`outputs`, `inputs`, `keyboard`, `gtk`, …) unless a local or
+  the class's own method shadows them. Every further link is a bare name with no
+  arguments or block, and the result must be an `engine.api` key. A local alias
+  (`outputs = args.outputs`) is not followed: the one-hop local typing types
+  literals and `Klass.new`, not engine chains. `engineConstant` is the cheap
+  constant-only part diagnostics uses.
+- `completion.ts`: `completion(ctx, uri, pos): unknown[]` — engine chains via
+  `engineChain` on the receiver node (a constant chain such as `Geometry.` also
+  lists the singleton methods the workspace index holds for that name),
+  literal-receiver methods (union of `coreMethods(cls)` and `methodDocs(cls)`
+  keys, with an `mruby` label fallback), workspace fallback with unambiguous
+  docs. The receiver before a dot is climbed only through what binds as tightly
+  as the dot (closing token, chain link, constant path), so a pair, splat or
+  operator around it is never taken.
 - `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api (only when the word
-  is the method of a call whose receiver is an `engine.api` chain, or ends in
-  one: `$gtk.args.outputs`); instance/class variables (attr-doc borrowing);
-  locals (`@param` doc extraction); def-site pinning; context candidates;
-  reopened-namespace collapse; ambiguous list. Order matters — preserve the
-  spike's branch order.
+  is the method of a call whose receiver `engineChain` accepts, unless the
+  project redefines that method on the engine module: then the project's def,
+  with an "Overrides DragonRuby's …" line, as definition and diagnostics do);
+  instance/class variables (attr-doc borrowing); locals (`@param` doc
+  extraction); def-site pinning; context candidates; reopened-namespace
+  collapse; ambiguous list. Order matters — preserve the spike's branch order.
 - `navigation.ts`: `definition(ctx, uri, pos)`, `references(ctx, uri, pos)` —
   local narrowing (method-scoped references), receiver narrowing through
   `callTargets` (the same dispatch as hover), context narrowing, plain
   `{uri, range}` payloads (strip Def extras). References match the word as text,
   with `name`, `name?`, `name!`, and `name=` distinct; setters (`name=`) and
   operator methods are read from the tree (definitions and calling syntax).
+- `reach.ts`: `knownMissing(ctx, uri, recv, word)` — true when `recv` types to
+  one workspace class whose whole chain the index sees (every superclass,
+  `include` and `extend` on every opening resolves to a workspace namespace;
+  none is a core class or `Object`/`Kernel`; no body uses `method_missing`,
+  `define_method`, `alias`, `attr_gtk`, `*_eval`, `prepend`, hooks and the like;
+  no `Struct.new` superclass) and `callTargets` finds `word` on neither side,
+  and the project does not define `word` on `Object`/`Kernel`. Hover and
+  definition then answer nothing instead of falling back to a same-named method
+  of another class. False whenever the receiver does not type, so the
+  match-by-name fallback stays for untyped receivers.
 - `signature.ts`: `signatureHelp(ctx, uri, pos)` — tree-based active param for
   engine methods and for user methods. The call is the innermost one whose
   argument list holds the cursor (`go(1, pl.foo|)` is `go`), else the one the
@@ -471,12 +496,14 @@ perf hints are all version-independent and keep firing with an empty engine.
   the workspace index defines on that module
   (`module Geometry; def
   self.my_helper`) is the project's: it is neither
-  unknown nor checked against an engine signature of the same name. `MUTATORS`,
-  the fixed `PERF_GUIDE` URL, and `mutationDuringIteration` are module
-  constants/functions here — syntax errors and perf hints are engine-independent
-  and fire with or without an engine, as in the spike. All gating rules
-  (VALIDITY_RECEIVERS only, literal args only, Information severity for perf)
-  preserved exactly, including message wording (client-test asserts on it).
+  unknown nor checked against an engine signature of the same name. A name on
+  the line after a line-ending dot (`Geometry.` typed above `Geometry.x`, which
+  parses as one chain) is not checked either. `MUTATORS`, the fixed `PERF_GUIDE`
+  URL, and `mutationDuringIteration` are module constants/functions here —
+  syntax errors and perf hints are engine-independent and fire with or without
+  an engine, as in the spike. All gating rules (VALIDITY_RECEIVERS only, literal
+  args only, Information severity for perf) preserved exactly, including message
+  wording (client-test asserts on it).
 
 ### server.ts (integration, rewritten last)
 

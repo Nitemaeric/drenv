@@ -319,6 +319,34 @@ Deno.test("a document that is not Ruby stays out of the Ruby index", async () =>
   }
 });
 
+Deno.test("a .toml buffer that is not a file is not a manifest and does not throw", async () => {
+  const root = await Deno.makeTempDir({ prefix: "drenv-lsp-server-" });
+  try {
+    await ensureDir(join(root, "mygame", "app"));
+    const sess = openSession(root);
+    await sess.request("initialize", {
+      processId: null,
+      rootUri: toFileUrl(root).href,
+      capabilities: {},
+    });
+    const uri = "untitled:/scratch/drenv.toml";
+    await sess.notify("textDocument/didOpen", {
+      textDocument: { uri, languageId: "toml", version: 1, text: "[x]\n" },
+    });
+    // A throwing handler still answers, with null. A non-manifest toml is [].
+    assertEquals(
+      await sess.request("textDocument/completion", {
+        textDocument: { uri },
+        position: { line: 0, character: 1 },
+      }),
+      [],
+    );
+    await sess.close();
+  } finally {
+    await Deno.remove(root, { recursive: true }).catch(() => {});
+  }
+});
+
 Deno.test("didChangeWatchedFiles Deleted preserves an open buffer's overlay", async () => {
   const root = await Deno.makeTempDir({ prefix: "drenv-lsp-server-" });
   try {

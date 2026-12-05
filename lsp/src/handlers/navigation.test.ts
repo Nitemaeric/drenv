@@ -730,6 +730,94 @@ describe("mixin order", () => {
   });
 });
 
+describe("a receiver whose whole chain lacks the method", () => {
+  const src = [
+    "module A", // 0
+    "  module X", // 1
+    "    def ax; end", // 2
+    "  end", // 3
+    "  module B", // 4
+    "    module X", // 5
+    "      def abx; end", // 6
+    "    end", // 7
+    "  end", // 8
+    "end", // 9
+    "module A::B", // 10
+    "  class C", // 11
+    "    include X", // 12
+    "  end", // 13
+    "end", // 14
+    "class Other", // 15
+    "  def only_other; end", // 16
+    "end", // 17
+    "class Kid; end", // 18
+    "class K1 < GTK::Thing; end", // 19
+    "class K2; include Missing; end", // 20
+    "class K3; def method_missing(*a); end; end", // 21
+    "class K4; define_method(:x) { }; end", // 22
+    "class K5 < Hash; end", // 23
+    "class K6 < Struct.new(:a); end", // 24
+    "class Object; def everywhere; end; end", // 25
+    "A::B::C.new.ax", // 26
+    "Kid.new.only_other", // 27
+    "Kid.only_other", // 28
+    "K1.new.only_other", // 29
+    "K2.new.only_other", // 30
+    "K3.new.only_other", // 31
+    "K4.new.only_other", // 32
+    "K5.new.only_other", // 33
+    "K6.new.only_other", // 34
+    "thing.only_other", // 35
+    "Kid.new.everywhere", // 36
+    "A::B::C.new.abx", // 37
+  ].join("\n");
+  const show = (ctx: Ctx, line: number, word: string) =>
+    (hover(ctx, uri("w.rb"), at(src, `.${word}`, line)) as {
+      contents?: { value?: string };
+    })?.contents?.value?.split("\n")[0] ?? null;
+  const jump = (ctx: Ctx, line: number, word: string) =>
+    definition(ctx, uri("w.rb"), {
+      line,
+      character: src.split("\n")[line].lastIndexOf(word) + 1,
+    }).map((l) => l.range.start.line);
+
+  it("names nothing when every class and module in the chain is known", () => {
+    const ctx = ctxOf({ "w.rb": src });
+    const hoverAt = (line: number, word: string) =>
+      hover(ctx, uri("w.rb"), {
+        line,
+        character: src.split("\n")[line].lastIndexOf(word) + 1,
+      });
+    for (
+      const [line, word] of [[26, "ax"], [27, "only_other"], [
+        28,
+        "only_other",
+      ]] as const
+    ) {
+      assertEquals(hoverAt(line, word), null, `${line} ${word}`);
+      assertEquals(jump(ctx, line, word), [], `${line} ${word}`);
+    }
+    // The method the chain does have still resolves.
+    assertEquals(jump(ctx, 37, "abx"), [6]);
+  });
+
+  it("keeps the match by name when the chain has something the index cannot see", () => {
+    const ctx = ctxOf({ "w.rb": src });
+    // Engine superclass, unresolved include, method_missing, define_method,
+    // a core superclass, a Struct superclass, an untyped receiver.
+    for (const line of [29, 30, 31, 32, 33, 34, 35]) {
+      assertEquals(jump(ctx, line, "only_other"), [16], `line ${line}`);
+      assertStringIncludes(
+        show(ctx, line, "only_other") ?? "",
+        "Other#only_other",
+        `line ${line}`,
+      );
+    }
+    // A method the project puts on Object is on every object.
+    assertEquals(jump(ctx, 36, "everywhere"), [25]);
+  });
+});
+
 describe("value constants", () => {
   const src = [
     "LIMIT = 9", // 0
@@ -896,6 +984,28 @@ describe("references — names and operators", () => {
     "send(:name=, 3)", // 13
     "n.name!=n", // 14
   ].join("\n");
+
+  it("finds an operator's references from `+=`, `a[0] +=` and `&:+`", () => {
+    const src = [
+      "class V", // 0
+      "  def +(o); end", // 1
+      "end", // 2
+      "v + 1", // 3
+      "v += 2", // 4
+      "a[0] += 3", // 5
+      "[v].reduce(&:+)", // 6
+      "v ||= 4", // 7
+    ].join("\n");
+    const plus = [1, 3, 4, 5, 6];
+    assertEquals(check(src, "+", 3), plus); // already worked
+    assertEquals(check(src, "+=", 4), plus);
+    assertEquals(check(src, "=", 4), plus); // the `=` of `+=`
+    assertEquals(check(src, "+=", 5), plus);
+    assertEquals(check(src, "+)", 6), plus);
+    assertEquals(check(src, ":+", 6), plus);
+    // `||=` is control flow, not a method.
+    assertEquals(check(src, "||=", 7), []);
+  });
 
   it("keeps name, name?, name! and name= apart", () => {
     assertEquals(check(NAMES, "name", 1), [1, 6, 11, 14]);
