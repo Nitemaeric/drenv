@@ -196,6 +196,75 @@ Deno.test("a buffer the parser throws on still gets diagnostics and recovers", a
   }
 });
 
+// Creating a symlink on Windows needs a privilege CI may not have.
+Deno.test({
+  name: "one file on disk is one index entry, however the client spells it",
+  ignore: Deno.build.os === "windows",
+  fn: async () => {
+    const tmp = await Deno.makeTempDir({ prefix: "drenv-lsp-server-" });
+    try {
+      const real = join(tmp, "proj");
+      const link = join(tmp, "link");
+      await ensureDir(join(real, "mygame", "app"));
+      const MAIN = "def tick args\n  helper_one\nend\n";
+      const UTIL = "def helper_one\nend\n";
+      await Deno.writeTextFile(join(real, "mygame", "app", "main.rb"), MAIN);
+      await Deno.writeTextFile(join(real, "mygame", "app", "util.rb"), UTIL);
+      await Deno.symlink(real, link);
+      const mainUri = toFileUrl(join(link, "mygame", "app", "main.rb")).href;
+      const realUtil = toFileUrl(join(real, "mygame", "app", "util.rb")).href;
+
+      // The workspace is opened through the symlink.
+      const sess = openSession(link);
+      await sess.request("initialize", {
+        processId: null,
+        rootUri: toFileUrl(link).href,
+        capabilities: {},
+      });
+      await sess.notify("textDocument/didOpen", {
+        textDocument: {
+          uri: mainUri,
+          languageId: "ruby",
+          version: 1,
+          text: MAIN,
+        },
+      });
+      const targets = async () =>
+        ((await sess.request("textDocument/definition", {
+          textDocument: { uri: mainUri },
+          position: { line: 1, character: 4 },
+        })) as { uri: string }[]).map((loc) => loc.uri);
+      const linkUtil = toFileUrl(join(link, "mygame", "app", "util.rb")).href;
+      assertEquals(await targets(), [linkUtil]);
+      for (
+        const sent of [
+          realUtil, // the editor resolved the symlink
+          linkUtil.replace("/app/", "/app//"),
+          realUtil.replace("/app/", "/lib/../app/"),
+        ]
+      ) {
+        await sess.notify("textDocument/didOpen", {
+          textDocument: {
+            uri: sent,
+            languageId: "ruby",
+            version: 1,
+            text: UTIL,
+          },
+        });
+        // While open, the reply uses the spelling the client opened.
+        assertEquals(await targets(), [sent], `open ${sent}`);
+        await sess.notify("textDocument/didClose", {
+          textDocument: { uri: sent },
+        });
+        assertEquals(await targets(), [linkUtil], `closed ${sent}`);
+      }
+      await sess.close();
+    } finally {
+      await Deno.remove(tmp, { recursive: true }).catch(() => {});
+    }
+  },
+});
+
 Deno.test("a document that is not Ruby stays out of the Ruby index", async () => {
   const root = await Deno.makeTempDir({ prefix: "drenv-lsp-server-" });
   try {

@@ -162,6 +162,8 @@ Warn only where the server owns the whole surface.
       workspace gets an idle server. `shipped`
 - [x] Indexes `mygame/` and `vendor/`. A `path:` dependency is not indexed
       twice. `shipped`
+- [x] One file on disk is one index entry, however the client spells it: a
+      symlinked root or file, `//`, `.` and `..`. `shipped`
 - [x] Engine index cached under `~/.drenv/cache/lsp`. `shipped`
 - [x] `drenv lsp doctor`. `shipped`
 

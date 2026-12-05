@@ -9,8 +9,10 @@ import {
   canonicalUri,
   detectProjectDirs,
   detectWorkspaceEngine,
+  rootAliases,
   vendorSkips,
   Workspace,
+  workspaceUri,
 } from "./workspace.ts";
 
 let ruby: Ruby;
@@ -1109,6 +1111,73 @@ describe("canonicalUri", () => {
     } finally {
       await Deno.remove(root, { recursive: true });
     }
+  });
+});
+
+describe("workspaceUri", () => {
+  it("drops a doubled slash, `.` and `..`", () => {
+    for (
+      const sent of [
+        "file:///p/app//util.rb",
+        "file:///p//app///util.rb",
+        "file:///p/lib/../app/util.rb",
+        "file:///p/app/./util.rb",
+      ]
+    ) assertEquals(canonicalUri(sent), "file:///p/app/util.rb");
+    // A UNC path keeps its host.
+    assertEquals(
+      canonicalUri("file://server/share//x.rb"),
+      "file://server/share/x.rb",
+    );
+  });
+
+  // Creating a symlink on Windows needs a privilege CI may not have.
+  it({
+    name: "keys a file reached through a symlink under the scanned root",
+    ignore: Deno.build.os === "windows",
+    fn: async () => {
+      const tmp = await Deno.makeTempDir();
+      try {
+        const real = join(tmp, "proj");
+        const link = join(tmp, "link");
+        await Deno.mkdir(join(real, "mygame", "app"), { recursive: true });
+        await Deno.writeTextFile(
+          join(real, "mygame", "app", "util.rb"),
+          "def helper_one\nend\n",
+        );
+        await Deno.symlink(real, link);
+        const ws = new Workspace(ruby);
+        await ws.scan([link], new Set());
+        const scanned = canonicalUri(
+          toFileUrl(join(link, "mygame", "app", "util.rb")).href,
+        );
+        assertEquals([...ws.fileUris()], [scanned]);
+        const aliases = rootAliases([link]);
+        const key = (path: string) =>
+          workspaceUri(toFileUrl(path).href, aliases);
+        // The real path, the link path and a doubled slash: one key.
+        assertEquals(key(join(real, "mygame", "app", "util.rb")), scanned);
+        assertEquals(key(join(link, "mygame", "app", "util.rb")), scanned);
+        assertEquals(
+          workspaceUri(scanned.replace("/app/", "/app//"), aliases),
+          scanned,
+        );
+        // A new unsaved file has no real path: its directory's stands in.
+        assertEquals(
+          key(join(real, "mygame", "app", "new.rb")),
+          canonicalUri(toFileUrl(join(link, "mygame", "app", "new.rb")).href),
+        );
+        // Outside every root, and another scheme, keep their spelling.
+        const outside = toFileUrl(join(tmp, "elsewhere", "x.rb")).href;
+        assertEquals(workspaceUri(outside, aliases), canonicalUri(outside));
+        assertEquals(
+          workspaceUri("untitled:Untitled-1", aliases),
+          "untitled:Untitled-1",
+        );
+      } finally {
+        await Deno.remove(tmp, { recursive: true });
+      }
+    },
   });
 });
 

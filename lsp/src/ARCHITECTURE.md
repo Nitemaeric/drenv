@@ -472,9 +472,13 @@ handler failure logs to stderr and answers `null` (never an LSP error object) â€
 it must never kill the server.** Unknown methods: respond `null` to requests,
 ignore notifications. Preserve the spike's initialize response shape. Every uri
 the client sends (document sync, watch events, request params) is mapped through
-`canonicalUri`, the spelling `scan` writes, so one file is one index entry;
-diagnostics and locations for an open document use the spelling the client
-opened it with.
+`workspaceUri`, so one file on disk is one index entry: `canonicalUri` fixes the
+spelling (percent-escapes, drive letter, `.`, `..`, `//`), then a file whose
+real path lies in an indexed root is spelled under that root as `scan` spells
+it, however the client reached it (a symlinked root, macOS `/private/tmp`). A
+file that does not exist yet resolves through its nearest existing directory.
+Diagnostics and locations for an open document use the spelling the client
+opened it with; other files use the root's spelling.
 
 ## Fleet contracts (P2 + P3)
 

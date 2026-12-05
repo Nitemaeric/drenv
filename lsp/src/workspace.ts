@@ -68,13 +68,16 @@ const splitAbsolute = (
 
 /** One spelling per file, the one the scan writes. Clients percent-encode
  * `(`, `)` and `+`, and VS Code on Windows sends `file:///c%3A/` for `C:`.
- * Any other scheme is returned as is. */
+ * `.` and `..` segments and a doubled `/` are dropped. Symlinks are not
+ * resolved here (see `workspaceUri`). Any other scheme is returned as is. */
 export const canonicalUri = (uri: string): string => {
   if (!uri.startsWith("file:")) return uri;
   try {
     const url = new URL(uri);
     const path = decodeURIComponent(url.pathname)
-      .replace(/^\/([a-zA-Z]):/, (_, drive) => `/${drive.toUpperCase()}:`);
+      .replace(/^\/([a-zA-Z]):/, (_, drive) => `/${drive.toUpperCase()}:`)
+      // `app//x.rb` is `app/x.rb`. (`URL` already reads `file:////x` as `/x`.)
+      .replace(/\/{2,}/g, "/");
     // What `toFileUrl` writes for this path, on any platform.
     const out = new URL("file:///");
     out.host = url.host;
@@ -84,6 +87,69 @@ export const canonicalUri = (uri: string): string => {
   } catch {
     return uri;
   }
+};
+
+/** An indexed root: its real path on disk, and the spelling `scan` writes the
+ * files under it with. */
+export type RootAlias = { real: string; spelled: string };
+
+/** `RootAlias` for each root that exists, a nested root first. */
+export const rootAliases = (roots: Iterable<string>): RootAlias[] => {
+  const out: RootAlias[] = [];
+  for (const spelled of roots) {
+    try {
+      out.push({ real: Deno.realPathSync(spelled), spelled });
+    } catch {
+      // A root that is gone maps nothing.
+    }
+  }
+  return out.sort((a, b) => b.real.length - a.real.length);
+};
+
+/** The real path of `path`. A file that does not exist yet (a new unsaved
+ * buffer) is its nearest existing directory's real path plus the rest. Null
+ * when nothing on the way resolves. */
+const realPathOf = (path: string): string | null => {
+  const rest: string[] = [];
+  for (let dir = path;;) {
+    try {
+      return join(Deno.realPathSync(dir), ...rest);
+    } catch {
+      const parent = dirname(dir);
+      if (parent === dir) return null;
+      rest.unshift(relative(parent, dir));
+      dir = parent;
+    }
+  }
+};
+
+/** `canonicalUri`, then one key per file on disk: a file whose real path lies
+ * in an indexed root is spelled under that root as `scan` spells it, however
+ * the client reached it (a symlinked root, macOS `/tmp` for `/private/tmp`).
+ * Outside every root, or for another scheme, the canonical spelling stays. */
+export const workspaceUri = (
+  uri: string,
+  aliases: readonly RootAlias[],
+): string => {
+  const canonical = canonicalUri(uri);
+  if (!canonical.startsWith("file:") || aliases.length === 0) {
+    return canonical;
+  }
+  let real: string | null;
+  try {
+    real = realPathOf(fromFileUrl(canonical));
+  } catch {
+    return canonical;
+  }
+  if (!real) return canonical;
+  for (const alias of aliases) {
+    const rel = relative(alias.real, real);
+    if (rel === "" || /^\.\.(?:[\\/]|$)/.test(rel) || isAbsolute(rel)) {
+      continue;
+    }
+    return canonicalUri(toFileUrl(join(alias.spelled, rel)).href);
+  }
+  return canonical;
 };
 
 const SKIP_VENDOR = [/[/\\]vendor[/\\]/];
