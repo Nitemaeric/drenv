@@ -258,7 +258,19 @@ const commandSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const offset = offsetOf(text, pos);
   if (!ENDS_ARGUMENT.test(text.slice(offset))) return null;
   const token = tokenBefore(tree, text, offset);
-  if (!token) return null;
+  if (!token) {
+    // The workspace tree is of repaired text, where a trailing comma may be
+    // blanked. Read the token from the text as it is typed.
+    if (!ctx.ws.fileRepairs(uri).length) return null;
+    const real = parseAside(tree, text);
+    if (!real) return null;
+    try {
+      const typed = tokenBefore(real, text, offset);
+      return typed ? pendingSignature(ctx, uri, tree, text, typed, pos) : null;
+    } finally {
+      real.delete();
+    }
+  }
   const pending = pendingSignature(ctx, uri, tree, text, token, pos);
   if (pending) return pending;
   // Only blank space on this line separates the cursor from a written one.
