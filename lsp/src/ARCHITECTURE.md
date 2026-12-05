@@ -53,6 +53,7 @@ lsp/
       navigation.ts    → workspace, resolve, analyze
       signature.ts     → workspace, engine
       diagnostics.ts   → workspace, engine, analyze, resolve, perf
+      engine-receiver.ts  "is this receiver the engine chain X" → resolve
       manifest.ts      drenv.toml diagnostics + completion (P3) → utils/manifest (repo)
 ```
 
@@ -402,17 +403,28 @@ exactly as the spike does — literal-receiver core completion
 (`coreMethods`/`literalClass`), syntax-error diagnostics, and array-manipulation
 perf hints are all version-independent and keep firing with an empty engine.
 
-- `completion.ts`: `completion(ctx, uri, pos): unknown[]` — engine chains (a
-  constant chain such as `Geometry.` also lists the singleton methods the
-  workspace index holds for that name), literal-receiver methods (union of
-  `coreMethods(cls)` and `methodDocs(cls)` keys, with an `mruby` label
-  fallback), workspace fallback with unambiguous docs.
+- `engine-receiver.ts`: `engineChain(ctx, uri, receiver)` — the one test of
+  "this receiver node is the engine chain X" that completion, hover and
+  signature help share. Roots: `args`, `$args`, `@args`, `self.args`, any
+  `x.args` (`$gtk.args`), `$gtk` (`args.gtk`), `Geometry` / `::Geometry`, and in
+  a class whose ancestors call `attr_gtk` / `attr_dr` (or include `AttrGTK`) the
+  AttrDR readers (`outputs`, `inputs`, `keyboard`, `gtk`, …) unless a local or
+  the class's own method shadows them. Every further link is a bare name with no
+  arguments or block, and the result must be an `engine.api` key. A local alias
+  (`outputs = args.outputs`) is not followed: the one-hop local typing types
+  literals and `Klass.new`, not engine chains. `engineConstant` is the cheap
+  constant-only part diagnostics uses.
+- `completion.ts`: `completion(ctx, uri, pos): unknown[]` — engine chains via
+  `engineChain` on the receiver node (a constant chain such as `Geometry.` also
+  lists the singleton methods the workspace index holds for that name),
+  literal-receiver methods (union of `coreMethods(cls)` and `methodDocs(cls)`
+  keys, with an `mruby` label fallback), workspace fallback with unambiguous
+  docs.
 - `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api (only when the word
-  is the method of a call whose receiver is an `engine.api` chain, or ends in
-  one: `$gtk.args.outputs`); instance/class variables (attr-doc borrowing);
-  locals (`@param` doc extraction); def-site pinning; context candidates;
-  reopened-namespace collapse; ambiguous list. Order matters — preserve the
-  spike's branch order.
+  is the method of a call whose receiver `engineChain` accepts); instance/class
+  variables (attr-doc borrowing); locals (`@param` doc extraction); def-site
+  pinning; context candidates; reopened-namespace collapse; ambiguous list.
+  Order matters — preserve the spike's branch order.
 - `navigation.ts`: `definition(ctx, uri, pos)`, `references(ctx, uri, pos)` —
   local narrowing (method-scoped references), receiver narrowing through
   `callTargets` (the same dispatch as hover), context narrowing, plain
