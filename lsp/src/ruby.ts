@@ -82,8 +82,9 @@ const endsInOpenHeredoc = (tree: Tree): boolean => {
   }
 };
 
-/** Dangling dots tried one at a time in a file whose structure is whole. */
-const MAX_ALONE = 8;
+/** Dangling dots tried one at a time in a file whose structure is whole.
+ * Each try is a parse of the file. */
+const MAX_ALONE = 3;
 /** Segment repairs remembered between parses, in characters of key. */
 const MAX_REMEMBERED = 4_000_000;
 

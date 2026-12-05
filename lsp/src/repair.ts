@@ -182,6 +182,7 @@ export const segmentsOf = (
   const indents: string[] = new Array(lines.length).fill("");
   let stop = lines.length;
   const unterminated = new Set<string>();
+  const body = new Uint8Array(lines.length);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.startsWith("__END__") && line.trim() === "__END__") {
@@ -223,6 +224,7 @@ export const segmentsOf = (
       }
       j = k + 1;
     }
+    for (let k = i + 1; k < j; k++) body[k] = 1;
     i = j - 1;
   }
 
@@ -388,9 +390,12 @@ export const segmentsOf = (
   let last = -1;
   for (let i = 0; i <= stop; i++) {
     if (i < stop && !structural[i]) {
-      // Blank and comment lines lead no segment, and a heredoc body ends one.
-      if (first === -1 && code[i] !== null) first = i;
-      if (first !== -1) last = i;
+      // Blank and comment lines are in a segment only between its code. A
+      // heredoc body is part of it.
+      if (code[i] !== null || (body[i] && first !== -1)) {
+        if (first === -1) first = i;
+        last = i;
+      }
       continue;
     }
     if (first !== -1) segments.push({ first, last });
@@ -722,7 +727,7 @@ export const repairSegment = (
       const lead = real.length - real.trimStart().length;
       repairs.push({
         kind: "insert",
-        token: appended[row].replace(/;/g, " ").trim().replace(/\s+/g, " "),
+        token: appended[row].replace(/;?(end|.)/g, "$1 ").trim(),
         start: { line: row, character: Math.min(lead, codeLength(real)) },
         end: { line: row, character: real.trimEnd().length },
       });
