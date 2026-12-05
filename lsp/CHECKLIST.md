@@ -49,6 +49,9 @@ Show every method the engine or the project can actually reach.
       `[r]` / `[w]` / `[rw]` follow YARD. `shipped`
 - [x] A dot typed as the last statement before `end` keeps the enclosing `class`
       / `module` in the index, so it completes like any other dot. `shipped`
+- [x] A dot completes wherever the expression sits: hash value, element,
+      argument, keyword value, splat, interpolation, operand, block body, or
+      ternary branch. `shipped`
 - [ ] `require` path completion. `out` — DragonRuby has no gem load path.
       Vendored libraries are indexed as source.
 - [ ] Ruby keyword snippets. `out` — the editor owns snippets. ruby-lsp and
@@ -76,14 +79,18 @@ Show every method the engine or the project can actually reach.
 
 ## Signature help
 
-- [x] Engine methods, paren-less calls included, with the active argument.
-      `shipped`
+- [x] Engine methods, paren-less calls included, with the active argument: the
+      one the cursor is in or touching, until a comma. `shipped`
 - [x] User methods. A method with no own or inherited `@param` / `@return` stays
       quiet. Engine signatures stay exact. `shipped`
 - [x] `@param` names and types on that signature. `shipped`
 - [x] Bare calls and `self.` calls: the method `self` reaches in the enclosing
       class chain, then a top-level def. `shipped`
 - [x] Help ends at the closing paren. An enclosing call takes over. `shipped`
+- [x] An argument that is itself a call (`go(1, pl.foo`) keeps the outer
+      signature until it opens its own arguments. `shipped`
+- [x] Keyword arguments highlight the parameter of that name, wherever written,
+      half-typed ones included; other keys go to `**`. `shipped`
 - [x] `@overload` picked by argument count when one variant fits. Past the last
       comma, the variant must have room for the argument being typed. Zero or
       several fits stay quiet. `shipped`

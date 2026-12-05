@@ -1469,3 +1469,110 @@ describe("completion — a dot on the last line of a method", () => {
     }
   });
 });
+
+describe("completion — a dot wherever the expression sits", () => {
+  const CLASSES = [
+    "class Player",
+    "  def hp; end",
+    "  # @return [Player]",
+    "  def twin; end",
+    "  def self.make; end",
+    "end",
+    "def tick args",
+    "  pl = Player.new",
+    "  @pl = Player.new",
+    "",
+  ].join("\n");
+
+  /** Labels completed at `¦` in `body`, one or more lines of a method. */
+  const complete = (body: string): string[] => {
+    const ws = new Workspace(ruby);
+    const resolver = new Resolver(ws);
+    const local: Ctx = {
+      ws,
+      resolver,
+      yard: new YardRenderer(resolver),
+      engine: ctx.engine,
+    };
+    const before = CLASSES + "  " + body.slice(0, body.indexOf("¦"));
+    const uri = "file:///test/anywhere.rb";
+    ws.indexFile(uri, before + body.slice(body.indexOf("¦") + 1) + "\nend\n");
+    const lines = before.split("\n");
+    const pos = { line: lines.length - 1, character: lines.at(-1)!.length };
+    return (completion(local, uri, pos) as { label: string }[]).map((i) =>
+      i.label
+    );
+  };
+
+  const completes = (bodies: string[], label = "hp") => {
+    for (const body of bodies) {
+      const labels = complete(body);
+      assert(labels.includes(label), `${body}: ${labels.slice(0, 5)}`);
+      // The receiver's methods only, not the bare-identifier list.
+      assert(!labels.includes("tick"), `${body}: bare list`);
+    }
+  };
+
+  it("completes in a hash value", () => {
+    completes([
+      "x = { text: pl.¦ }",
+      "x = {text:pl.¦}",
+      "x = { text: pl&.¦ }",
+      'x = { "a" => pl.¦ }',
+      "x = { :a => pl.¦ }",
+      "x = { text: pl.¦, y: 2 }",
+      "x = { a: { b: pl.¦ } }",
+      "x = [{ b: pl.¦ }]",
+      "foo({ b: pl.¦ })",
+      "args.outputs.labels << { x: 1, text: pl.¦ }",
+      "x = {\n    text: pl.¦,\n    y: 2\n  }",
+      "x = {\n    y: 2,\n    text: pl.¦ }",
+      "x = { text: @pl.¦ }",
+      "x = { text: pl.twin.¦ }",
+      "x = { text: pl.twin().¦ }",
+      "x = { text: pl.h¦ }",
+    ]);
+    completes(["x = { text: Player.¦ }"], "make");
+    completes(["x = { text: [1].¦ }"], "map");
+  });
+
+  it("completes in an argument, keyword value or splat", () => {
+    completes([
+      "foo(pl.¦)",
+      "foo(1, pl.¦, 2)",
+      "foo 1, pl.¦",
+      "foo(key: pl.¦)",
+      "foo(1, key: pl.¦, b: 2)",
+      "foo key: pl.¦",
+      "foo(a: 1,\n    b: pl.¦)",
+      "foo(*pl.¦)",
+      "foo(**pl.¦)",
+      "foo(&pl.¦)",
+      "x = { a: 1, **pl.¦ }",
+    ]);
+  });
+
+  it("completes in an array, interpolation, operator, block or ternary", () => {
+    completes([
+      "x = [1, pl.¦, 2]",
+      'x = "a #{pl.¦} b"',
+      'x = { t: "#{pl.¦}" }',
+      "x = pl.¦",
+      "x ||= pl.¦",
+      "x = 1 + pl.¦",
+      "x = pl.¦ + 1",
+      "x = (1 + pl.¦) * 2",
+      "x = a && pl.¦",
+      "foo { pl.¦ }",
+      "foo { |a| pl.¦ }",
+      "x = -> { pl.¦ }",
+      "foo do\n    pl.¦\n  end",
+      "x = a ? pl.¦ : 2",
+      "x = a ? 1 : pl.¦",
+    ]);
+  });
+
+  it("does not take the argument of `yield(…).` as the receiver", () => {
+    assert(!complete("x = { a: yield(pl).¦ }").includes("hp"));
+  });
+});

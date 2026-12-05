@@ -81,6 +81,32 @@ const engineSingletonOnly = (
   return !!matches?.length && matches.every((e) => e.singleton);
 };
 
+/** True when the cursor is among this call's arguments: between its
+ * parentheses, or from the first argument of a paren-less call up to its
+ * block. `pl.foo` has none. */
+const holdsCursor = (call: Node, pos: Pos): boolean => {
+  const args = call.childForFieldName("arguments");
+  const open = args?.firstChild;
+  if (!args || !open) return false;
+  if (open.type === "(") {
+    return beforeOrAt(pos, open.endPosition.row, open.endPosition.column) &&
+      !closedBefore(call, pos);
+  }
+  const block = call.childForFieldName("block")?.startPosition;
+  return beforeOrAt(pos, args.startPosition.row, args.startPosition.column) &&
+    !(block && beforeOrAt(pos, block.row, block.column));
+};
+
+/** The nearest call, from `call` outwards, whose arguments the cursor is in.
+ * A body in between (`private def tick`) starts over. */
+const argumentOwner = (call: Node | null, pos: Pos): Node | null => {
+  for (let node = call; node; node = node.parent) {
+    if (/^(method|singleton_method|class|module)$/.test(node.type)) break;
+    if (node.type === "call" && holdsCursor(node, pos)) return node;
+  }
+  return null;
+};
+
 /** True when the cursor is past the `)` that closes this call's arguments.
  * The call is finished: its signature is no longer the one being typed. */
 const closedBefore = (call: Node, pos: Pos): boolean => {
@@ -102,7 +128,11 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const here = at(pos.character);
   const prev = at(pos.character - 1);
   let node = commaCall(here) ?? commaCall(prev) ?? callFrom(prev);
-  // `f.go(1, 2)|` and the block after it belong to the enclosing call, if any.
+  // `go(1, pl.foo|)` is typing an argument of `go`. With no argument list
+  // around the cursor, it is on a method name: sign that call.
+  const owner = argumentOwner(node, pos);
+  if (owner) node = owner;
+  // `f.go(1, 2)|` and the block after it are past that call.
   while (node && closedBefore(node, pos)) node = callFrom(node.parent);
   if (!node) return null;
 
@@ -152,7 +182,11 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     }
   }
   if (entry?.params?.length) {
-    const active = activeIndex(node, pos);
+    const active = activeParameter(
+      entry.params.map((p) => p.label),
+      node,
+      pos,
+    );
     return {
       signatures: [{
         label: `${receiver}.${entry.signature}`,
@@ -160,7 +194,7 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
         parameters: entry.params.map((p) => ({ label: p.label })),
       }],
       activeSignature: 0,
-      activeParameter: Math.min(active, entry.params.length - 1),
+      activeParameter: active,
     };
   }
   if (entry) return null;
@@ -168,23 +202,8 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   return userSignature(ctx, uri, node, receiver, receiverNode, method, pos);
 };
 
-const activeIndex = (call: Node, pos: Pos): number => {
-  let active = 0;
-  const argsNode = call.childForFieldName("arguments");
-  if (!argsNode) return 0;
-  for (let i = 0; i < argsNode.namedChildCount; i++) {
-    const child = argsNode.namedChild(i)!;
-    if (beforeOrAt(pos, child.endPosition.row, child.endPosition.column)) {
-      active = i + 1;
-    } else {
-      active = i;
-      break;
-    }
-  }
-  return active;
-};
-
-/** Index of the argument the cursor is in: the commas written before it. */
+/** Index of the argument the cursor is in or touching: the commas written
+ * before it. Only a comma moves on, so `go(1|)` is still the first. */
 const typedIndex = (call: Node, pos: Pos): number => {
   const args = call.childForFieldName("arguments");
   let n = 0;
@@ -196,6 +215,127 @@ const typedIndex = (call: Node, pos: Pos): number => {
     ) n++;
   }
   return n;
+};
+
+/** The written arguments, each with the number of commas before it. */
+const argumentsOf = (call: Node): { node: Node; index: number }[] => {
+  const args = call.childForFieldName("arguments");
+  const out: { node: Node; index: number }[] = [];
+  let index = 0;
+  for (let i = 0; i < (args?.childCount ?? 0); i++) {
+    const node = args!.child(i)!;
+    if (node.type === ",") index++;
+    else if (
+      node.isNamed &&
+      !["comment", "heredoc_body", "ERROR"].includes(node.type)
+    ) out.push({ node, index });
+  }
+  return out;
+};
+
+/** The argument between the commas around the cursor, if written yet. */
+const argumentAt = (call: Node, pos: Pos): Node | undefined => {
+  const typed = typedIndex(call, pos);
+  const node = argumentsOf(call).find((a) => a.index === typed)?.node;
+  // A paren-less list ending in a comma runs on into the next line.
+  const open = call.childForFieldName("arguments")?.firstChild;
+  if (node && open?.type !== "(" && node.startPosition.row > pos.line) {
+    return undefined;
+  }
+  return node;
+};
+
+const isHashArgument = (node: Node): boolean =>
+  node.type === "pair" || node.type === "hash_splat_argument";
+
+/** The keyword a `speed:`, `"speed":` or `:speed =>` argument names. */
+const keywordOf = (pair: Node): string | undefined => {
+  if (pair.type !== "pair") return undefined;
+  const key = pair.childForFieldName("key");
+  if (key?.type === "hash_key_symbol") return key.text;
+  if (key?.type === "simple_symbol") return key.text.slice(1);
+  if (key?.type === "string" && pair.child(1)?.type === ":") {
+    return key.text.slice(1, -1);
+  }
+  return undefined;
+};
+
+type ParamKind = "positional" | "rest" | "keyword" | "keyrest" | "block";
+
+/** `label` is the parameter as written: `x = 1`, `speed:`, `**opts`. */
+const paramKind = (label: string): ParamKind => {
+  if (label.startsWith("**")) return "keyrest";
+  if (label.startsWith("*")) return "rest";
+  if (label.startsWith("&")) return "block";
+  return /^[\p{L}_][\p{L}\p{N}_]*[?!]?:(?!:)/u.test(label)
+    ? "keyword"
+    : "positional";
+};
+
+/** The parameter for the argument at the cursor. A keyword goes to the
+ * parameter of that name wherever it is written, else to `**`. Positional
+ * arguments count commas, and a `*` parameter takes all from its place on.
+ * With no keyword parameters, trailing `k: v` pairs are one positional
+ * hash. */
+const activeParameter = (
+  labels: string[],
+  call: Node,
+  pos: Pos,
+): number => {
+  const typed = typedIndex(call, pos);
+  const clamp = (i: number) => Math.max(0, Math.min(i, labels.length - 1));
+  const kinds = labels.map(paramKind);
+  const slots = kinds.flatMap((k, i) =>
+    k === "positional" || k === "rest" ? [i] : []
+  );
+  const rest = slots.findIndex((i) => kinds[i] === "rest");
+  const positional = (n: number): number | undefined =>
+    slots[rest >= 0 ? Math.min(n, rest) : n];
+
+  const current = argumentAt(call, pos);
+  if (current?.type === "block_argument" && kinds.includes("block")) {
+    return kinds.indexOf("block");
+  }
+  const written = argumentsOf(call);
+  const firstHash = written.find((a) => isHashArgument(a.node))?.index;
+  const keyrest = kinds.indexOf("keyrest");
+  if (keyrest < 0 && !kinds.includes("keyword")) {
+    const n = Math.min(typed, firstHash ?? typed);
+    return positional(n) ?? clamp(n);
+  }
+
+  const taken = new Set(
+    written.filter((a) => a.index !== typed).map((a) => keywordOf(a.node)),
+  );
+  const open = labels.flatMap((label, index) => {
+    const name = label.slice(0, label.indexOf(":"));
+    return kinds[index] === "keyword" && !taken.has(name)
+      ? [{ name, index }]
+      : [];
+  });
+  const other = keyrest >= 0 ? keyrest : open[0]?.index ?? clamp(typed);
+  const startingWith = (text: string) =>
+    open.find((k) => k.name.startsWith(text))?.index;
+
+  if (current && isHashArgument(current)) {
+    const name = keywordOf(current);
+    if (name === undefined) return other;
+    const exact = labels.findIndex((label, i) =>
+      kinds[i] === "keyword" && label.startsWith(`${name}:`)
+    );
+    if (exact >= 0) return exact;
+    return keyrest >= 0 ? keyrest : startingWith(name) ?? other;
+  }
+  // Nothing positional may follow a keyword.
+  if (firstHash === undefined || firstHash >= typed) {
+    const slot = positional(typed);
+    if (slot !== undefined) return slot;
+  }
+  // `go(1, spe|)` is a keyword half typed; after a comma, the next one due.
+  if (current?.type === "identifier") {
+    return startingWith(current.text) ?? other;
+  }
+  return current ? other : open[0]?.index ?? other;
 };
 
 /** The method a call on `self` reaches from this node: the enclosing class
@@ -224,18 +364,6 @@ const selfMethod = (
   return top.length === 1 ? top[0] : undefined;
 };
 
-const argCount = (call: Node): number => {
-  const args = call.childForFieldName("arguments");
-  if (!args) return 0;
-  let n = 0;
-  for (let i = 0; i < args.namedChildCount; i++) {
-    const t = args.namedChild(i)!.type;
-    if (t === "block" || t === "do_block" || t === "block_argument") continue;
-    n++;
-  }
-  return n;
-};
-
 const formatType = (type: string): string => typeArms(type).join(", ");
 
 const arity = (sig: YardSig) => {
@@ -258,6 +386,27 @@ const holds = (sig: YardSig, count: number): boolean => {
   return rest || count <= required + optional;
 };
 
+/** How many arguments are written, and the index of the one being typed. An
+ * overload with no keyword parameters takes trailing `k: v` pairs as one
+ * hash. `&blk` fills no parameter. */
+const argumentCounts = (sig: YardSig, call: Node, pos: Pos) => {
+  const list = argumentsOf(call).filter((a) =>
+    a.node.type !== "block_argument"
+  );
+  const keywords = sig.params.some((p) =>
+    ["keyword", "keyrest"].includes(paramKind(p.label))
+  );
+  const hash = keywords
+    ? undefined
+    : list.find((a) => isHashArgument(a.node))?.index;
+  const typed = typedIndex(call, pos);
+  const onBlock = argumentAt(call, pos)?.type === "block_argument";
+  return {
+    written: hash === undefined ? list.length : hash + 1,
+    typed: onBlock ? 0 : Math.min(typed, hash ?? typed),
+  };
+};
+
 /** The overload for the argument being typed. `move(1, |)` is typing a second
  * argument, so `move(point)` is out even though one argument is written. A
  * cursor past the last comma needs an overload with room for one more: when
@@ -268,13 +417,14 @@ const pickOverload = (
   call: Node,
   pos: Pos,
 ): YardSig | null => {
-  const written = argCount(call);
-  const typed = typedIndex(call, pos);
-  const needed = typed >= written && typed > 0 ? typed + 1 : written;
-  const room = overloads.filter((s) => holds(s, needed));
-  if (needed > written && room.length === 1) return room[0]!;
-  const fit = room.filter((s) => fits(s, written));
-  return fit.length === 1 ? fit[0]! : null;
+  const room = overloads.map((sig) => {
+    const { written, typed } = argumentCounts(sig, call, pos);
+    const more = typed >= written && typed > 0;
+    return { sig, written, more, needed: more ? typed + 1 : written };
+  }).filter((o) => holds(o.sig, o.needed));
+  if (room.length === 1 && room[0]!.more) return room[0]!.sig;
+  const fit = room.filter((o) => fits(o.sig, o.written));
+  return fit.length === 1 ? fit[0]!.sig : null;
 };
 
 const pieceOf = (
@@ -294,11 +444,14 @@ const renderUser = (
   const { resolver } = ctx;
   const overloads = target.tags?.overloads ?? [];
   let pieces: string[];
+  // The parameters as written: a typed piece no longer shows `*` or `:`.
+  let written: string[];
   let ret: string | undefined;
   if (overloads.length) {
     const sig = pickOverload(overloads, call, pos);
     if (!sig) return null;
     pieces = sig.params.map((p) => pieceOf(p.name, p.label, p.type));
+    written = sig.params.map((p) => p.label);
     ret = sig.returns;
     if (!ret && !sig.params.some((p) => p.type)) return null;
   } else {
@@ -306,12 +459,13 @@ const renderUser = (
     pieces = ruby.map((p) =>
       pieceOf(p.name, p.label, resolver.paramType(target, p.name)?.type)
     );
+    written = ruby.map((p) => p.label);
     ret = resolver.returnType(target)?.type;
     const typed = !!ret || ruby.some((p, i) => pieces[i] !== p.label);
     if (requireTypes && !typed) return null;
   }
 
-  const active = activeIndex(call, pos);
+  const active = activeParameter(written, call, pos);
   const arrow = ret ? ` → ${formatType(ret)}` : "";
   const doc = target.doc
     ? {
@@ -328,9 +482,7 @@ const renderUser = (
       parameters: pieces.map((label) => ({ label })),
     }],
     activeSignature: 0,
-    activeParameter: pieces.length === 0
-      ? 0
-      : Math.min(active, pieces.length - 1),
+    activeParameter: active,
   };
 };
 
