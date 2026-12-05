@@ -202,6 +202,44 @@ describe("diagnostics — syntax errors", () => {
     assertEquals(err.severity, 1);
   });
 
+  it("marks an unclosed bracket on its own line, not over the class", () => {
+    const diags = run(
+      engine,
+      "class Kid\n  def run\n    foo(1,\n  end\n  def after; end\nend\n",
+    ) as (Diag & { range: unknown })[];
+    assertEquals(
+      diags.filter((d) => d.message.startsWith("syntax error")).map((d) => [
+        d.message,
+        d.severity,
+        d.range,
+      ]),
+      [[
+        "syntax error: missing `)`",
+        1,
+        {
+          start: { line: 2, character: 4 },
+          end: { line: 2, character: 10 },
+        },
+      ]],
+    );
+  });
+
+  it("shows a parse failure on the first line", () => {
+    // The parser throws on a heredoc identifier this long.
+    const id = "A".repeat(300);
+    const diags = run(
+      engine,
+      `def gone; end\nX = <<~${id}\n  hi\n${id}\n`,
+    ) as (Diag & { range: unknown })[];
+    assertEquals(diags.length, 1);
+    assert(diags[0].message.startsWith("the Ruby parser cannot read"));
+    // An empty range is not drawn by editors.
+    assertEquals(diags[0].range, {
+      start: { line: 0, character: 0 },
+      end: { line: 1, character: 0 },
+    });
+  });
+
   it("underlines a dangling dot, not the class it sits in", () => {
     const text = [
       "class Kid",

@@ -160,6 +160,28 @@ describe("Ruby", () => {
     tree.delete();
   });
 
+  it("parseRepaired closes what a method leaves open, at the end of its line", async () => {
+    const ruby = await Ruby.init();
+    const text =
+      "class Kid\n  def run\n    foo([1,\n  end\n  def after; end\nend\n";
+    const plain = ruby.parse(text);
+    assertEquals(plain.rootNode.firstChild?.type, "ERROR");
+    plain.delete();
+    const tree = ruby.parseRepaired(text);
+    assertEquals(tree.rootNode.hasError, false);
+    // Rows and columns of the real text are unchanged: the closers sit past
+    // the last character of the line.
+    assertEquals(tree.rootNode.text.split("\n")[2], "    foo([1,])");
+    assertEquals(tree.rootNode.text.replace("])", ""), text);
+    assertEquals(ruby.repairs(tree), [{
+      kind: "insert",
+      token: "] )",
+      start: { line: 2, character: 4 },
+      end: { line: 2, character: 11 },
+    }]);
+    tree.delete();
+  });
+
   it("parseRepaired frees every tree it does not return", async () => {
     const ruby = await Ruby.init();
     // Two dangling dots: the plain tree, the both-blanked tree and, with the

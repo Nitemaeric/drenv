@@ -351,6 +351,33 @@ describe("Workspace.indexFile with a dangling dot", () => {
     ws.indexFile(uri, "class Kid\n  def run\n    k.go\n  end\nend\n");
     assertEquals(ws.fileRepairs(uri), []);
   });
+
+  it("files methods under their class while a bracket or block is open", () => {
+    const ws = new Workspace(ruby);
+    const text =
+      "module Game\r\n  class Kid\r\n    def run\r\n      if ready\r\n        pl.hit(\r\n    end\r\n    def after; end\r\n  end\r\nend\r\n";
+    ws.indexFile(uri, text);
+    // The text is the user's; only the tree has the closers.
+    assertEquals(ws.fileText(uri), text);
+    assertEquals(ws.fileTree(uri)!.rootNode.hasError, false);
+    assertEquals(ws.fileRepairs(uri), [{
+      kind: "insert",
+      token: ") end",
+      start: { line: 4, character: 8 },
+      end: { line: 4, character: 15 },
+    }]);
+    assertEquals(ws.defs.get("Kid")![0].container, "Game");
+    assertEquals(
+      ["run", "after"].map((name) => ws.defs.get(name)![0].container),
+      ["Game::Kid", "Game::Kid"],
+    );
+    assertEquals(ws.defs.get("after")![0].range, {
+      start: { line: 6, character: 8 },
+      end: { line: 6, character: 13 },
+    });
+    ws.indexFile(uri, text.replace("pl.hit(", "pl.hit(1)\r\n      end"));
+    assertEquals(ws.fileRepairs(uri), []);
+  });
 });
 
 describe("Workspace.indexFile singleton methods", () => {

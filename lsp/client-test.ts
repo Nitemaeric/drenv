@@ -1659,5 +1659,130 @@ check(
 await longSess.close();
 await Deno.remove(longDir, { recursive: true }).catch(() => {});
 
+// --- typing a call inside a class: the bracket is open for a while ------------
+// `(` is the signature trigger, and an editor without auto-pairing leaves it
+// open. The open bracket used to turn the whole file into one syntax error.
+const openDir = await Deno.makeTempDir({ prefix: "drenv-lsp-open-" });
+await ensureDir(join(openDir, "mygame", "app"));
+// Lines: 0 module, 1 class Player, 2 doc, 3 hit, 4 hp, 5 end, 6 class Kid,
+// 7 run, 8 pl =, 9 the line typed, 10 end, 11 after, 12 end, 13 end.
+const OPEN_MAIN = [
+  "module Game",
+  "  class Player",
+  "    # @param n [Integer]",
+  "    def hit(n); end",
+  "    def hp; end",
+  "  end",
+  "  class Kid",
+  "    def run",
+  "      pl = Player.new",
+  "      ",
+  "    end",
+  "    def after; end",
+  "  end",
+  "end",
+  "",
+].join("\r\n");
+const openPath = join(openDir, "mygame", "app", "main.rb");
+await Deno.writeTextFile(openPath, OPEN_MAIN);
+const openUri = toFileUrl(openPath).href;
+const openSess = liveSession(openDir);
+await openSess.request("initialize", {
+  processId: null,
+  rootUri: toFileUrl(openDir).href,
+  capabilities: {},
+});
+await openSess.notify("initialized", {});
+await openSess.notify("textDocument/didOpen", {
+  textDocument: {
+    uri: openUri,
+    languageId: "ruby",
+    version: 1,
+    text: OPEN_MAIN,
+  },
+});
+let openVersion = 1;
+let openColumn = 6;
+/** Types `text` at the end of line 9, one character per change. */
+const typeOpen = async (text: string) => {
+  for (const ch of text) {
+    await openSess.notify("textDocument/didChange", {
+      textDocument: { uri: openUri, version: ++openVersion },
+      contentChanges: [{
+        range: {
+          start: { line: 9, character: openColumn },
+          end: { line: 9, character: openColumn },
+        },
+        text: ch,
+      }],
+    });
+    openColumn++;
+  }
+};
+const openCursor = () => ({
+  textDocument: { uri: openUri },
+  position: { line: 9, character: openColumn },
+});
+const openSyntax = () =>
+  openSess.diagnosticsFor(openUri).filter((d) =>
+    d.message.startsWith("syntax error")
+  ).map((d) =>
+    `${d.range.start.line}:${d.range.start.character}-${d.range.end.line}:${d.range.end.character} ${d.message}`
+  );
+
+await typeOpen("pl.");
+const openDot = await openSess.request("textDocument/completion", openCursor());
+// deno-lint-ignore no-explicit-any
+const openLabels = (r: any): string[] =>
+  // deno-lint-ignore no-explicit-any
+  (Array.isArray(r) ? r : r?.items ?? []).map((i: any) => i.label);
+check(
+  "open bracket: `pl.` in a namespaced class completes Game::Player",
+  openLabels(openDot).includes("hit") && openLabels(openDot).includes("hp"),
+  openLabels(openDot).slice(0, 6).join(","),
+);
+await typeOpen("hit(");
+const openSig = await openSess.request(
+  "textDocument/signatureHelp",
+  openCursor(),
+);
+check(
+  "open bracket: `pl.hit(` gives signature help before the `)` exists",
+  openSig?.signatures?.[0]?.label === "pl.hit(n: Integer)" &&
+    openSig?.activeParameter === 0,
+  JSON.stringify(openSig?.signatures?.[0]?.label ?? null),
+);
+const openHover = await openSess.request("textDocument/hover", {
+  textDocument: { uri: openUri },
+  position: { line: 11, character: 9 },
+});
+check(
+  "open bracket: the method below keeps its namespace",
+  (openHover?.contents?.value ?? "").includes("Game::Kid#after"),
+  (openHover?.contents?.value ?? "null").slice(0, 40),
+);
+await beat();
+check(
+  "open bracket: the syntax error is on the typed line only",
+  openSyntax().length === 1 && openSyntax()[0].startsWith("9:6-9:13 "),
+  JSON.stringify(openSyntax()),
+);
+await typeOpen("pl.");
+const openArg = await openSess.request("textDocument/completion", openCursor());
+check(
+  "open bracket: `pl.hit(pl.` completes inside the open call",
+  openLabels(openArg).includes("hit") && openLabels(openArg).includes("hp"),
+  openLabels(openArg).slice(0, 6).join(","),
+);
+await typeOpen("hp)");
+await beat();
+check(
+  "open bracket: closing it clears the syntax error",
+  openSyntax().length === 0,
+  JSON.stringify(openSyntax()),
+);
+await openSess.close();
+await Deno.remove(openDir, { recursive: true }).catch(() => {});
+
 console.log(failures === 0 ? "\nALL CHECKS PASSED" : `\n${failures} FAILED`);
 Deno.exit(failures === 0 ? 0 : 1);
