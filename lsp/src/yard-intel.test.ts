@@ -59,7 +59,15 @@ const labelsAt = (
   return completion(ctx, uri, {
     line,
     character: at + recv.length + 1,
-  }).map((item) => (item as { label: string }).label).sort();
+  })
+    // The receiver's own methods. What every object, class or module answers
+    // in mruby follows them; completion.test.ts covers those.
+    .filter((item) =>
+      !["Kernel", "Class", "Module"].includes(
+        (item as { detail?: string }).detail ?? "",
+      )
+    )
+    .map((item) => (item as { label: string }).label).sort();
 };
 
 const atToken = (src: string, exact: string, token: string) => {

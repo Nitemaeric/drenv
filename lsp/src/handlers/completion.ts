@@ -10,6 +10,13 @@ import type { Node, Tree } from "../ruby.ts";
 import type { Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
 import { engineChain, ownStatement } from "./engine-receiver.ts";
+import {
+  CLASS_METHODS,
+  KERNEL_FUNCTIONS,
+  MODULE_METHODS,
+  MODULE_ONLY_METHODS,
+  OBJECT_METHODS,
+} from "../engine/core.ts";
 
 export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   const { ws, resolver, yard, engine } = ctx;
@@ -61,6 +68,8 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   const recv = rawRecv && ownStatement(expressionOf(rawRecv));
   const chain = recv ? engineChain(ctx, uri, recv) : null;
   const entries = chain ? engine.api.get(chain) : undefined;
+  // The method name typed so far, after the dot or bare. It ranks the list.
+  const typed = prefix.match(/[\p{L}\p{N}_?!]*$/u)![0];
   if (chain && entries) {
     const items: unknown[] = entries.map((e) => ({
       label: e.label,
@@ -70,17 +79,30 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     }));
     // The project can reopen an engine module (`module Geometry; def
     // self.my_helper`). Those methods are on the same receiver.
-    if (/^[A-Z]\w*$/.test(chain)) {
+    const reopened: unknown[] = [];
+    // Geometry, Easing, … are modules in DragonRuby (`Geometry.class`).
+    const isModule = /^[A-Z]\w*$/.test(chain);
+    if (isModule) {
       const seen = new Set(entries.map((e) => e.label));
       for (const item of methodCompletions(ctx, chain, true)) {
-        if (!seen.has((item as { label: string }).label)) items.push(item);
+        if (!seen.has((item as { label: string }).label)) reopened.push(item);
       }
     }
-    return items;
+    return ranked([
+      { origin: "provided", items },
+      { origin: "user", items: reopened },
+      ...(isModule ? [moduleGroup("module")] : []),
+      objectGroup(),
+    ], typed);
   }
 
   const cls = engine.literalClass(prefix);
-  if (cls) return completeCore(cls);
+  if (cls) {
+    return ranked([
+      { origin: "provided", items: completeCore(cls) },
+      objectGroup(),
+    ], typed);
+  }
 
   // One-hop typed receiver: `enemies = []` → `enemies.` completes Array;
   // `@anim = Klass.new` → `@anim.` completes the class's methods (inherited too);
@@ -100,30 +122,60 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       // (`Array<T>`, `Hash{K => V}`) use the core table, not the parameter.
       if ("classes" in guess && guess.classes && guess.classes.length > 1) {
         const seen = new Set<string>();
-        const items: unknown[] = [...keyItems];
+        const user: unknown[] = [...keyItems];
+        const provided: unknown[] = [];
         for (const cls of guess.classes) {
-          const part = CORE_CLASSES.has(cls)
+          const core = CORE_CLASSES.has(cls);
+          const part = core
             ? completeCore(cls)
             : methodCompletions(ctx, cls, false);
           for (const item of part as { label: string }[]) {
             if (seen.has(item.label)) continue;
             seen.add(item.label);
-            items.push(item);
+            (core ? provided : user).push(item);
           }
         }
-        return items;
+        return ranked([
+          { origin: "user", items: user },
+          { origin: "provided", items: provided },
+          objectGroup(),
+        ], typed);
       }
       if (CORE_CLASSES.has(guess.class)) {
-        return [...keyItems, ...completeCore(guess.class)];
+        return ranked([
+          { origin: "user", items: keyItems },
+          { origin: "provided", items: completeCore(guess.class) },
+          objectGroup(),
+        ], typed);
       }
-      const typed = methodCompletions(ctx, guess.class, false);
-      if (keyItems.length > 0 || typed.length > 0) {
-        return [...keyItems, ...typed];
+      const own = methodCompletions(ctx, guess.class, false);
+      // A workspace class with no methods (`class Foo; end`) is still an
+      // object: `Foo.new.` answers every object's methods.
+      if (
+        keyItems.length > 0 || own.length > 0 ||
+        namespaceKind(ctx, guess.class)
+      ) {
+        return ranked([
+          { origin: "user", items: [...keyItems, ...own] },
+          objectGroup(),
+        ], typed);
       }
     }
     // `self` in an instance method is the instance. In a class method,
     // `class << self` method, or the class body it is the class.
-    if (recv.type === "self") return completeSelf(ctx, recv);
+    if (recv.type === "self") {
+      const kind = selfKind(recv);
+      const ns = kind === "skip" ? null : resolver.enclosingNamespace(recv);
+      if (!ns) return [];
+      const own = methodCompletions(ctx, ns, kind === "singleton");
+      return ranked([
+        { origin: "user", items: own },
+        ...(kind === "singleton"
+          ? [moduleGroup(namespaceKind(ctx, ns) ?? "class")]
+          : []),
+        objectGroup(),
+      ], typed);
+    }
     // `Factory.` / `Game::Player.` / `(Klass).` — singleton methods.
     // The same def bit as `factory.`; there is not a second list.
     if (recv.type === "constant" || recv.type === "scope_resolution") {
@@ -131,7 +183,14 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       const q = path
         ? resolver.resolveConstName(path, resolver.lexicalScopes(recv))
         : null;
-      return q ? methodCompletions(ctx, q, true) : [];
+      if (!q) return [];
+      // Its own singleton methods, then what every class (or module) and
+      // every object answers.
+      return ranked([
+        { origin: "user", items: methodCompletions(ctx, q, true) },
+        moduleGroup(namespaceKind(ctx, q) ?? "class"),
+        objectGroup(),
+      ], typed);
     }
     // A member access on a receiver we can't type gets no completions — never
     // the bare-identifier list below (every class/method name), which is
@@ -154,10 +213,13 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     ? new Set(resolver.ancestors(resolver.enclosingNamespace(node)))
     : new Set<string>();
 
-  const items: unknown[] = resolver.localsInScope(uri, pos).map((name) => ({
-    label: name,
-    kind: 6, // Variable
-  }));
+  const items: { label: string; [k: string]: unknown }[] = resolver
+    .localsInScope(uri, pos).map((
+      name,
+    ) => ({
+      label: name,
+      kind: 6, // Variable
+    }));
 
   for (const [name, locs] of ws.defs) {
     // Classes/modules are referenceable by name; methods only when reachable
@@ -190,12 +252,137 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   if (node && kind === "singleton") {
     const ns = resolver.enclosingNamespace(node);
     // `extend` publishes the module's instance methods on this list.
-    if (ns) items.push(...methodCompletions(ctx, ns, true));
+    if (ns) {
+      items.push(...methodCompletions(ctx, ns, true) as { label: string }[]);
+    }
   }
+  const modules: unknown[] = [];
   for (const mod of ["Geometry", "Easing"]) {
-    if (engine.api.has(mod)) items.push({ label: mod, kind: 9 }); // Module
+    if (engine.api.has(mod)) modules.push({ label: mod, kind: 9 }); // Module
   }
-  return items;
+  // The project's names in label order within a match tier, as a client
+  // without sortText would show them; then the engine's modules; then the
+  // Kernel functions (`raise`, `puts`, …).
+  items.sort((a, b) => a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
+  return ranked([
+    { origin: "user", items },
+    { origin: "provided", items: modules },
+    {
+      origin: "mruby",
+      items: mrubyItems(KERNEL_FUNCTIONS, "Kernel", 3), // Function
+    },
+  ], typed);
+};
+
+/** Where a candidate comes from. `user` is the project's code (locals, its
+ * classes, methods and hash keys); `provided` is the engine's API and the
+ * core classes' own methods (Array#each, DragonRuby's extensions); `mruby` is
+ * what every object, class or module answers, and the Kernel functions. */
+type Origin = "user" | "provided" | "mruby";
+type Group = { origin: Origin; items: unknown[] };
+const ORIGIN_RANK: Record<Origin, number> = { user: 0, provided: 1, mruby: 2 };
+
+const mrubyItems = (
+  labels: readonly string[],
+  owner: string,
+  kind: number,
+): unknown[] =>
+  labels.map((label) => ({
+    label,
+    kind,
+    detail: owner,
+    documentation: { kind: "markdown", value: `mruby \`${owner}#${label}\`` },
+  }));
+
+/** Every object's methods (Kernel + BasicObject in DragonRuby's mruby). */
+const objectGroup = (): Group => ({
+  origin: "mruby",
+  items: mrubyItems(OBJECT_METHODS, "Kernel", 2), // Method
+});
+
+/** What a class (`new`, `superclass`, …) or a module answers, beyond every
+ * object's methods. */
+const moduleGroup = (kind: "class" | "module"): Group => ({
+  origin: "mruby",
+  items: [
+    ...(kind === "class" ? mrubyItems(CLASS_METHODS, "Class", 2) : []),
+    ...mrubyItems(MODULE_METHODS, "Module", 2),
+    ...(kind === "module" ? mrubyItems(MODULE_ONLY_METHODS, "Module", 2) : []),
+  ],
+});
+
+/** Whether the workspace defines `qualified` (`Game::Player`) as a class or
+ * a module; null when it defines neither. A name opened as both is a class. */
+const namespaceKind = (
+  ctx: Ctx,
+  qualified: string,
+): "class" | "module" | null => {
+  const at = qualified.lastIndexOf("::");
+  const name = at < 0 ? qualified : qualified.slice(at + 2);
+  const container = at < 0 ? "" : qualified.slice(0, at);
+  const opens = (ctx.ws.defs.get(name) ?? []).filter((l) =>
+    (l.kind === "class" || l.kind === "module") &&
+    (l.container ?? "") === container
+  );
+  if (opens.length === 0) return null;
+  return opens.some((l) => l.kind === "class") ? "class" : "module";
+};
+
+/** How well `label` matches the name typed so far: 0 exact (`nil` or `nil?`
+ * for `nil?`), 1 a prefix (any case), 2 a fuzzy subsequence, 3 none. Nothing
+ * typed matches everything equally. */
+const matchTier = (label: string, typed: string): number => {
+  if (!typed) return 0;
+  const bare = (s: string) => s.replace(/[?!]$/, "");
+  if (label === typed || bare(label) === bare(typed)) return 0;
+  const l = label.toLowerCase();
+  const t = typed.toLowerCase();
+  if (l.startsWith(t)) return 1;
+  let j = 0;
+  for (const c of l) if (c === t[j]) j++;
+  return j >= t.length ? 2 : 3;
+};
+
+/** One list from its groups, in `sortText` order:
+ *
+ * 1. the project's own code (`user`) above everything else, at any match
+ *    quality: a fuzzy match on the project's `reject_nil` ranks above
+ *    mruby's exact `nil?`;
+ * 2. then, for the rest, match quality before origin: exact, prefix, fuzzy;
+ * 3. within a match tier, the engine's and core classes' own methods
+ *    (`provided`) before what every object answers (`mruby`), each in list
+ *    order.
+ *
+ * Tradeoff: a strict origin order (`provided` above `mruby` at any match)
+ * would put Array's `reject_nil` above `nil?` for `@gizmo.nil`, burying the
+ * exact name. So below the project's code, match quality leads.
+ *
+ * An `mruby` name another group already offers keeps that group's entry. */
+const ranked = (groups: Group[], typed: string): unknown[] => {
+  const seen = new Set<string>();
+  const rows: { item: { label: string }; i: number; o: number; t: number }[] =
+    [];
+  for (const { origin, items } of groups) {
+    for (const item of items as { label: string }[]) {
+      if (origin === "mruby" && seen.has(item.label)) continue;
+      seen.add(item.label);
+      rows.push({
+        item,
+        i: rows.length,
+        o: ORIGIN_RANK[origin],
+        t: matchTier(item.label, typed),
+      });
+    }
+  }
+  const width = String(rows.length).length;
+  return rows
+    .sort((a, b) =>
+      Number(a.o > 0) - Number(b.o > 0) || a.t - b.t || a.o - b.o || a.i - b.i
+    )
+    .map(({ item }, i) => ({
+      ...item,
+      sortText: String(i).padStart(width, "0"),
+    }));
 };
 
 /** Without the dot in the tree (blanked as dangling, or left in an ERROR),
@@ -330,14 +517,6 @@ const inLiteralOrComment = (node: Node): boolean => {
     ) return true;
   }
   return false;
-};
-
-const completeSelf = (ctx: Ctx, selfNode: Node): unknown[] => {
-  const kind = selfKind(selfNode);
-  if (kind === "skip") return [];
-  const ns = ctx.resolver.enclosingNamespace(selfNode);
-  if (!ns) return [];
-  return methodCompletions(ctx, ns, kind === "singleton");
 };
 
 // Instance (`singleton` false) or class methods of a workspace class, nearest

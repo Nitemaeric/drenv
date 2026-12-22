@@ -312,10 +312,12 @@ describe("hover — engine api", () => {
     const ctx = ctxOf({ "g.rb": text }, engine);
     const show = (k: string) =>
       value(hover(ctx, uri("g.rb"), marks[k])).split("\n")[0];
+    // The receiver's own members; every object's Kernel methods follow them.
     const offers = (k: string) =>
-      (completion(ctx, uri("g.rb"), marks[k]) as { label: string }[]).map(
-        (i) => i.label,
-      );
+      (completion(ctx, uri("g.rb"), marks[k]) as {
+        label: string;
+        detail?: string;
+      }[]).filter((i) => i.detail !== "Kernel").map((i) => i.label);
 
     for (const k of ["a", "b", "d", "e", "f", "h"]) {
       assertEquals(show(k), "**args.outputs.solids** — DragonRuby unknown", k);

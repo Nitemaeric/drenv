@@ -103,9 +103,16 @@ end
 
 const TYPED_URI = "file:///test/typed.rb";
 
-// deno-lint-ignore no-explicit-any
+// The receiver's own labels. A typed receiver also gets what every object
+// (`detail: "Kernel"`), class (`"Class"`) or module (`"Module"`) answers in
+// mruby after them; `allLabelsOf` keeps those.
+const MRUBY_DETAIL = new Set(["Kernel", "Class", "Module"]);
+const isMruby = (i: unknown) =>
+  MRUBY_DETAIL.has((i as { detail?: string }).detail ?? "");
+const allLabelsOf = (items: unknown[]): string[] =>
+  items.map((i) => (i as { label: string }).label);
 const labelsOf = (items: unknown[]): string[] =>
-  items.map((i) => (i as any).label);
+  allLabelsOf(items.filter((i) => !isMruby(i)));
 
 // Position just after the `.` following `needle` on its line.
 const afterDot = (text: string, needle: string) => {
@@ -609,6 +616,51 @@ describe("completion", () => {
     const src = "def go\n  mystery.\nend\n";
     ctx.ws.indexFile(u, src);
     assertEquals(completion(ctx, u, afterDot(src, "mystery")), []);
+  });
+
+  // Discord report: `if @gizmo.nil?` popped up `function_with_nil_default_
+  // with_local` (a top-level def in DragonRuby's stock `app/repl.rb`, inside
+  // an `xrepl do` block). A plain function is never reachable after a dot, at
+  // any keystroke of the method name, `?` included.
+  it("never offers a plain function after `@ivar.` while typing `nil?`", () => {
+    const local: Ctx = { ...ctx, ws: new Workspace(ruby) };
+    local.resolver = new Resolver(local.ws);
+    local.yard = new YardRenderer(local.resolver);
+    local.ws.indexFile(
+      "file:///test/repl.rb",
+      "xrepl do\n  def function_with_nil_default_with_local a = nil\n    a\n  end\nend\n",
+    );
+    const u = "file:///test/gizmo.rb";
+    local.ws.indexFile(u, "class G\n  def tick args\n    \n  end\nend\n");
+    let col = 4;
+    for (const ch of "if @gizmo.nil?") {
+      local.ws.applyEdits(u, [{
+        range: {
+          start: { line: 2, character: col },
+          end: { line: 2, character: col },
+        },
+        text: ch,
+      }]);
+      col++;
+      const typed = local.ws.fileText(u)!.split("\n")[2];
+      if (!typed.includes(".")) continue;
+      const items = completion(local, u, { line: 2, character: col });
+      assertEquals(
+        items.filter((i) => (i as { kind: number }).kind === 3),
+        [],
+        typed,
+      );
+      assert(
+        !labelsOf(items).includes("function_with_nil_default_with_local"),
+        typed,
+      );
+    }
+    // The bare position still offers it: the def is indexed, not lost.
+    assert(
+      labelsOf(completion(local, u, { line: 2, character: 4 })).includes(
+        "function_with_nil_default_with_local",
+      ),
+    );
   });
 });
 
@@ -1652,5 +1704,386 @@ describe("completion — a dot wherever the expression sits", () => {
 
   it("does not take the argument of `yield(…).` as the receiver", () => {
     assert(!complete("x = { a: yield(pl).¦ }").includes("hp"));
+  });
+});
+
+// A typed receiver also answers every object's methods (Kernel + BasicObject
+// in DragonRuby's mruby, OBJECT_METHODS), after its own.
+describe("completion — every object's methods", () => {
+  let local: Ctx;
+  const u = "file:///test/gizmo.rb";
+  // The cursor at the end of `text` on its own line inside `tick`.
+  const at = (body: string, text: string) => {
+    const src = `def helper_function a = nil\n  a\nend\n\nclass G\n` +
+      `  def tick args\n${body}\n    ${text}\n  end\nend\n`;
+    local.ws.indexFile(u, src);
+    const lines = src.split("\n");
+    const line = lines.findIndex((l) => l === `    ${text}`);
+    return completion(local, u, { line, character: 4 + text.length });
+  };
+
+  beforeAll(async () => {
+    // `reject_nil` is a DragonRuby Array extension the engine docs add.
+    const dir = join(root, "objects");
+    await ensureDir(join(dir, "docs", "api"));
+    await Deno.writeTextFile(
+      join(dir, "docs", "api", "array.md"),
+      "# Array\n\n## `reject_nil`\n\nRemoves nil elements.\n",
+    );
+    local = { ...ctx, ws: new Workspace(ruby) };
+    local.resolver = new Resolver(local.ws);
+    local.yard = new YardRenderer(local.resolver);
+    local.engine = await EngineIndex.build(ruby, dir);
+  });
+
+  it("ranks `nil?` first for `@gizmo = []` then `.nil`", () => {
+    const labels = allLabelsOf(at("    @gizmo = []", "@gizmo.nil"));
+    assertEquals(labels[0], "nil?");
+    assert(labels.includes("reject_nil"));
+    assert(labels.indexOf("reject_nil") > labels.indexOf("nil?"));
+  });
+
+  it("lists the class's own methods before Kernel's", () => {
+    const items = at("    @gizmo = []", "@gizmo.") as {
+      label: string;
+      detail?: string;
+      sortText: string;
+    }[];
+    const firstKernel = items.findIndex((i) => i.detail === "Kernel");
+    assert(firstKernel > 0);
+    assert(items.slice(firstKernel).every((i) => i.detail === "Kernel"));
+    assert(items.slice(0, firstKernel).some((i) => i.label === "each"));
+    for (const name of ["nil?", "is_a?", "respond_to?", "dup", "frozen?"]) {
+      assert(items.some((i) => i.label === name), name);
+    }
+    // sortText carries the same order to clients that re-sort.
+    const sorted = [...items].sort((a, b) => a.sortText < b.sortText ? -1 : 1);
+    assertEquals(sorted.map((i) => i.label), items.map((i) => i.label));
+  });
+
+  it("keeps a class's own entry for a name Kernel also has", () => {
+    const items = at('    @gizmo = "x"', "@gizmo.to_s") as {
+      label: string;
+      detail?: string;
+    }[];
+    const toS = items.filter((i) => i.label === "to_s");
+    assertEquals(toS.length, 1);
+    assertEquals(toS[0].detail, undefined);
+    assertEquals(items[0].label, "to_s");
+  });
+
+  it("completes `@gizmo = nil`", () => {
+    const labels = allLabelsOf(at("    @gizmo = nil", "@gizmo."));
+    for (const name of ["nil?", "to_a", "to_h", "to_i", "to_s", "is_a?"]) {
+      assert(labels.includes(name), name);
+    }
+    assertEquals(allLabelsOf(at("    @gizmo = nil", "@gizmo.ni"))[0], "nil?");
+  });
+
+  it("completes `true` and `false`", () => {
+    assertEquals(allLabelsOf(at("    flag = false", "flag.nil"))[0], "nil?");
+    assert(allLabelsOf(at("    @on = true", "@on.")).includes("frozen?"));
+  });
+
+  it("completes every object's methods on a workspace class instance", () => {
+    const src = "class Box\n  def open_lid\n  end\nend\n\n" +
+      "def tick args\n  @box = Box.new\n  @box.\nend\n";
+    local.ws.indexFile(u, src);
+    const labels = allLabelsOf(
+      completion(local, u, { line: 7, character: 7 }),
+    );
+    assertEquals(labels[0], "open_lid");
+    assert(labels.includes("is_a?"));
+  });
+
+  it("never offers a plain function after a dot", () => {
+    for (const body of ["    @gizmo = nil", "    @gizmo = []"]) {
+      for (const text of ["@gizmo.", "@gizmo.helper", "@gizmo.nil?"]) {
+        const items = at(body, text);
+        assertEquals(
+          items.filter((i) => (i as { kind: number }).kind === 3),
+          [],
+          `${body} ${text}`,
+        );
+        assert(!allLabelsOf(items).includes("helper_function"), text);
+      }
+    }
+    // An untyped receiver still gets nothing.
+    assertEquals(at("", "@mystery.nil"), []);
+  });
+
+  it("never offers a Kernel function after a dot", () => {
+    for (
+      const body of ["    @gizmo = nil", "    @gizmo = []", '    @gizmo = "x"']
+    ) {
+      const labels = allLabelsOf(at(body, "@gizmo."));
+      assert(labels.includes("nil?"), body);
+      for (const name of ["puts", "raise", "p", "format", "Integer", "loop"]) {
+        assert(!labels.includes(name), `${body} ${name}`);
+      }
+      assert(!allLabelsOf(at(body, "@gizmo.ra")).includes("raise"), body);
+    }
+  });
+});
+
+// A bare identifier also reaches the Kernel functions (`raise`, `puts`, …),
+// after everything the project defines or has in scope.
+describe("completion — Kernel functions on a bare identifier", () => {
+  let local: Ctx;
+  const u = "file:///test/kernel.rb";
+  type Item = {
+    label: string;
+    detail?: string;
+    kind: number;
+    sortText: string;
+  };
+  // The cursor at the end of `text` inside `tick`, items in sortText order.
+  const at = (src: string, text: string): Item[] => {
+    local.ws.indexFile(u, src);
+    const lines = src.split("\n");
+    const line = lines.findIndex((l) => l === `    ${text}`);
+    const items = completion(local, u, {
+      line,
+      character: 4 + text.length,
+    }) as Item[];
+    return [...items].sort((a, b) => a.sortText < b.sortText ? -1 : 1);
+  };
+  const tick = (defs: string, body: string) =>
+    `${defs}\nclass G\n  def rally_point\n  end\n\n  def tick args\n` +
+    `    radius = 3\n    ${body}\n  end\nend\n`;
+
+  beforeAll(() => {
+    local = { ...ctx, ws: new Workspace(ruby) };
+    local.resolver = new Resolver(local.ws);
+    local.yard = new YardRenderer(local.resolver);
+  });
+
+  it("offers `raise` for `ra`, after every closer candidate", () => {
+    const items = at(tick("def ranged_attack\nend\n", "ra"), "ra");
+    const labels = items.map((i) => i.label);
+    const raise = labels.indexOf("raise");
+    assert(raise >= 0);
+    assertEquals(items[raise].detail, "Kernel");
+    for (const name of ["radius", "rally_point", "ranged_attack", "G"]) {
+      const i = labels.indexOf(name);
+      assert(i >= 0 && i < raise, name);
+    }
+    // The project's names, even `G` (no match), all come first.
+    const first = items.findIndex((i) => i.detail === "Kernel");
+    assert(items.slice(0, first).every((i) => i.detail !== "Kernel"));
+    // Within Kernel's, the names `ra` starts come first.
+    assertEquals(
+      items.slice(first, first + 2).map((i) => i.label).sort(),
+      ["raise", "rand"],
+    );
+  });
+
+  it("ranks the exact name first among Kernel's", () => {
+    const items = at(tick("", "puts"), "puts");
+    const first = items.findIndex((i) => i.detail === "Kernel");
+    assertEquals(items[first].label, "puts");
+  });
+
+  it("keeps a user-defined function over Kernel's of the same name", () => {
+    const items = at(tick("def format x\n  x\nend\n", "form"), "form");
+    const format = items.filter((i) => i.label === "format");
+    assertEquals(format.length, 1);
+    assertEquals(format[0].detail, undefined);
+    assertEquals(format[0].kind, 3);
+    const labels = items.map((i) => i.label);
+    assert(
+      labels.indexOf("format") < labels.indexOf("sprintf"),
+      "the project's format before Kernel's",
+    );
+  });
+});
+
+// Engine receivers, classes and empty classes answer mruby's methods too.
+describe("completion — mruby methods on every receiver", () => {
+  let local: Ctx;
+  const u = "file:///test/mruby.rb";
+  type Item = { label: string; detail?: string; sortText: string };
+  // Items in sortText order at the end of `text`, on its own line in `tick`.
+  const at = (defs: string, body: string, text: string): Item[] => {
+    const src = `${defs}\ndef tick args\n${body}\n  ${text}\nend\n`;
+    local.ws.indexFile(u, src);
+    const line = src.split("\n").findIndex((l) => l === `  ${text}`);
+    const items = completion(local, u, {
+      line,
+      character: 2 + text.length,
+    }) as Item[];
+    return [...items].sort((a, b) => a.sortText < b.sortText ? -1 : 1);
+  };
+  const labels = (items: Item[]) => items.map((i) => i.label);
+
+  beforeAll(async () => {
+    local = { ...ctx, ws: new Workspace(ruby) };
+    local.resolver = new Resolver(local.ws);
+    local.yard = new YardRenderer(local.resolver);
+    local.engine = await EngineIndex.build(ruby, join(root, "mruby-engine"));
+    local.engine.api.set("args", [{ label: "outputs", doc: "Outputs." }]);
+    local.engine.api.set("args.outputs", [
+      { label: "solids", doc: "Solids." },
+      { label: "sprites", doc: "Sprites." },
+    ]);
+  });
+
+  it("gives `args.outputs.` its members, then every object's", () => {
+    const items = at("", "", "args.outputs.");
+    assertEquals(labels(items).slice(0, 2), ["solids", "sprites"]);
+    for (const name of ["nil?", "is_a?", "respond_to?", "frozen?"]) {
+      const i = items.find((x) => x.label === name);
+      assertEquals(i?.detail, "Kernel", name);
+    }
+    assert(!labels(items).includes("puts"));
+    assert(!labels(items).includes("new"), "an instance, not a class");
+  });
+
+  it("ranks an engine member's exact name, then Kernel's prefix", () => {
+    assertEquals(labels(at("", "", "args.outputs.sol"))[0], "solids");
+    assertEquals(labels(at("", "", "args.outputs.is_"))[0], "is_a?");
+  });
+
+  it("gives `Factory.` its singleton methods, then Class's and Object's", () => {
+    const defs = "class Factory\n  def self.build\n  end\n" +
+      "  def assemble\n  end\nend\n";
+    const items = at(defs, "", "Factory.");
+    assertEquals(items[0].label, "build");
+    assert(!labels(items).includes("assemble"), "an instance method");
+    const detail = (name: string) =>
+      items.find((i) => i.label === name)?.detail;
+    for (const name of ["new", "allocate", "superclass"]) {
+      assertEquals(detail(name), "Class", name);
+    }
+    for (
+      const name of ["name", "ancestors", "instance_methods", "const_get"]
+    ) {
+      assertEquals(detail(name), "Module", name);
+    }
+    assertEquals(detail("nil?"), "Kernel");
+    assert(!labels(items).includes("module_function"));
+    // Not mruby: DragonRuby's additions and the hooks Ruby calls itself.
+    for (const name of ["attr_gtk", "serialize", "inherited", "included"]) {
+      assert(!labels(items).includes(name), name);
+    }
+    // The project's own `build` stays first even when it does not match;
+    // the client filters it out. `new` leads everything mruby offers.
+    assertEquals(labels(at(defs, "", "Factory.ne")).slice(0, 2), [
+      "build",
+      "new",
+    ]);
+    assertEquals(labels(at(defs, "", "Factory.bu"))[0], "build");
+  });
+
+  it("gives a module Module's methods, not Class's", () => {
+    const defs = "module Tools\n  def self.hammer\n  end\nend\n";
+    const items = labels(at(defs, "", "Tools."));
+    assertEquals(items[0], "hammer");
+    assert(items.includes("module_function"));
+    assert(items.includes("constants"));
+    assert(!items.includes("new"));
+    assert(!items.includes("superclass"));
+  });
+
+  it("gives an engine module Module's methods after its own", () => {
+    local.engine.api.set("Geometry", [{ label: "distance", doc: "Distance." }]);
+    const items = labels(at("", "", "Geometry."));
+    assertEquals(items[0], "distance");
+    assert(items.includes("constants"));
+    assert(items.includes("nil?"));
+    assert(!items.includes("new"));
+  });
+
+  it("completes every object's methods on an empty class's instance", () => {
+    const defs = "class Foo\nend\n";
+    for (
+      const [body, text] of [["", "Foo.new."], ["  @x = Foo.new", "@x."]]
+    ) {
+      const items = at(defs, body, text);
+      assert(items.length > 0, text);
+      assert(items.every((i) => i.detail === "Kernel"), text);
+      assert(labels(items).includes("nil?"), text);
+      assert(labels(items).includes("instance_variables"), text);
+    }
+  });
+});
+
+// Every list in sortText order: the project's code first, then by match.
+describe("completion — relevance ranking", () => {
+  let local: Ctx;
+  const u = "file:///test/rank.rb";
+  type Item = { label: string; detail?: string; sortText: string };
+  const at = (defs: string, body: string, text: string): string[] => {
+    const src = `${defs}\ndef tick args\n${body}\n  ${text}\nend\n`;
+    local.ws.indexFile(u, src);
+    const line = src.split("\n").findIndex((l) => l === `  ${text}`);
+    const items = completion(local, u, {
+      line,
+      character: 2 + text.length,
+    }) as Item[];
+    return [...items].sort((a, b) => a.sortText < b.sortText ? -1 : 1)
+      .map((i) => i.label);
+  };
+  const before = (labels: string[], a: string, b: string) => {
+    assert(labels.includes(a), a);
+    assert(labels.includes(b), b);
+    assert(labels.indexOf(a) < labels.indexOf(b), `${a} before ${b}`);
+  };
+
+  beforeAll(async () => {
+    const dir = join(root, "rank-engine");
+    await ensureDir(join(dir, "docs", "api"));
+    await Deno.writeTextFile(
+      join(dir, "docs", "api", "array.md"),
+      "# Array\n\n## `reject_nil`\n\nRemoves nil elements.\n",
+    );
+    local = { ...ctx, ws: new Workspace(ruby) };
+    local.resolver = new Resolver(local.ws);
+    local.yard = new YardRenderer(local.resolver);
+    local.engine = await EngineIndex.build(ruby, dir);
+  });
+
+  it("ranks the project's exact, then prefix, then fuzzy matches (bare)", () => {
+    const defs = "def tread\nend\ndef radar\nend\ndef rad\nend\n";
+    const labels = at(defs, "", "rad");
+    assertEquals(labels.slice(0, 3), ["rad", "radar", "tread"]);
+    before(labels, "tread", "rand"); // the project's fuzzy over Kernel's
+  });
+
+  it("ranks the project's fuzzy match over Kernel's exact one (bare)", () => {
+    const labels = at("def pull_tabs\nend\n", "", "puts");
+    before(labels, "pull_tabs", "puts");
+  });
+
+  it("ranks Kernel's prefix match over a non-matching engine module", () => {
+    local.engine.api.set("Geometry", [{ label: "distance", doc: "D." }]);
+    const labels = at("", "", "ra");
+    before(labels, "raise", "Geometry");
+    local.engine.api.delete("Geometry");
+  });
+
+  it("ranks the project's methods by match after a dot", () => {
+    const defs = "class Gizmo\n  def tread\n  end\n  def radar\n  end\n" +
+      "  def rad\n  end\nend\n";
+    const labels = at(defs, "  g = Gizmo.new", "g.rad");
+    assertEquals(labels.slice(0, 3), ["rad", "radar", "tread"]);
+  });
+
+  it("puts the project's `reject_nil` above mruby's `nil?`", () => {
+    const defs = "class Gizmo\n  def reject_nil\n  end\nend\n";
+    const labels = at(defs, "  @gizmo = Gizmo.new", "@gizmo.nil");
+    assertEquals(labels[0], "reject_nil");
+    before(labels, "reject_nil", "nil?");
+  });
+
+  it("puts `nil?` above the engine's Array `reject_nil` (both provided)", () => {
+    const labels = at("", "  @gizmo = []", "@gizmo.nil");
+    assertEquals(labels[0], "nil?");
+    before(labels, "nil?", "reject_nil");
+  });
+
+  it("puts a hash's own keys above every object's methods", () => {
+    const labels = at("", "  h = { nil_count: 1 }", "h.nil");
+    before(labels, "nil_count", "nil?");
   });
 });

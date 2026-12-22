@@ -31,6 +31,9 @@ const LITERAL_CLASS: Record<string, string> = {
   integer: "Numeric",
   float: "Numeric",
   simple_symbol: "Symbol",
+  nil: "NilClass",
+  true: "TrueClass",
+  false: "FalseClass",
 };
 
 export const CORE_CLASSES: ReadonlySet<string> = new Set(

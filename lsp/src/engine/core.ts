@@ -6,10 +6,11 @@
 // calls (`Kernel#rand`, `Kernel#srand`, `Random#initialize|rand|srand`); the
 // full mruby core method tables (`each`/`map`/`reduce`/…) live in the UNSHIPPED
 // upstream mruby source. They therefore cannot be engine-derived. This curated
-// table is plain-mruby-3.0.0 core, and it is the sole hand-maintained method
-// list in the index. DragonRuby's own core-class extensions (map_2d, lerp, …)
-// are engine-derived from `docs/api/*.md` and layered on top of this baseline;
-// see EngineIndex.coreMethods.
+// table (with OBJECT_METHODS and KERNEL_FUNCTIONS below) is plain-mruby-3.0.0
+// core, and these are the only hand-maintained method lists in the index. DragonRuby's own
+// core-class extensions (map_2d, lerp, …) are engine-derived from
+// `docs/api/*.md` and layered on top of this baseline; see
+// EngineIndex.coreMethods.
 export const CORE_BASELINE: Record<string, string[]> = {
   Array: [
     "each",
@@ -155,4 +156,156 @@ export const CORE_BASELINE: Record<string, string[]> = {
     "succ",
     "pred",
   ],
+  // `nil`/`true`/`false` beyond what every object has (OBJECT_METHODS).
+  // Operators (`&`, `|`, `^`) are left out: they are never typed after a dot.
+  NilClass: ["to_a", "to_h", "to_i", "to_f"],
+  TrueClass: [],
+  FalseClass: [],
 };
+
+// What every object answers in DragonRuby's mruby (Kernel + BasicObject),
+// ranked after the receiver's own class. Verified two ways: each name is in
+// `Kernel.instance_methods | BasicObject.instance_methods` of the running
+// DragonRuby 7.25 engine (`dragonruby probe --eval probe.rb --no-tick`, which
+// reports MRUBY_VERSION 3.0.0 and `nil.format("%d", 1)` working, i.e. no
+// visibility on Kernel functions), and each is defined in the mruby 3.0.0
+// source (src/kernel.c, src/class.c, src/object.c, mrblib/kernel.rb and the
+// mruby-{metaprog,object-ext,kernel-ext,method,sprintf,random,sleep,io,
+// proc-ext} gems). Not listed: `__`-prefixed internals, `_inspect`, operators,
+// and DragonRuby's runtime additions (`putz`, `log_*`, `attr_gtk`, …), which
+// are not mruby. The receiverless Kernel functions (`puts`, `raise`, …) are
+// split out into KERNEL_FUNCTIONS: callable on any receiver, never meant there.
+export const OBJECT_METHODS: readonly string[] = [
+  "nil?",
+  "is_a?",
+  "kind_of?",
+  "instance_of?",
+  "respond_to?",
+  "class",
+  "dup",
+  "clone",
+  "freeze",
+  "frozen?",
+  "to_s",
+  "inspect",
+  "hash",
+  "eql?",
+  "equal?",
+  "object_id",
+  "itself",
+  "tap",
+  "then",
+  "yield_self",
+  "send",
+  "method",
+  "methods",
+  "public_methods",
+  "private_methods",
+  "protected_methods",
+  "singleton_class",
+  "singleton_method",
+  "singleton_methods",
+  "define_singleton_method",
+  "extend",
+  "instance_eval",
+  "instance_exec",
+  "instance_variables",
+  "instance_variable_get",
+  "instance_variable_set",
+  "instance_variable_defined?",
+  "remove_instance_variable",
+  "enum_for",
+  "to_enum",
+  "method_missing",
+];
+
+// The Kernel functions: called bare (`raise`, `puts "x"`), not after a dot.
+// Verified the same two ways as OBJECT_METHODS. Bare-identifier completion
+// offers them after everything closer; a typed receiver does not.
+export const KERNEL_FUNCTIONS: readonly string[] = [
+  "puts",
+  "p",
+  "print",
+  "printf",
+  "sprintf",
+  "format",
+  "raise",
+  "fail",
+  "loop",
+  "lambda",
+  "proc",
+  "rand",
+  "srand",
+  "sleep",
+  "usleep",
+  "caller",
+  "block_given?",
+  "iterator?",
+  "eval",
+  "exit",
+  "gets",
+  "open",
+  "global_variables",
+  "local_variables",
+  "Array",
+  "Float",
+  "Hash",
+  "Integer",
+  "String",
+];
+
+// What every class and module answers (`Factory.name`, `Geometry.constants`),
+// ranked with OBJECT_METHODS after the receiver's own singleton methods.
+// Verified the same two ways: each name is in `Module.instance_methods -
+// Object.instance_methods` of the running DragonRuby 7.25 engine, and each is
+// defined in the mruby 3.0.0 source (src/class.c, mrblib/00class.rb and the
+// mruby-{metaprog,class-ext,method} gems). Not listed: operators, the hooks
+// Ruby calls itself (`included`, `extended`, `inherited`, `method_removed`,
+// `append_features`, `const_missing`, …), the visibility words
+// (`private`/`public`/`protected`, dummies in mruby), and DragonRuby's
+// additions (`attr_gtk`, `attr_dr`, `attributes`, `serialize`,
+// `alias_method_once`), which are not mruby.
+export const MODULE_METHODS: readonly string[] = [
+  "name",
+  "ancestors",
+  "instance_methods",
+  "instance_method",
+  "method_defined?",
+  "include?",
+  "included_modules",
+  "const_get",
+  "const_set",
+  "const_defined?",
+  "constants",
+  "remove_const",
+  "class_eval",
+  "class_exec",
+  "module_eval",
+  "module_exec",
+  "class_variable_get",
+  "class_variable_set",
+  "class_variable_defined?",
+  "class_variables",
+  "remove_class_variable",
+  "define_method",
+  "alias_method",
+  "attr_accessor",
+  "attr_reader",
+  "attr_writer",
+  "attr",
+  "include",
+  "prepend",
+  "remove_method",
+  "undef_method",
+  "singleton_class?",
+];
+
+// A class answers these as well as MODULE_METHODS (`Class.instance_methods
+// (false)` in DragonRuby, src/class.c). A module answers `module_function`
+// instead, which mruby undefines on Class.
+export const CLASS_METHODS: readonly string[] = [
+  "new",
+  "allocate",
+  "superclass",
+];
+export const MODULE_ONLY_METHODS: readonly string[] = ["module_function"];
