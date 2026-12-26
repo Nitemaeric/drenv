@@ -30,8 +30,10 @@ them have since been fixed.
 
 `KNOWN GAP` tests state what the user should see and pass while the server still
 gets it wrong (`knownGap()` in `src/testing/scenario.ts`); they fail when the
-behaviour is fixed, so the marker has to be removed with the fix. None is left.
-"Before" is what v0.23.0 did.
+behaviour is fixed, so the marker has to be removed with the fix. The ones below
+are all fixed; the open ones are in
+[Common code](#common-code-completion-and-documentation). "Before" is what
+v0.23.0 did.
 
 ### P1: wrong or empty answers in common code
 
@@ -84,6 +86,78 @@ six project shapes and over the wire. Two ways a user still met it, both fixed:
 - **Elements**: `items.each { |i| i. }` and `items.first.` have no type.
 - **CRLF, tabs, non-ASCII before the cursor**: probed by hand and correct
   (UTF-16 columns), but only `offsetAt` has a test for it.
+
+## Common code: completion and documentation
+
+A later pass over everyday Ruby and DragonRuby code: does the menu list what the
+receiver answers, and do completion and hover show its documentation? About 200
+cursor positions were asked over stdio against the real 7.25-pro docs, then
+written as `src/handlers/common-code.behavior.test.ts`. Nothing was fixed. The
+54 `KNOWN GAP` tests there are open. The server has no `completionItem/resolve`:
+a row's documentation is what it is sent with.
+
+**As expected**, completion and docs: YARD and plain comments on project methods
+(the same markdown in the menu, hover and signature help), inherited, mixed-in,
+`attr_*` and class methods, classes, `args.outputs.*`, `args.inputs.*`, a tagged
+parameter. Completion only: literals and `Klass.new` in a local or ivar, `||=`,
+`&.`, interpolation, `case`, the arms of a ternary, `@return` chains, block
+parameters by bare name.
+
+### Wrong answers
+
+| Scenario                                 | Shown                                                                                                                          |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `[1].map { … }.`, `5.times { … }.`       | Hash's methods. `literalClass` reads a brace block as a hash literal. `do … end` and `(&:to_s)` chains are untyped instead.    |
+| Hover on `h[:x]`, `h.x`, `{ x: 1 }`      | `Entity#x` of an unrelated project class: the match by name also runs for a symbol, a hash key and a receiver typed as a Hash. |
+| Hover on a word in a string or a comment | The docs of any project method with that name.                                                                                 |
+| Bare `hp` where the class has its own    | The menu row carries the docs of another class's `hp`; an undocumented own method borrows them.                                |
+| `args.gtk.reset`                         | The docs of the `reset` callback. `runtime.md` has two headings of that name and the first wins.                               |
+
+### Documentation missing
+
+- Built-in methods have a placeholder (`` mruby `Array#select` ``), and hover on
+  them shows nothing. Rows with a real description, 7.25-pro: Array 6 of 95 (2
+  more stop at a colon), Hash 0 of 77, String 0 of 69, number 26 of 84. The 41
+  methods every object answers and the Kernel functions have none.
+- Engine prose is the first paragraph only, so where that introduces a list it
+  ends at the colon: `Geometry.intersect_rect?` reads "Invocation variants:". 31
+  of 101 `Geometry` entries do, 88 of 730 across the index.
+- `Klass.new(` has no signature help and no hover, even with a tagged
+  `initialize`.
+- A project method's row has no `detail`: its parameters are not in the menu.
+- Hover on a local or ivar says what it is, not its type.
+
+### Completion missing
+
+Each of these offers only what every object answers, or lacks the row:
+
+- **Elements and blocks**: `ps.each { |pl| pl. }`, `5.times { |i| i. }`,
+  `ps[0].`.
+- **`args.state`**: `args.state.score` after it is assigned, and
+  `args.state.player.` after `||= Player.new`.
+- **Engine**: `GTK.` and `DR.` (the docs' recommended form; `args.gtk.` works),
+  `args.inputs.keyboard.key_down` (only in a table in `inputs.md`),
+  `args.outputs.sprites.`, `Kernel.tick_count`, bare `outputs` under `attr_gtk`.
+- **Locals and ivars from an expression**: arithmetic, `map`, a ternary, a
+  `[Player, nil]` return.
+- **Core**: ranges, symbols, `Math.`, `'a b'.split.`, `rescue => err` (neither
+  `err` nor `err.message`), exception classes, `for` variables.
+- **Words**: keywords, `attr_accessor`, `include`, hash keys in `h[:`,
+  `module_function` methods.
+
+### Order
+
+- `player.` lists methods in the order files were indexed: `move!` and `x` of a
+  parent before the class's own `equip`.
+- `pla` puts the class `Player` above the local `player`: case is ignored, and
+  ties go by label.
+
+### To decide
+
+- Signature help is silent for a method with no `@param` or `@return`, plain
+  comments included (`draw_all(1,` shows nothing). CHECKLIST.md and
+  `signature.test.ts` say so on purpose, so it is not a `KNOWN GAP`. It is what
+  most hobby code looks like, and `super(` already shows untyped parameters.
 
 ## By feature
 

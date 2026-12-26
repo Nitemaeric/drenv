@@ -189,6 +189,18 @@ Add labels to the screen.
 
 Up is pressed.
 
+### Key States
+
+| Access Style | Notes |
+|---|---|
+| \`keyboard.key_down.g\` | Pressed this frame only |
+
+## Keyboard (\`args.inputs.keyboard\`)
+
+### \`left\`
+
+Left is pressed on the keyboard.
+
 ## Mouse (\`args.inputs.mouse\`)
 
 ### \`click\`
@@ -204,6 +216,56 @@ Removes nil elements.
 ## \`map_2d\`
 
 Maps over a two-dimensional grid.
+
+## \`each\`
+
+Invokes the block for each item.
+`,
+  // The shapes below are the ones 7.25's docs use.
+  "docs/oss/dragon/keyboard.rb": `module GTK
+  class Keyboard
+    attr_accessor :key_down
+  end
+end
+`,
+  "docs/api/numeric.md": `# Numeric
+
+## \`frame_index\`
+
+Helps to determine the index of a sprite animation.
+
+## \`times\`
+
+Executes a block a number of times.
+`,
+  "docs/api/geometry.md": `# Geometry
+
+### \`intersect_rect?\`
+
+Invocation variants:
+
+- \`instance.intersect_rect?(other, tolerance)\`
+- \`Geometry.intersect_rect?(rect_1, rect_2, tolerance)\`
+
+Given two rectangles, returns whether they intersect.
+`,
+  "docs/api/runtime.md": `# Runtime (\`DR\`)
+
+## Class Methods
+
+### \`reset\`
+
+This function will be called if \`DR.reset\` is invoked.
+
+## Functions
+
+### \`reset\`
+
+Resets DragonRuby's internal state.
+
+### \`write_file\`
+
+Writes a file.
 `,
 };
 

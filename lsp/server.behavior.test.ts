@@ -232,6 +232,69 @@ Deno.test("an editing session over the wire", async (t) => {
   }
 });
 
+Deno.test("common game code over the wire: rows carry their docs, hover agrees", async () => {
+  const { root, uri } = await project();
+  const editor = new Editor(root);
+  const main = uri("app/main.rb");
+  try {
+    const init = await editor.start(toFileUrl(root).href);
+    // Rows are complete as sent: there is no second request for the docs.
+    assertEquals(
+      init.capabilities.completionProvider.resolveProvider,
+      undefined,
+    );
+    await editor.open(main, "");
+
+    /** Replaces the buffer with `before` + `after`, the cursor between. */
+    const at = async (before: string, after = "") => {
+      await editor.change(main, [{ text: before + after }]);
+      const lines = before.split("\n");
+      return { line: lines.length - 1, character: lines.at(-1)!.length };
+    };
+
+    const spin = await at(
+      'def tick args\n  @gizmo ||= Gizmo.new\n  puts "a #{@gizmo&.sp',
+      'in 1}"\nend\n',
+    );
+    const row = (await editor.complete(main, spin))[0];
+    assertEquals(row.label, "spin");
+    assertEquals(row.kind, 2);
+    assertEquals(
+      row.documentation,
+      {
+        kind: "markdown",
+        value: "Spins the gizmo.\n\n**Parameters**\n" +
+          "- `speed` (`Integer`) — turns per tick",
+      },
+    );
+    assertEquals((await editor.at("hover", main, spin)).contents, {
+      kind: "markdown",
+      value: "**Gizmo#spin** — defined in app/gizmo.rb\n\n---\n\n" +
+        row.documentation.value,
+    });
+
+    const sprites = await at(
+      "def tick args\n  args.outputs.spr",
+      "ites << { x: 1 }\nend\n",
+    );
+    const engineRow = (await editor.complete(main, sprites))[0];
+    assertEquals(engineRow.label, "sprites");
+    assertEquals(engineRow.documentation.value, "Sprites.");
+    const engineHover = await editor.at("hover", main, sprites);
+    assert(engineHover.contents.value.startsWith("**args.outputs.sprites**"));
+    assert(engineHover.contents.value.endsWith("\n\nSprites."));
+
+    const block = await at(
+      "def tick args\n  h = { hp: 1 }\n  h.each do |key, value|\n    va",
+      "\n  end\nend\n",
+    );
+    assertEquals((await editor.complete(main, block))[0].label, "value");
+  } finally {
+    await editor.close();
+    await Deno.remove(root, { recursive: true }).catch(() => {});
+  }
+});
+
 Deno.test("a folder that is not a DragonRuby project gets no completions", async () => {
   const root = await Deno.makeTempDir({ prefix: "drenv-lsp-plain-" });
   const editor = new Editor(root);
