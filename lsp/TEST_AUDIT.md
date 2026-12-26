@@ -137,8 +137,6 @@ Each of these offers only what every object answers, or lacks the row:
 
 - **Elements and blocks**: `ps.each { |pl| pl. }`, `5.times { |i| i. }`,
   `ps[0].`.
-- **`args.state`**: `args.state.score` after it is assigned, and
-  `args.state.player.` after `||= Player.new`.
 - **Engine**: `GTK.` and `DR.` (the docs' recommended form; `args.gtk.` works),
   `args.inputs.keyboard.key_down` (only in a table in `inputs.md`),
   `args.outputs.sprites.`, `Kernel.tick_count`, bare `outputs` under `attr_gtk`.
@@ -348,6 +346,13 @@ Each has behaviour tests in `completion.behavior.test.ts` or
   `Game::` too, and its `attr_gtk` was not seen. The index now files both under
   their own name in their namespace, as it does the nested form. Diagnostics
   were already right.
+
+- `args.state.` listed nothing. It lists the fields the project assigns in any
+  file (nested ones, hash keys and `state = args.state` included, not the name
+  being typed) and the members `runtime.md` documents. A field has the class its
+  writes agree on: `nil` counts only alone, `+=` keeps the class, and one write
+  of unknown class leaves the field untyped. `$state`, `$outputs` and the other
+  globals `runtime.rb` sets are the same chains.
 
 ## Still open
 

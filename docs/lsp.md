@@ -22,7 +22,7 @@ editors report the server crashing on startup.
   `enemies.` completes Array; `@anim = Animation.new` → `@anim.` completes the
   class, inherited methods included). YARD `@param`, `@type`, and `@return` type
   those receivers, including comma unions. `@!method` and `@!attribute` complete
-  as methods.
+  as methods. `args.state.` lists the fields your project assigns.
 - **Docs on hover** — the same content docs.dragonruby.org serves, matched to
   your installed engine version; your own code's comment blocks render too, with
   YARD tags (`@param`, `@return`, `@example`, …) as rich markdown and constant

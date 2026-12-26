@@ -118,6 +118,14 @@ describe("common code: what completes", () => {
     "a call with @return": ["pl = Player.new 1\npl.equip(1).‸", ["swing"]],
     "args.outputs": ["args.outputs.‸", ["solids", "sprites", "labels"]],
     "args.inputs": ["args.inputs.‸", ["up", "mouse", "keyboard"]],
+    "`args.state.player` set with ||=": [
+      "args.state.player ||= Player.new 1\nargs.state.player.‸",
+      ["equip"],
+    ],
+    "`args.state.`, its assigned names": [
+      "args.state.score ||= 0\nargs.state.‸",
+      ["score"],
+    ],
   };
   for (const [name, [body, labels]] of Object.entries(cases)) {
     it(name, async () => {
@@ -497,14 +505,6 @@ describe("common code: empty where Ruby has an answer", () => {
     ],
     "the index of `times`": ["5.times { |i| i.‸ }", ["abs"]],
     "an element by index": ["ps = [Player.new(1)]\nps[0].‸", ["equip"]],
-    "`args.state.player` set with ||=": [
-      "args.state.player ||= Player.new 1\nargs.state.player.‸",
-      ["equip"],
-    ],
-    "`args.state.`, its assigned names": [
-      "args.state.score ||= 0\nargs.state.‸",
-      ["score"],
-    ],
     "a local from arithmetic": ["w = 16 * 4\nw.‸", ["times"]],
     "an ivar from arithmetic": ["@w = 1280 / 2\n@w.‸", ["times"]],
     "a local from `map`": ["w = [1].map { |x| x }\nw.‸", ["each"]],

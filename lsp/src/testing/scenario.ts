@@ -291,6 +291,18 @@ Resets DragonRuby's internal state.
 ### \`write_file\`
 
 Writes a file.
+
+# State (\`args.state\`)
+
+Store your game state inside of this \`state\`.
+
+## \`as_hash\`
+
+Entity cast to a \`Hash\`.
+
+## \`tick_count\`
+
+Returns the current tick of the game.
 `,
 };
 

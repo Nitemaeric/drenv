@@ -38,7 +38,8 @@ lsp/
     protocol.ts        JSON-RPC framing               → types
     analyze.ts         pure tree analysis             → ruby, types
     workspace.ts       workspace index                → ruby, analyze, types
-    resolve.ts         name/local/context resolution  → workspace, ruby, types
+    resolve.ts         name/local/context resolution  → workspace, chain, ruby, types
+    chain.ts           what an `args.*` path is       → workspace, resolve, ruby
     yard.ts            doc rendering                  → types (ConstResolver)
     engine.ts          engine-index facade (EngineIndex) → engine/*, ruby, analyze, types
     engine/            (P2 split — see Fleet contracts)
@@ -59,8 +60,9 @@ lsp/
       manifest.ts      drenv.toml diagnostics + completion (P3) → utils/manifest (repo)
 ```
 
-No cycles. `yard.ts` depends only on the `ConstResolver` interface from
-`types.ts`, never on `resolve.ts`.
+No cycles but one: `chain.ts` and `resolve.ts` call each other, never at load
+time. `yard.ts` depends only on the `ConstResolver` interface from `types.ts`,
+never on `resolve.ts`.
 
 ## Module contracts
 
@@ -693,11 +695,11 @@ root discovered from md H1 annotations and (b) the `attr_accessor` symbols **and
 `alias_method` targets** on `GTK::Args` in `docs/oss/dragon/args.rb` (this
 recovers `runtime`, `recording` etc. from the accessors, and `gtk` — which is
 `alias_method :gtk, :runtime`, absent from the `attr_accessor` block — from the
-aliases; none have a dedicated md file). `args.state`, `args.cvars`, and
-`args.pixel_arrays` appear as `args.` members but expose **no** static
-sub-members — their contents are runtime/user-defined (P5). Chain members are
-properties: no `signature`/`params`; `doc` is the first prose paragraph under
-the member's heading (until the next heading or code fence), else a generic
+aliases; none have a dedicated md file). `args.cvars` and `args.pixel_arrays`
+appear as `args.` members but expose **no** static sub-members — their contents
+are runtime/user-defined (P5). Chain members are properties: no
+`signature`/`params`; `doc` is the first prose paragraph under the member's
+heading (until the next heading or code fence), else a generic
 `DragonRuby`args.CHAIN.member`` fallback.
 
 **Runtime modules (`engine/modules.ts`).** The spike's `#indexEngineModule`
@@ -813,6 +815,12 @@ sameMethodLiteral(method: Node, name: string): Node | null;
    follows a whole chain. Every assignment must agree. A constant naming a class
    or module (`class`, `Struct.new`, `Class.new`, an alias of one) is not typed
    here: it is the class.
+
+6. **`args.state` field ← value** — `#fields` indexes every assignment under
+   `args.state` by path (`chainPath` in chain.ts decides what is under it), once
+   per generation. The writes of a field must agree (`#agreed`): `nil` counts
+   only alone, `x += v` is what `x` holds sent `+`, and a write that reads the
+   field itself is typed with what the others give. `source: "field"`.
 
 **Where inference may act (BINDING gate):**
 

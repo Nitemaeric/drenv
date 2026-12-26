@@ -4,6 +4,7 @@ import {
   SAME_OBJECT,
   TO_STRING,
 } from "./engine/core.ts";
+import { chainPath, dotEndsLine } from "./chain.ts";
 import type { Node } from "./ruby.ts";
 import type { ConstResolver, Def, Pos } from "./types.ts";
 import type { Workspace } from "./workspace.ts";
@@ -24,16 +25,28 @@ export type TypeGuess = {
   class: string;
   /** Two or more resolved arms. `class` is the first. */
   classes?: string[];
-  source: "literal" | "new" | "ivar" | "return" | "yard" | "computed";
+  source: "literal" | "new" | "ivar" | "return" | "yard" | "computed" | "field";
   keys?: string[];
 };
 
-/** One assignment of a constant. `value` is null when it cannot be read. */
+/** One assignment of a constant or a field. `value` is null when it cannot be
+ * read. */
 export type ConstantWrite = {
   uri: string;
   assignment: Node;
   value: Node | null;
 };
+
+/** One assignment of a field of `args.state`. */
+type FieldWrite = ConstantWrite & {
+  /** The field's name where it is written. */
+  name: Node;
+  /** `+` for `+=`: the value is what the field held, sent this operator. */
+  operator?: string;
+};
+
+/** A field: where it is named, and what is stored in it. */
+type FieldPlace = { places: FieldWrite[]; writes: FieldWrite[] };
 
 /** What a constant names (`constantTarget`): a class or module, or the values
  * the workspace assigns it. `defined` is false for a name the workspace does
@@ -127,6 +140,57 @@ const unfrozen = (value: Node | null): Node | null => {
     cur = soleValue(cur.childForFieldName("receiver"));
   }
   return cur;
+};
+
+/** What `assignment` gives `target`, one of the names its `left` lists. Null
+ * where that cannot be read: a splat on either side of `A, B = 1, 2` moves the
+ * places. */
+const assignedValue = (
+  assignment: Node,
+  left: Node,
+  target: Node,
+): Node | null => {
+  const value = assignment.childForFieldName("right");
+  if (left.id === target.id) return value;
+  const splat = [left, value].some((list) =>
+    list?.namedChildren.some((c) =>
+      c?.type === "rest_assignment" || c?.type === "splat_argument"
+    )
+  );
+  if (value?.type !== "right_assignment_list" || splat) return null;
+  return value.namedChild(
+    left.namedChildren.findIndex((c) => c?.id === target.id),
+  );
+};
+
+/** The operator of `x += 1`, without its `=`. Undefined for `=`, `||=` and
+ * `&&=`, which store the right side as it is. */
+const compoundOperator = (assignment: Node): string | undefined => {
+  if (assignment.type !== "operator_assignment") return undefined;
+  const operator = assignment.childForFieldName("operator")?.text ?? "";
+  return operator === "||=" || operator === "&&="
+    ? undefined
+    : operator.slice(0, -1);
+};
+
+/** The names a hash literal gives its values: `{ x: 1, :y => 2 }`. */
+const symbolPairs = (
+  hash: Node,
+): { key: string; name: Node; value: Node | null }[] => {
+  const out: { key: string; name: Node; value: Node | null }[] = [];
+  for (const pair of hash.namedChildren) {
+    if (pair?.type !== "pair") continue;
+    const name = pair.childForFieldName("key");
+    if (name?.type !== "hash_key_symbol" && name?.type !== "simple_symbol") {
+      continue;
+    }
+    out.push({
+      key: name.text.replace(/^:/, ""),
+      name,
+      value: pair.childForFieldName("value"),
+    });
+  }
+  return out;
 };
 
 /** `Struct.new(…)`, `Class.new(…)` and `Module.new` make a class or module. */
@@ -233,17 +297,7 @@ const enclosingStatementScope = (node: Node): Node | null => {
 /** Symbol keys of a hash literal (`{ f: 1, :g => 2 }` -> ["f", "g"]). String
  * keys aren't dot-accessible in DragonRuby, so they're skipped. */
 export const hashLiteralKeys = (hash: Node): string[] => {
-  const keys: string[] = [];
-  for (let i = 0; i < hash.namedChildCount; i++) {
-    const pair = hash.namedChild(i)!;
-    if (pair.type !== "pair") continue;
-    const key = pair.childForFieldName("key") ?? pair.namedChild(0);
-    if (key?.type === "hash_key_symbol") keys.push(key.text);
-    else if (key?.type === "simple_symbol") {
-      keys.push(key.text.replace(/^:/, ""));
-    }
-  }
-  return keys;
+  return symbolPairs(hash).map((p) => p.key);
 };
 
 const enclosingClass = (node: Node): Node | null => {
@@ -379,6 +433,27 @@ const assignmentWrites = (n: Node, name: string): Node | null => {
     return assignedIdents(left).find((id) => id.text === name) ?? null;
   }
   return null;
+};
+
+/** The receiver and name of a field an assignment writes: `on.name = 1` or
+ * `on[:name] = 1` (`index`). */
+const fieldTarget = (
+  target: Node,
+): { on: Node; name: Node; field: string; index: boolean } | null => {
+  if (target.type === "call") {
+    const on = target.childForFieldName("receiver");
+    const name = target.childForFieldName("method");
+    // `args.state.` typed above `score = 1` is not a write to the state.
+    return on && name?.type === "identifier" && !dotEndsLine(target)
+      ? { on, name, field: name.text, index: false }
+      : null;
+  }
+  if (target.type !== "element_reference") return null;
+  const on = target.childForFieldName("object");
+  const name = target.namedChildCount === 2 ? target.namedChild(1) : null;
+  return on && name?.type === "simple_symbol"
+    ? { on, name, field: name.text.slice(1), index: true }
+    : null;
 };
 
 const elementMutates = (n: Node, name: string): boolean => {
@@ -1425,25 +1500,10 @@ export class Resolver implements ConstResolver {
       if (!target || !left || !assignment || !isAssignNode(assignment)) {
         continue;
       }
-      let value = assignment.childForFieldName("right");
-      if (
-        assignment.type === "operator_assignment" &&
-        assignment.childForFieldName("operator")?.text !== "||="
-      ) {
-        value = null;
-      }
-      if (left !== target) {
-        // `A, B = 1, 2`. A splat on either side moves the places.
-        const splat = [left, value].some((list) =>
-          list?.namedChildren.some((c) =>
-            c?.type === "rest_assignment" || c?.type === "splat_argument"
-          )
-        );
-        const place = left.namedChildren.findIndex((c) => c?.id === target.id);
-        value = value?.type === "right_assignment_list" && !splat
-          ? value.namedChild(place)
-          : null;
-      }
+      const value = assignment.type === "operator_assignment" &&
+          assignment.childForFieldName("operator")?.text !== "||="
+        ? null
+        : assignedValue(assignment, left, target);
       writes.push({ uri: def.uri, assignment, value: unfrozen(value) });
     }
     return writes;
@@ -1463,6 +1523,161 @@ export class Resolver implements ConstResolver {
     const first = guesses[0];
     if (!first || guesses.some((g) => !g || !sameGuess(g, first))) return null;
     return guesses.length === 1 ? first : { ...first, keys: undefined };
+  }
+
+  /** `node` as a path from `args.state` (`args.state.player.x`), or null. */
+  statePath(uri: string, node: Node): string | null {
+    const path = chainPath({ ws: this.#ws, resolver: this }, uri, node);
+    return path === "args.state" || path?.startsWith("args.state.")
+      ? path
+      : null;
+  }
+
+  #fieldIndex = new Map<string, Map<string, FieldPlace>>();
+  #fieldGeneration = -1;
+
+  /** Every field the project assigns under `args.state`, by the path it is on:
+   * `args.state.player.x = 1` files `x` under `args.state.player`. So do
+   * `args.state.player[:x] = 1` and the keys of a hash literal. */
+  #fields(): Map<string, Map<string, FieldPlace>> {
+    if (this.#fieldGeneration === this.#ws.generation) return this.#fieldIndex;
+    // Set first: a path is read while the index is built, never a field.
+    this.#fieldGeneration = this.#ws.generation;
+    const index = this.#fieldIndex = new Map<string, Map<string, FieldPlace>>();
+    /** The fields on `path`. A field is one of its parent's too, with no write
+     * of its own: `args.state.player.x = 1` makes the entity `player`. */
+    const on = (path: string, from: FieldWrite): Map<string, FieldPlace> => {
+      const known = index.get(path);
+      if (known) return known;
+      const fields = new Map<string, FieldPlace>();
+      index.set(path, fields);
+      const at = path.lastIndexOf(".");
+      if (path !== "args.state") {
+        place(on(path.slice(0, at), from), path.slice(at + 1), from);
+      }
+      return fields;
+    };
+    const place = (
+      fields: Map<string, FieldPlace>,
+      field: string,
+      from: FieldWrite,
+    ) => {
+      const known = fields.get(field) ?? { places: [], writes: [] };
+      fields.set(field, known);
+      known.places.push(from);
+      return known;
+    };
+    const add = (path: string, field: string, write: FieldWrite) => {
+      place(on(path, write), field, write).writes.push(write);
+      expand(`${path}.${field}`, write);
+    };
+    const expand = (path: string, write: FieldWrite) => {
+      const hash = write.operator ? null : unfrozen(write.value);
+      if (hash?.type !== "hash") return;
+      for (const { key, name, value } of symbolPairs(hash)) {
+        add(path, key, { ...write, name, value });
+      }
+    };
+    for (const uri of this.#ws.fileUris()) {
+      const root = this.#ws.fileTree(uri)?.rootNode;
+      if (!root) continue;
+      for (
+        const assignment of root.descendantsOfType([
+          "assignment",
+          "operator_assignment",
+        ])
+      ) {
+        const left = assignment?.childForFieldName("left");
+        if (!assignment || !left) continue;
+        const targets = left.type === "left_assignment_list"
+          ? left.namedChildren
+          : [left];
+        for (const target of targets) {
+          if (!target) continue;
+          const at = fieldTarget(target);
+          if (!at) continue;
+          const path = this.statePath(uri, at.on);
+          // `args.state[:x]` is not a field of the entity.
+          const isState = !path && target.type === "call" &&
+            this.statePath(uri, target) === "args.state";
+          if (!isState && (!path || (at.index && path === "args.state"))) {
+            continue;
+          }
+          const write: FieldWrite = {
+            uri,
+            assignment,
+            value: assignedValue(assignment, left, target),
+            name: at.name,
+            operator: compoundOperator(assignment),
+          };
+          if (isState) expand("args.state", write);
+          else add(path!, at.field, write);
+        }
+      }
+    }
+    return index;
+  }
+
+  /** The fields the project assigns on `path` (`args.state.player`). One only
+   * written at `typing`, the name under the cursor, is not listed. */
+  fieldsOf(path: string, typing?: { uri: string; pos: Pos }): string[] {
+    const here = (w: FieldWrite) =>
+      w.uri === typing?.uri &&
+      w.name.startPosition.row === typing.pos.line &&
+      w.name.startPosition.column <= typing.pos.character &&
+      w.name.endPosition.column >= typing.pos.character;
+    return [...this.#fields().get(path) ?? []]
+      .filter(([, { places }]) => !places.every(here))
+      .map(([field]) => field);
+  }
+
+  /** The class of what the project stores in the field at `path`. */
+  #typeField(path: string): TypeGuess | null {
+    const at = path.lastIndexOf(".");
+    const writes = this.#fields().get(path.slice(0, at))?.get(
+      path.slice(at + 1),
+    )?.writes;
+    return writes?.length ? this.#agreed(path, writes) : null;
+  }
+
+  /** Variables being typed, and what each is taken to be meanwhile. */
+  #assumed = new Map<string, TypeGuess | null>();
+
+  /** The class every one of `writes` gives the variable `key`, or null when
+   * one is unknown or they differ. `nil` is where a variable starts, so it
+   * counts only on its own. `list = list.reject { … }` is typed with what the
+   * other writes give. */
+  #agreed(key: string, writes: FieldWrite[]): TypeGuess | null {
+    const open = this.#assumed.get(key);
+    if (open !== undefined) return open;
+    this.#assumed.set(key, null);
+    try {
+      let guesses = writes.map((w) => this.#typeFieldWrite(key, w));
+      const base = guesses.find((g) => g && g.class !== "NilClass");
+      if (!base) return guesses.every(Boolean) ? guesses[0] ?? null : null;
+      if (guesses.includes(null)) {
+        this.#assumed.set(key, base);
+        // What was typed without the assumption may differ now.
+        this.#typedWrites?.clear();
+        guesses = guesses.map((g, i) =>
+          g ?? this.#typeFieldWrite(key, writes[i]!)
+        );
+        this.#typedWrites?.clear();
+      }
+      const held = guesses.filter((g) => g?.class !== "NilClass");
+      if (held.some((g) => !g || !sameGuess(g, base))) return null;
+      return held.length === 1 ? base : { ...base, keys: undefined };
+    } finally {
+      this.#assumed.delete(key);
+    }
+  }
+
+  #typeFieldWrite(key: string, write: FieldWrite): TypeGuess | null {
+    if (!write.operator) return this.#typeWrite(write);
+    const on = this.#assumed.get(key);
+    return on
+      ? this.#returned(on, write.operator, { args: 1, block: false })
+      : null;
   }
 
   /** Writes typed since the outermost `#typeWrite`. One still open is null,
@@ -1563,13 +1778,18 @@ export class Resolver implements ConstResolver {
           : this.#sentTo(uri, left, operator, { args: 1, block: false });
       }
       case "identifier": {
+        const field = this.#typePath(uri, node);
+        if (field) return field.guess;
         const scope = localScope(node, node.text);
         const { nearest, count } = scope
           ? this.#localWrites(scope, node)
           : { nearest: null, count: 0 };
         if (count === 0) {
-          return scope && isBlockNode(scope)
-            ? null // a block parameter
+          if (scope && (isBlockNode(scope) || scope.type === "lambda")) {
+            return null; // a block parameter
+          }
+          return this.#isMethodParam(node)
+            ? this.#paramGuess(uri, node)
             : this.#sentToSelf(node, node.text, { args: 0, block: false });
         }
         // Written once: nothing between here and there can change its class.
@@ -1585,6 +1805,8 @@ export class Resolver implements ConstResolver {
         const method = node.childForFieldName("method")?.text;
         // `break` in a block ends the call with a value of its own.
         if (!method || node.descendantsOfType("break").length > 0) return null;
+        const field = this.#typePath(uri, node);
+        if (field) return field.guess;
         const recv = node.childForFieldName("receiver");
         return !recv || unwrapParens(recv)?.type === "self"
           ? this.#sentToSelf(node, method, callShape(node))
@@ -1593,6 +1815,23 @@ export class Resolver implements ConstResolver {
       default:
         return null;
     }
+  }
+
+  /** The class of `node` when it is a field of `args.state`; `guess` is null
+   * when the project's writes do not agree on one. Null when `node` is not a
+   * field, or is a method of what its parent holds (`player.equip`). */
+  #typePath(uri: string, node: Node): { guess: TypeGuess | null } | null {
+    const path = this.statePath(uri, node);
+    if (!path || path === "args.state") return null;
+    const field = this.#typeField(path);
+    const parent = path.slice(0, path.lastIndexOf("."));
+    if (parent === "args.state") return { guess: field };
+    const on = this.#typeField(parent);
+    if (on && !CORE_CLASSES.has(on.class)) return null;
+    const written = this.#fields().get(parent)?.has(
+      path.slice(parent.length + 1),
+    );
+    return written || !on ? { guess: field } : null;
   }
 
   /** What `recv.name` returns (operators too), when that is certain. The
@@ -1618,6 +1857,11 @@ export class Resolver implements ConstResolver {
         : null;
       return cls ? { class: cls, source: "computed" } : null;
     }
+    return this.#returned(on, name, call);
+  }
+
+  /** What an `on` answers to `name`. */
+  #returned(on: TypeGuess, name: string, call: CallShape): TypeGuess | null {
     if (on.classes && on.classes.length > 1) return null;
     const core = CORE_CLASSES.has(on.class) || on.class === "Range" ||
       on.class === "Enumerator";
@@ -1634,11 +1878,16 @@ export class Resolver implements ConstResolver {
     return cls ? { class: cls, source: "computed" } : null;
   }
 
-  /** What a call with no receiver, or on `self`, returns: a class method of
-   * the body it is in, else a top-level method, else a Kernel function. */
+  /** What a call with no receiver, or on `self`, returns: a method of the
+   * class it is in (a class method in the class body and in `def self.x`),
+   * else a top-level method, else a Kernel function. */
   #sentToSelf(node: Node, name: string, call: CallShape): TypeGuess | null {
     const ns = this.enclosingNamespace(node);
-    const own = ns ? this.nearestMethod(ns, name, true) : undefined;
+    const kind = selfKind(node);
+    if (ns && kind === "skip") return null;
+    const own = ns
+      ? this.nearestMethod(ns, name, kind === "singleton")
+      : undefined;
     if (own) return this.#guessReturn(own);
     const top = (this.#ws.defs.get(name) ?? []).filter((d) =>
       d.kind === "method" && !d.singleton &&
@@ -1670,6 +1919,10 @@ export class Resolver implements ConstResolver {
     }
     node = unwrapParens(node);
     if (!node) return null;
+    if (node.type === "identifier" || node.type === "call") {
+      const field = this.#typePath(uri, node);
+      if (field) return field.guess && { ...field.guess, source: "field" };
+    }
     if (node.type === "identifier") return this.#typeLocal(uri, node);
     if (
       node.type === "instance_variable" ||

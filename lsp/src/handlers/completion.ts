@@ -92,6 +92,15 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   const rawRecv = receiverNode(ctx, uri, pos, prefix);
   const recv = rawRecv && ownStatement(expressionOf(rawRecv));
   const chain = recv ? engineChain(ctx, uri, recv) : null;
+  // `args.state.`: the fields the project assigns there.
+  const state = recv && resolver.statePath(uri, recv);
+  const fields = state
+    ? resolver.fieldsOf(state, { uri, pos }).map((label) => ({
+      label,
+      kind: 5, // Field
+      detail: state,
+    }))
+    : [];
   const entries = chain ? engine.api.get(chain) : undefined;
   if (chain && entries) {
     const items: unknown[] = entries.map((e) => ({
@@ -111,8 +120,13 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         if (!seen.has((item as { label: string }).label)) reopened.push(item);
       }
     }
+    const own = new Set(fields.map((f) => f.label));
     return ranked([
-      { origin: "provided", items },
+      { origin: "user", items: fields },
+      {
+        origin: "provided",
+        items: items.filter((i) => !own.has((i as { label: string }).label)),
+      },
       { origin: "user", items: reopened },
       // `Array` is here for its documented class methods. It is a class.
       ...(isModule ? [constantGroup(ctx, chain) ?? moduleGroup("module")] : []),
@@ -140,11 +154,17 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       ? { class: lit, keys: recv.type === "hash" ? hashLiteralKeys(recv) : [] }
       : resolver.receiverType(uri, recv);
     if (guess?.class) {
-      const keyItems = (guess.keys ?? []).map((key) => ({
-        label: key,
-        kind: 5, // Field
-        detail: "hash key",
-      }));
+      const keyItems = [
+        // A class of the project's answers with its own methods.
+        ...(CORE_CLASSES.has(guess.class) ? fields : []),
+        ...(guess.keys ?? []).filter((key) =>
+          !fields.some((f) => f.label === key)
+        ).map((key) => ({
+          label: key,
+          kind: 5, // Field
+          detail: "hash key",
+        })),
+      ];
       // A comma union completes every arm. One label per name. Core arms
       // (`Array<T>`, `Hash{K => V}`) use the core table, not the parameter.
       if ("classes" in guess && guess.classes && guess.classes.length > 1) {
@@ -185,6 +205,9 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
           objectGroup(),
         ], typed);
       }
+    }
+    if (fields.length > 0) {
+      return ranked([{ origin: "user", items: fields }, objectGroup()], typed);
     }
     // `self` in an instance method is the instance. In a class method,
     // `class << self` method, or the class body it is the class.

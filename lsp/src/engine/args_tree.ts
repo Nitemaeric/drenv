@@ -11,8 +11,8 @@ import { firstProse, leadingIdent, parseHeadings } from "./md.ts";
 
 // Their contents are runtime/user-defined (P5): they appear as `args.` members
 // but expose no static sub-members, so we never emit a chain entry for them.
+// `args.state` has a few (`tick_count`), documented in runtime.md.
 const NO_SUBMEMBERS = new Set([
-  "args.state",
   "args.cvars",
   "args.pixel_arrays",
 ]);

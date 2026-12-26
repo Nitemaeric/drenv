@@ -113,7 +113,7 @@ describe("args_tree.buildArgsChains", () => {
     );
     await Deno.writeTextFile(
       join(dir, "docs", "api", "state.md"),
-      "# State (`args.state`)\n\n## `enemies`\n\nUser defined.\n",
+      "# State (`args.state`)\n\n## `tick_count`\n\nThe tick.\n\n# Cvars (`args.cvars`)\n\n## `speed`\n\nUser defined.\n",
     );
   });
 
@@ -162,8 +162,10 @@ describe("args_tree.buildArgsChains", () => {
 
   it("lists no-submember chains as args. members but emits no chain entry", async () => {
     const chains = await buildArgsChains(dir);
-    assert(labels(chains, "args").includes("state"));
-    assertEquals(chains.has("args.state"), false);
+    assert(labels(chains, "args").includes("cvars"));
+    assertEquals(chains.has("args.cvars"), false);
+    // `args.state` has the members the engine documents on it.
+    assertEquals(labels(chains, "args.state"), ["tick_count"]);
   });
 
   it("attaches first-prose docs to members", async () => {

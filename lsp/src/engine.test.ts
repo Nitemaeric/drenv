@@ -258,8 +258,8 @@ describe("EngineIndex.build with a synthesized engine dir", () => {
       ),
     );
 
-    // args.state appears as an `args.` member but exposes no static sub-members
-    // (runtime/user-defined — P5): no chain entry is emitted for it.
+    // args.state is the project's: only the members the docs list are here, and
+    // this engine documents none.
     assert(argMembers.includes("state"));
     assertEquals(index.api.has("args.state"), false);
   });
@@ -497,7 +497,7 @@ describe("EngineIndex cache", () => {
       rebuilt.api.get("Geometry")?.some((e) => e.label === "intersect_rect?"),
     );
     const after = JSON.parse(await Deno.readTextFile(path));
-    assertEquals(after.schemaVersion, 4);
+    assertEquals(after.schemaVersion, 5);
 
     await Deno.remove(dir, { recursive: true });
     await Deno.remove(cacheDir, { recursive: true });
