@@ -539,3 +539,80 @@ describe("locals and ivars assigned from an expression", () => {
     }
   });
 });
+
+describe("Ruby's own classes", () => {
+  it("ranges, symbols and chains of core methods", async () => {
+    await all([
+      ["(1..5).‸", "each", "to_a", "cover?"],
+      ["r = 1..5\nr.‸", "each", "to_a"],
+      ["(1..5).each { |i| i.‸ }", "times"],
+      ["(1..5).map { |i| i }.‸", "each_slice"],
+      [":a.‸", "to_proc", "length"],
+      ["'a b'.split.‸", "each_slice"],
+      ["'a b'.split.first.‸", "upcase"],
+      ["(16 * 4).‸", "times"],
+      ["Math.sqrt(2).‸", "times"],
+      ["[].‸", "reject!", "append", "clear", "delete_at"],
+      ["{}.‸", "each_value", "transform_values", "intersect_rect?"],
+    ]);
+    const menu = (await tick("{}.‸")).complete();
+    for (const name of ["sum", "x"]) assert(!menu.has(name), name);
+    assert(!(await tick("5.‸")).complete().has("pred"));
+  });
+
+  it("not another hop of `@return`", async () => {
+    unknown(await tick("Player.find('a').equip(1).swing.‸"));
+  });
+
+  it("`Math.` and the core constants by name", async () => {
+    await all([
+      ["Math.‸", "sin", "sqrt", "atan2", "constants"],
+      ["Stand‸", "StandardError"],
+      ["Tim‸", "Time"],
+    ]);
+    assert(!(await tick("x = 'a'\nx.‸")).complete().has("StandardError"));
+    const own = await file("class Time\nend\nTim‸\n");
+    assertEquals(own.complete().all("Time").length, 1);
+  });
+
+  it("a rescued error", async () => {
+    const more = {
+      "app/boom.rb": "class Boom < StandardError\n  def code\n  end\nend\n",
+    };
+    for (
+      const clause of ["=> err", "KeyError => err", "KeyError, Boom => err"]
+    ) {
+      const s = await tick(`begin\n go\nrescue ${clause}\n err.‸\nend`, more);
+      lists(s, "message", "backtrace");
+      assert(!s.complete().has("code"), clause);
+      lists(
+        await tick(`begin\n go\nrescue ${clause}\n er‸\nend`, more),
+        "err",
+      );
+    }
+    lists(
+      await tick("begin\n go\nrescue Boom => err\n err.‸\nend", more),
+      "code",
+      "message",
+    );
+    lists(await tick("Boom.new.‸", more), "code", "message");
+    lists(
+      await file("def go\n  1\nrescue => e\n  e.message.‸\nend\n"),
+      "upcase",
+    );
+    assert(!(await tick("Player.new.‸")).complete().has("message"));
+  });
+
+  it("a `for` variable", async () => {
+    await all([
+      ["for pl in [Player.new]\n pl.‸\nend", "equip"],
+      ["for i in 0..3\n i.‸\nend", "times"],
+      ["for i in 0..3\n go\nend\n‸", "i"],
+      ["for a, b in [[1, 2]]\n b.‸\nend", "times"],
+    ]);
+    await none([
+      "for x in compute\n x.‸\nend",
+      "x = 'a'\nfor x in [1]\n go\nend\nx.‸",
+    ]);
+  });
+});

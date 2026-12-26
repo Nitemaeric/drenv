@@ -2,6 +2,7 @@ import {
   ADDS_ELEMENTS,
   ADDS_LISTS,
   ARRAY_CLASS_YIELDS,
+  CORE_CONSTANTS,
   coreReturn,
   ELEMENT_AT,
   ELEMENT_BY,
@@ -24,7 +25,7 @@ import {
   YIELDS_SLICE,
 } from "./engine/core.ts";
 import { chainPath, dotEndsLine } from "./chain.ts";
-import type { Node } from "./ruby.ts";
+import type { Node, Tree } from "./ruby.ts";
 import type { ConstResolver, Def, Pos } from "./types.ts";
 import type { Workspace } from "./workspace.ts";
 import { armPaths, typeArms } from "./yard.ts";
@@ -101,7 +102,7 @@ const LITERAL_CLASS: Record<string, string> = {
 };
 
 export const CORE_CLASSES: ReadonlySet<string> = new Set(
-  Object.values(LITERAL_CLASS),
+  [...Object.values(LITERAL_CLASS), "Range", "Exception"],
 );
 
 // Percent, quoted-symbol, command, and heredoc nodes. Kept out of
@@ -123,6 +124,8 @@ const nodeClass = (n: Node): string | null =>
 export const coreOwners = (cls: string): string[] =>
   cls === "Numeric"
     ? ["Integer", "Float", "Numeric", "Comparable"]
+    : cls === "Exception"
+    ? ["Exception", "StandardError"]
     : [cls, cls === "String" ? "Comparable" : "Enumerable"];
 
 /** Methods named by a unary operator. `!` and `not` give a boolean. */
@@ -252,20 +255,50 @@ const variableWrite = (
   uri: string,
   assignment: Node,
   name: Node,
-): FieldWrite => ({
-  uri,
-  assignment,
-  value: assignedValue(assignment, assignment.childForFieldName("left")!, name),
-  name,
-  operator: compoundOperator(assignment),
-});
+): FieldWrite => {
+  const left = assignment.childForFieldName("left");
+  return {
+    uri,
+    assignment,
+    // A `for` or `rescue` names no value: `#typeBinding`.
+    value: left && !isBinding(assignment)
+      ? assignedValue(assignment, left, name)
+      : null,
+    name,
+    operator: compoundOperator(assignment),
+  };
+};
+
+/** `rescue => err` and `for item in list` write a local too. */
+const isBinding = (n: Node): boolean =>
+  n.type === "exception_variable" || n.type === "for";
+
+/** The identifiers `n` writes: an assignment, a `for` or a `rescue`. */
+const writtenLocals = (n: Node): Node[] => {
+  const target = isAssignNode(n)
+    ? n.childForFieldName("left")
+    : n.type === "for"
+    ? n.childForFieldName("pattern")
+    : n.type === "exception_variable"
+    ? n.namedChild(0)
+    : null;
+  if (target?.type === "identifier") return [target];
+  return target?.type === "left_assignment_list" ? assignedIdents(target) : [];
+};
+
+const localWrite = (n: Node, name: string): Node | null =>
+  writtenLocals(n).find((id) => id.text === name) ?? null;
+
+/** Where the local has its new value. */
+const writtenAt = (n: Node): number =>
+  (n.type === "for" ? n.childForFieldName("pattern") ?? n : n).endIndex;
 
 /** Whether the write surely ran, last, when `reader` reads the variable: it is
  * a statement before it in the same body or one around it, and no write after
  * `reader` comes round again in a loop. */
 const reaches = (write: Node, reader: Node, writes: Node[]): boolean => {
-  const body = write.parent;
-  if (!body || !BODIES.has(body.type)) return false;
+  const body = write.type === "for" ? write : write.parent;
+  if (!body || !(isBinding(write) || BODIES.has(body.type))) return false;
   for (let p = reader.parent; p; p = p.parent) {
     if (p.id === body.id) return !comesRound(reader, body, writes);
     if (p.type === "rescue" || p.type === "ensure") return false;
@@ -299,10 +332,10 @@ const MAX_OPEN = 150;
 /** Writes of one local followed one by one; with more, they have to agree. */
 const MAX_WRITES = 40;
 
-/** An Enumerator or a Range is only a link in a chain: what it answers is not
- * in the core tables. */
+/** An Enumerator is only a link in a chain: what it answers is not in the core
+ * tables. */
 const answersKnown = (guess: TypeGuess | null): boolean =>
-  guess?.class !== "Range" && guess?.class !== "Enumerator";
+  guess?.class !== "Enumerator";
 
 /** The names a hash literal gives its values: `{ x: 1, :y => 2 }`. */
 const symbolPairs = (
@@ -613,6 +646,18 @@ const assignmentWrites = (n: Node, name: string): Node | null => {
     return assignedIdents(left).find((id) => id.text === name) ?? null;
   }
   return null;
+};
+
+/** What one file writes to and adds to, before any of it is resolved. */
+type Sites = {
+  tree: Tree;
+  additions: { on: Node; added: Addition[] }[];
+  stored: Map<string, FieldWrite[]>;
+  fields: {
+    target: Node;
+    at: NonNullable<ReturnType<typeof fieldTarget>>;
+    write: FieldWrite;
+  }[];
 };
 
 /** The receiver and name of a field an assignment writes: `on.name = 1` or
@@ -1042,7 +1087,7 @@ export class Resolver implements ConstResolver {
       if (local) return;
       if (n !== method && isBlockNode(n) && blockBinds(n, word)) return;
       if (n !== method && n.type === "lambda" && lambdaBinds(n, word)) return;
-      const written = assignmentWrites(n, word);
+      const written = localWrite(n, word);
       if (written) {
         local = written;
         return;
@@ -1083,16 +1128,8 @@ export class Resolver implements ConstResolver {
     }
     const scan = (n: Node) => {
       if (hidesInnerScope(scope, n)) return;
-      if (isAssignNode(n)) {
-        const left = n.childForFieldName("left");
-        const ids = left?.type === "identifier"
-          ? [left]
-          : left?.type === "left_assignment_list"
-          ? assignedIdents(left)
-          : [];
-        for (const id of ids) {
-          if (!this.#hiddenBinding(n, id.text, scope, node)) names.add(id.text);
-        }
+      for (const id of writtenLocals(n)) {
+        if (!this.#hiddenBinding(n, id.text, scope, node)) names.add(id.text);
       }
       for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
@@ -1793,6 +1830,52 @@ export class Resolver implements ConstResolver {
   #fieldIndex = new Map<string, Map<string, FieldPlace>>();
   #fieldGeneration = -1;
 
+  #sites = new Map<string, Sites>();
+
+  /** What a file writes and adds to, read again only after it is edited. */
+  #sitesOf(uri: string): Sites | null {
+    const tree = this.#ws.fileTree(uri);
+    if (!tree) return null;
+    const known = this.#sites.get(uri);
+    if (known?.tree === tree) return known;
+    const sites: Sites = { tree, additions: [], stored: new Map(), fields: [] };
+    this.#sites.set(uri, sites);
+    for (const n of tree.rootNode.descendantsOfType(ADDING)) {
+      const found = n && additionTo(n, uri);
+      const on = found && unwrapParens(found.on);
+      if (found && on) sites.additions.push({ on, added: found.added });
+    }
+    for (
+      const assignment of tree.rootNode.descendantsOfType([
+        "assignment",
+        "operator_assignment",
+      ])
+    ) {
+      const left = assignment?.childForFieldName("left");
+      if (!assignment || !left) continue;
+      const targets = left.type === "left_assignment_list"
+        ? left.namedChildren
+        : [left];
+      for (const target of targets) {
+        if (!target) continue;
+        if (isStored(target)) {
+          const writes = sites.stored.get(target.text) ?? [];
+          sites.stored.set(target.text, writes);
+          writes.push(variableWrite(uri, assignment, target));
+          continue;
+        }
+        const at = fieldTarget(target);
+        if (!at) continue;
+        const write = {
+          ...variableWrite(uri, assignment, target),
+          name: at.name,
+        };
+        sites.fields.push({ target, at, write });
+      }
+    }
+    return sites;
+  }
+
   /** Every field the project assigns under `args.state`, by the path it is on:
    * `args.state.player.x = 1` files `x` under `args.state.player`. So do
    * `args.state.player[:x] = 1` and the keys of a hash literal. */
@@ -1840,65 +1923,41 @@ export class Resolver implements ConstResolver {
       variables: new Map(),
     };
     const stored = this.#stored = new Map<string, FieldWrite[]>();
-    for (const uri of this.#ws.fileUris()) {
-      const root = this.#ws.fileTree(uri)?.rootNode;
-      if (!root) continue;
-      for (const n of root.descendantsOfType(ADDING)) {
-        const found = n && additionTo(n, uri);
-        const on = found && unwrapParens(found.on);
-        if (!found || !on) continue;
+    const uris = new Set(this.#ws.fileUris());
+    for (const uri of this.#sites.keys()) {
+      if (!uris.has(uri)) this.#sites.delete(uri);
+    }
+    for (const uri of uris) {
+      const sites = this.#sitesOf(uri);
+      if (!sites) continue;
+      for (const { on, added } of sites.additions) {
         if (isStored(on)) {
-          additions.variables.set(on.text, [
-            ...additions.variables.get(on.text) ?? [],
-            { at: on, added: found.added },
-          ]);
+          const known = additions.variables.get(on.text) ?? [];
+          additions.variables.set(on.text, known);
+          known.push({ at: on, added });
           continue;
         }
         const path = this.statePath(uri, on);
         if (!path || path === "args.state") continue;
-        additions.fields.set(path, [
-          ...additions.fields.get(path) ?? [],
-          ...found.added,
-        ]);
+        const known = additions.fields.get(path) ?? [];
+        additions.fields.set(path, known);
+        known.push(...added);
       }
-      for (
-        const assignment of root.descendantsOfType([
-          "assignment",
-          "operator_assignment",
-        ])
-      ) {
-        const left = assignment?.childForFieldName("left");
-        if (!assignment || !left) continue;
-        const targets = left.type === "left_assignment_list"
-          ? left.namedChildren
-          : [left];
-        for (const target of targets) {
-          if (!target) continue;
-          if (isStored(target)) {
-            const known = stored.get(target.text) ?? [];
-            stored.set(target.text, known);
-            known.push(variableWrite(uri, assignment, target));
-            continue;
-          }
-          const at = fieldTarget(target);
-          if (!at) continue;
-          const path = this.statePath(uri, at.on);
-          // `args.state[:x]` is not a field of the entity.
-          const isState = !path && target.type === "call" &&
-            this.statePath(uri, target) === "args.state";
-          if (!isState && (!path || (at.index && path === "args.state"))) {
-            continue;
-          }
-          const write: FieldWrite = {
-            uri,
-            assignment,
-            value: assignedValue(assignment, left, target),
-            name: at.name,
-            operator: compoundOperator(assignment),
-          };
-          if (isState) expand("args.state", write);
-          else add(path!, at.field, write);
+      for (const [name, writes] of sites.stored) {
+        const known = stored.get(name) ?? [];
+        stored.set(name, known);
+        known.push(...writes);
+      }
+      for (const { target, at, write } of sites.fields) {
+        const path = this.statePath(uri, at.on);
+        // `args.state[:x]` is not a field of the entity.
+        const isState = !path && target.type === "call" &&
+          this.statePath(uri, target) === "args.state";
+        if (!isState && (!path || (at.index && path === "args.state"))) {
+          continue;
         }
+        if (isState) expand("args.state", write);
+        else add(path!, at.field, write);
       }
     }
     return index;
@@ -2021,6 +2080,7 @@ export class Resolver implements ConstResolver {
   }
 
   #typeFieldWrite(key: string, write: FieldWrite): TypeGuess | null {
+    if (isBinding(write.assignment)) return this.#typeBinding(write);
     if (!write.operator) {
       const left = write.assignment.childForFieldName("left");
       const tag = left?.type === "left_assignment_list" &&
@@ -2034,6 +2094,38 @@ export class Resolver implements ConstResolver {
     }
     const on = this.#assumed.get(key);
     return on ? this.#operated(on, write) : null;
+  }
+
+  /** What `rescue Boom => err` and `for item in list` put in `name`. */
+  #typeBinding({ uri, assignment, name }: FieldWrite): TypeGuess | null {
+    if (assignment.type === "exception_variable") {
+      const listed = assignment.parent?.childForFieldName("exceptions")
+        ?.namedChildren ?? [];
+      const only = listed.length === 1 && listed[0] &&
+          constantPath(listed[0])
+        ? this.constantTarget(listed[0])
+        : null;
+      const own = only && "name" in only && only.defined && !only.module;
+      return { class: own ? only.name : "Exception", source: "computed" };
+    }
+    const list = assignment.childForFieldName("value")?.namedChild(0);
+    const on = list && this.#typeValue(uri, list);
+    if (on?.class !== "Array" && on?.class !== "Range") return null;
+    const pattern = assignment.childForFieldName("pattern");
+    if (pattern?.id === name.id) return on.element ?? null;
+    // `for a, b in pairs` takes each Array apart.
+    return on.element?.class === "Array" &&
+        !pattern?.descendantsOfType("rest_assignment").length
+      ? on.element.element ?? null
+      : null;
+  }
+
+  /** Whether the project's class `qualified` is an error of Ruby's. */
+  isException(qualified: string): boolean {
+    const root = this.#classChain(qualified).at(-1) ?? "";
+    const parent = this.namespaceIndex().get(root)?.superclass ?? "";
+    return /^(::)?(Exception|StopIteration|\w+Error)$/.test(parent) &&
+      CORE_CONSTANTS.has(parent.replace(/^::/, ""));
   }
 
   /** What `x += 1` stores when `x` holds `on`. */
@@ -2275,8 +2367,7 @@ export class Resolver implements ConstResolver {
   /** What an `on` answers to `name`. */
   #returned(on: TypeGuess, name: string, call: CallShape): TypeGuess | null {
     if (on.classes && on.classes.length > 1) return null;
-    const core = CORE_CLASSES.has(on.class) || on.class === "Range" ||
-      on.class === "Enumerator";
+    const core = CORE_CLASSES.has(on.class) || on.class === "Enumerator";
     for (const owner of core ? coreOwners(on.class) : [on.class]) {
       const own = this.nearestMethod(owner, name);
       if (own) return this.#guessReturn(own);
@@ -2451,8 +2542,7 @@ export class Resolver implements ConstResolver {
     name: string,
     call: CallShape,
   ): (TypeGuess | null)[] | null {
-    const core = CORE_CLASSES.has(on.class) || on.class === "Range" ||
-      on.class === "Enumerator";
+    const core = CORE_CLASSES.has(on.class) || on.class === "Enumerator";
     for (const owner of core ? coreOwners(on.class) : [on.class]) {
       if (this.nearestMethod(owner, name)) return null;
     }
@@ -2563,28 +2653,19 @@ export class Resolver implements ConstResolver {
       return this.#typeIvar(uri, node);
     }
     if (node.type === "call") {
-      return this.#typeReturn(uri, node) ?? this.#typeElement(uri, node);
+      return this.#typeReturn(uri, node) ?? this.#typeExpression(uri, node);
     }
-    if (node.type === "element_reference") return this.#typeElement(uri, node);
     if (node.type === "constant" || node.type === "scope_resolution") {
       return this.#typeConstant(node);
     }
-    return null;
+    return this.#typeExpression(uri, node);
   }
 
-  /** `list[0]` and `list.first`: what the list holds. */
-  #typeElement(uri: string, node: Node): TypeGuess | null {
-    const name = node.type === "element_reference"
-      ? "[]"
-      : node.childForFieldName("method")?.text ?? "";
-    const recv = node.childForFieldName("object") ??
-      node.childForFieldName("receiver");
-    if (
-      !recv ||
-      !(ONE_ELEMENT.has(name) || ELEMENT_AT.has(name) || ELEMENT_BY.has(name))
-    ) return null;
-    const on = this.#typeValue(uri, recv);
-    return on?.class === "Array" ? this.#typeValue(uri, node) : null;
+  /** `(1..5)`, `'a b'.split`, `list[0]`: typed as if assigned. A `@return` is
+   * `#typeReturn`'s to follow: one hop, not two. */
+  #typeExpression(uri: string, node: Node): TypeGuess | null {
+    const guess = this.#typeValue(uri, node);
+    return guess?.source === "return" ? null : guess;
   }
 
   /** The single literal RHS a local was assigned in `method`, if assigned
@@ -2655,12 +2736,12 @@ export class Resolver implements ConstResolver {
       if (n !== scope && isBlockNode(n) && blockBinds(n, name)) return;
       if (n !== scope && n.type === "lambda" && lambdaBinds(n, name)) return;
       if (hidesInnerScope(scope, n)) return;
-      if (assignmentWrites(n, name)) writes.push(n);
+      if (localWrite(n, name)) writes.push(n);
       for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
     scan(scope);
     // `x = x.foo` reads the `x` before it, not itself.
-    const nearest = writes.findLast((w) => w.endIndex <= at) ?? null;
+    const nearest = writes.findLast((w) => writtenAt(w) <= at) ?? null;
     return { nearest, writes };
   }
 
@@ -2687,7 +2768,7 @@ export class Resolver implements ConstResolver {
     const at = `${uri}:${scope.startIndex}:${name.text}`;
     const all = (): VariableWrites => ({
       writes: writes.map((w) =>
-        variableWrite(uri, w, assignmentWrites(w, name.text)!)
+        variableWrite(uri, w, localWrite(w, name.text)!)
       ),
       added: [],
     });
@@ -2699,7 +2780,7 @@ export class Resolver implements ConstResolver {
         const write = variableWrite(
           uri,
           nearest,
-          assignmentWrites(nearest, name.text)!,
+          localWrite(nearest, name.text)!,
         );
         if (!write.operator) return this.#typeFieldWrite("", write);
         const on = this.#localGuess(uri, name, scope, nearest)?.guess;
@@ -2724,6 +2805,9 @@ export class Resolver implements ConstResolver {
     if (!scope) return null;
     const blocked = isBlockNode(scope) || scope.type === "lambda";
     const { nearest: assignment, writes } = this.#localWrites(scope, receiver);
+    if (assignment && isBinding(assignment)) {
+      return this.#localGuess(uri, receiver, scope)?.guess ?? null;
+    }
     if (assignment) {
       const tag = this.#ws.typeTag(uri, assignment.startPosition.row);
       const listed = assignment.childForFieldName("left")?.type ===
@@ -2873,8 +2957,20 @@ export class Resolver implements ConstResolver {
       uri,
       receiver,
       `class ${ns}`,
-      (_, on) => visible.has(this.enclosingNamespace(on)),
+      (_, on) => visible.has(this.#ownerOf(on)),
     );
+  }
+
+  #owners = new WeakMap<Node, string>();
+
+  /** The class around a variable of the index, whose nodes last. */
+  #ownerOf(variable: Node): string {
+    let owner = this.#owners.get(variable);
+    if (owner === undefined) {
+      owner = this.enclosingNamespace(variable);
+      this.#owners.set(variable, owner);
+    }
+    return owner;
   }
 
   /** The class of the variable, from the writes that `isSame` says are to it.

@@ -1330,9 +1330,9 @@ describe("completion on a constant that holds a computed value", () => {
 
   // A method only that class has, in this scenario's engine.
   const OWN = {
-    Numeric: "clamp",
+    Numeric: "divmod",
     String: "upcase",
-    Array: "each_slice",
+    Array: "each_index",
     Hash: "each_pair",
     Player: "hp",
   };
@@ -1435,6 +1435,12 @@ describe("completion on a constant that holds a computed value", () => {
     assertEquals(menu.top(1), ["speed"]);
   });
 
+  it("completes a range", async () => {
+    const menu = (await at("MAX = 1..3")).complete();
+    for (const name of ["each", "to_a", "cover?"]) assert(menu.has(name), name);
+    assertFalse(menu.has("new"));
+  });
+
   it("offers both classes of a documented union", async () => {
     const menu = (await at("MAX = either")).complete();
     assert(menu.has("hp"));
@@ -1504,7 +1510,6 @@ describe("completion on a constant that holds a computed value", () => {
         "MAX = [1, 2].first(*compute)",
         "MAX = [1, 2].map { |x| break x }",
         "MAX = 1 > 2",
-        "MAX = 1..3",
         "MAX = compute ? 1 : 'x'",
         "MAX = compute || 3",
         "MAX = (compute; 3)",

@@ -17,8 +17,10 @@ import {
 } from "./engine-receiver.ts";
 import {
   CLASS_METHODS,
+  CORE_BASELINE,
   CORE_CONSTANTS,
   KERNEL_FUNCTIONS,
+  MATH_FUNCTIONS,
   MODULE_METHODS,
   MODULE_ONLY_METHODS,
   OBJECT_METHODS,
@@ -53,7 +55,10 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       kind: 2, // Method
       documentation: {
         kind: "markdown",
-        value: docs?.get(label) ?? `mruby \`${cls}#${label}\``,
+        value: docs?.get(label) ??
+          `${
+            CORE_BASELINE[cls]?.includes(label) ? "mruby" : "DragonRuby"
+          } \`${cls}#${label}\``,
       },
     }));
   };
@@ -214,6 +219,12 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       ) {
         return ranked([
           { origin: "user", items: [...keyItems, ...own] },
+          ...(resolver.isException(guess.class)
+            ? [{
+              origin: "provided" as const,
+              items: completeCore("Exception"),
+            }]
+            : []),
           objectGroup(),
         ], typed);
       }
@@ -365,7 +376,16 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     { origin: "provided", items: [...readers, ...modules] },
     {
       origin: "mruby",
-      items: meant(mrubyItems(KERNEL_FUNCTIONS, "Kernel", 3)), // Function
+      items: [
+        ...meant(mrubyItems(KERNEL_FUNCTIONS, "Kernel", 3)), // Function
+        ...[...CORE_CONSTANTS].filter(([name]) => !known.has(name)).map((
+          [label, kind],
+        ) => ({
+          label,
+          kind: kind === "module" ? 9 : 7, // Module or Class
+          documentation: { kind: "markdown", value: `mruby \`${label}\`` },
+        })),
+      ],
     },
   ], typed);
 };
@@ -567,7 +587,14 @@ const namespaceKind = (
  * a `new`. Null when it is neither. */
 const constantGroup = (ctx: Ctx, qualified: string): Group | null => {
   const kind = CORE_CONSTANTS.get(qualified) ?? namespaceKind(ctx, qualified);
-  return kind ? moduleGroup(kind) : null;
+  if (!kind) return null;
+  const group = moduleGroup(kind);
+  return qualified === "Math"
+    ? {
+      ...group,
+      items: [...mrubyItems(MATH_FUNCTIONS, "Math", 2), ...group.items],
+    }
+    : group;
 };
 
 /** How well `label` matches the name typed so far: 0 exact (`nil` or `nil?`

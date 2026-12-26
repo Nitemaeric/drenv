@@ -92,7 +92,7 @@ A later pass over everyday Ruby and DragonRuby code: does the menu list what the
 receiver answers, and do completion and hover show its documentation? About 200
 cursor positions were asked over stdio against the real 7.25-pro docs, then
 written as `src/handlers/common-code.behavior.test.ts`. The wrong answers have
-since been fixed; the 51 `KNOWN GAP` tests there, all of something missing, are
+since been fixed; the 21 `KNOWN GAP` tests there, all of something missing, are
 open. The server has no `completionItem/resolve`: a row's documentation is what
 it is sent with.
 
@@ -121,9 +121,13 @@ Hover with the cursor just past a word now answers for that word: at the end of
 ### Documentation missing
 
 - Built-in methods have a placeholder (`` mruby `Array#select` ``), and hover on
-  them shows nothing. Rows with a real description, 7.25-pro: Array 6 of 95 (2
-  more stop at a colon), Hash 0 of 77, String 0 of 69, number 26 of 84. The 41
-  methods every object answers and the Kernel functions have none.
+  them shows nothing. Rows with a real description, 7.25-pro: Array 8 of 117,
+  number 42 of 145, Hash (121), String (109), Range (58) and Symbol (16) none.
+  The 41 methods every object answers and the Kernel functions have none. All
+  that the engine's docs and source say is used: it ships patches to mruby, not
+  mruby's source or docs. The rest needs a table written by hand (about 500
+  entries, and Ruby's own docs are wrong where mruby differs) or a second source
+  to download.
 - Engine prose is the first paragraph only, so where that introduces a list it
   ends at the colon: `Geometry.intersect_rect?` reads "Invocation variants:". 31
   of 101 `Geometry` entries do, 88 of 730 across the index.
@@ -132,10 +136,8 @@ Hover with the cursor just past a word now answers for that word: at the end of
 
 ### Completion missing
 
-Each of these offers only what every object answers, or lacks the row:
+Fixed, but for these rows, which are not in the menu:
 
-- **Core**: ranges, symbols, `Math.`, `'a b'.split.`, `rescue => err` (neither
-  `err` nor `err.message`), exception classes, `for` variables.
 - **Words**: keywords, `attr_accessor`, `include`, hash keys in `h[:`,
   `module_function` methods.
 
@@ -166,7 +168,17 @@ were asked again over stdio: all equal. No handler threw; completion took 0.3 ms
 | Error or warning severity                 | 19 in 10 files, all false; 0 since the fixes                    |
 | Information or hint                       | 117: 85 Array primitives, 17 recursion, 12 bulk append, 3 other |
 
-What the 21,087 missed dots are called on:
+Since the completion work listed under [Closed](#closed-after-the-audit), by the
+same sweep:
+
+| Question                                | Before           | After            |
+| --------------------------------------- | ---------------- | ---------------- |
+| Menu after a dot lists the method used  | 9,386 of 30,475  | 18,560 of 30,475 |
+| Menu on a bare name lists it            | 22,956 of 26,993 | 25,919 of 26,993 |
+| Hover on a called method shows anything | 9,384 of 30,475  | 11,789 of 30,475 |
+| Diagnostics                             | 117              | the same 117     |
+
+What the 21,087 dots missed before it were called on:
 
 | Receiver                                                        | Missed |
 | --------------------------------------------------------------- | ------ |
@@ -368,12 +380,25 @@ Each has behaviour tests in `completion.behavior.test.ts` or
   writes agree on; an ivar what all its writes agree on, `nil` aside. `x *= 3`
   used to give `x` the class of the `3`.
 
+- Ranges, symbols, errors, `Math.` and results in a chain (`'a b'.split.`,
+  `(16 * 4).`) completed nothing of their own. `for` and `rescue => err`
+  variables were not listed and had no type. The core tables now have every
+  method that both the running 7.25 engine and standard Ruby give the class, and
+  the methods `numeric.rb`, `string.rb` and `geometry.rb` add. `Hash#sum` and
+  `Integer#pred` are gone: the engine does not have them. Exception and other
+  core classes are listed as bare names.
+
+- After an edit, completion reads again only the edited file for the fields and
+  variables it knows: 5 ms in a project of 10,000 lines, 30 ms in one of 80,000.
+
 ## Still open
 
 - A variable completes only what every object answers when its class is not
   certain: a project method without `@return` (its body is not read), an element
   of a mixed list, a comparison, sides of `||` or `? :` that differ or are
   unknown, and an `if`, `case` or `begin` used as a value.
+- `outputs.` where `outputs` is an `attr_accessor` or an untagged parameter (721
+  in the samples) has no type: the name alone would be a guess.
 - `private` is not read. mruby ignores it, so those methods stay offered.
 
 ## Suggested next steps

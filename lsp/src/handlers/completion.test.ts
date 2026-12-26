@@ -851,14 +851,8 @@ describe("completion — proved receiver bugs", () => {
     assert(has("%Q{a}.Qcall", "upcase"));
     assert(has("%x{ls}.xcall", "upcase"));
     assert(has("`ls`.bcall", "upcase"));
-    assertEquals(
-      labelsOf(completion(ctx, u, afterExact(src, ':"sym".dcall'))),
-      [],
-    );
-    assertEquals(
-      labelsOf(completion(ctx, u, afterExact(src, ":'sym'.ecall"))),
-      [],
-    );
+    assert(has(':"sym".dcall', "to_proc"));
+    assert(has(":'sym'.ecall", "to_proc"));
   });
 
   it("completes Factory.new, a leading ::, and parenthesized receivers", () => {

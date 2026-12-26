@@ -45,6 +45,11 @@ Show every method the engine or the project can actually reach.
 - [x] A computed constant (`WIDTH = 16 * 4`, `ALL = load_all`) completes as its
       result where operators, core methods or `@return` make it certain.
       `shipped`
+- [x] Locals, ivars, `args.state` fields, list elements, and block, `for` and
+      `rescue` variables complete as the class of what the code gives them, when
+      that is certain. `shipped`
+- [x] `GTK.`, `DR.`, `Layout.`, `Grid.`, `Kernel.` and `Math.` complete their
+      members; `attr_gtk`'s readers complete by bare name. `shipped`
 - [x] `Game::` completes the namespace's constants and class methods, not the
       bare list. `shipped`
 - [x] Bare completion is locals, constants, and methods reachable on `self`.

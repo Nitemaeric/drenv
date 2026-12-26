@@ -26,7 +26,7 @@ const DEFAULT_CACHE_DIR = join(homePath, "cache", "lsp");
 // to the api/methodDocs payload shape: #loadCache keys only on drenv/engine
 // version, so a dev machine (unchanged drenvVersion) would otherwise serve stale
 // derived data after an args-tree or CORE_BASELINE edit. Shape 1 was the spike.
-const CACHE_SCHEMA_VERSION = 6;
+const CACHE_SCHEMA_VERSION = 7;
 
 // The built index serialized as plain data (no tree-sitter objects). Keyed by
 // {schemaVersion, drenvVersion, engineVersion} so a schema bump, a drenv
@@ -37,6 +37,7 @@ type CacheFile = {
   engineVersion: string;
   api: [string, ApiEntry[]][];
   methodDocs: [string, [string, string][]][];
+  coreAdditions: [string, string[]][];
 };
 
 // Runtime modules parsed from the engine's own Ruby source.
@@ -120,6 +121,8 @@ export class EngineIndex {
   readonly api = new Map<string, ApiEntry[]>();
   readonly validityReceivers = new Set(["Geometry", "Easing"]);
   readonly #methodDocs = new Map<string, Map<string, string>>();
+  // Core class -> methods the engine's source adds to it.
+  readonly #coreAdditions = new Map<string, string[]>();
   // name -> heading body, per doc key; build-time only (doc-only signatures).
   readonly #docBodies = new Map<string, Map<string, string[]>>();
   readonly #ruby: Ruby;
@@ -218,10 +221,15 @@ export class EngineIndex {
         if (typeof key !== "string" || !Array.isArray(pairs)) throw 0;
         this.#methodDocs.set(key, new Map(pairs));
       }
+      for (const [key, names] of data.coreAdditions) {
+        if (typeof key !== "string" || !Array.isArray(names)) throw 0;
+        this.#coreAdditions.set(key, names);
+      }
       return true;
     } catch {
       this.api.clear();
       this.#methodDocs.clear();
+      this.#coreAdditions.clear();
       return false;
     }
   }
@@ -238,6 +246,7 @@ export class EngineIndex {
         methodDocs: [...this.#methodDocs.entries()].map(
           ([k, m]) => [k, [...m.entries()]] as [string, [string, string][]],
         ),
+        coreAdditions: [...this.#coreAdditions.entries()],
       };
       await Deno.writeTextFile(
         cacheFilePath(cacheDir, this.#label),
@@ -253,14 +262,18 @@ export class EngineIndex {
   }
 
   /** Plain-mruby baseline (engine/core.ts) unioned with the engine-derived
-   * DragonRuby extensions for that core class (its md method headings). With no
-   * engine the union collapses to the baseline. */
+   * DragonRuby extensions for that core class (its md method headings, and the
+   * methods its source defines). With no engine it is the baseline. */
   coreMethods(cls: string): string[] | undefined {
     const baseline = CORE_BASELINE[cls];
     if (!baseline) return undefined;
-    const docs = this.#methodDocs.get(cls);
-    if (!docs || docs.size === 0) return baseline;
-    return [...new Set([...baseline, ...docs.keys()])];
+    return [
+      ...new Set([
+        ...baseline,
+        ...this.#methodDocs.get(cls)?.keys() ?? [],
+        ...this.#coreAdditions.get(cls) ?? [],
+      ]),
+    ];
   }
 
   /** A literal receiver names its class outright — no inference needed.
@@ -300,7 +313,11 @@ export class EngineIndex {
       this.api.set(chain, members);
     }
 
-    for (const [chain, names] of await buildSurfaces(this.#ruby, dir)) {
+    const surfaces = await buildSurfaces(this.#ruby, dir);
+    for (const [cls, names] of surfaces.core) {
+      this.#coreAdditions.set(cls, [...names.keys()]);
+    }
+    for (const [chain, names] of surfaces.chains) {
       const entries = this.api.get(chain) ?? [];
       const documented = new Set(entries.map((e) => e.label));
       this.api.set(chain, [
@@ -327,6 +344,14 @@ export class EngineIndex {
 
     for (const cls of Object.keys(CORE_BASELINE)) {
       await this.#loadClassMethods(dir, `${cls.toLowerCase()}.md`, cls);
+    }
+    // The docs of a method win over the comment in its source.
+    for (const [cls, names] of surfaces.core) {
+      const docs = this.#methodDocs.get(cls) ?? new Map<string, string>();
+      for (const [name, doc] of names) {
+        if (doc && !docs.get(name)) docs.set(name, doc);
+      }
+      if (docs.size > 0) this.#methodDocs.set(cls, docs);
     }
 
     this.#enrich();

@@ -142,6 +142,71 @@ afterAll(async () => {
   await Deno.remove(root, { recursive: true });
 });
 
+describe("what the engine's source adds to core classes", () => {
+  it("lists the methods, with the comment above each", async () => {
+    const dir = await Deno.makeTempDir({ prefix: "drenv-engine-core-" });
+    try {
+      const dragon = join(dir, "docs", "oss", "dragon");
+      await ensureDir(dragon);
+      await ensureDir(join(dir, "docs", "api"));
+      await Deno.writeTextFile(
+        join(dir, "docs", "api", "numeric.md"),
+        "# Numeric\n\n## `lerp`\n\nFrom the docs.\n",
+      );
+      await Deno.writeTextFile(
+        join(dragon, "numeric.rb"),
+        `class Numeric
+  # Divides the number by \`2.0\`.
+  #
+  # @return [Float]
+  def half
+  end
+
+  # From the source.
+  def lerp to
+  end
+
+  # Not about it.
+
+  def seconds
+  end
+  # might not be needed
+  def third
+  end
+  def self.frame
+  end
+  def __hidden
+  end
+  alias_method :to_r, :half
+end
+class Fixnum
+  def pos?
+  end
+end
+`,
+      );
+      await Deno.writeTextFile(
+        join(dragon, "geometry.rb"),
+        "module GTK\n  module Geometry\n    def angle_to other\n    end\n    class << self\n      def distance a, b\n      end\n    end\n  end\nend\n",
+      );
+      const built = await EngineIndex.build(ruby, dir);
+      const numeric = built.coreMethods("Numeric")!;
+      for (const name of ["half", "seconds", "to_r", "pos?", "times"]) {
+        assert(numeric.includes(name), name);
+      }
+      assert(!numeric.includes("frame") && !numeric.includes("__hidden"));
+      const docs = built.methodDocs("Numeric")!;
+      assertEquals(docs.get("half"), "Divides the number by `2.0`.");
+      assertEquals(docs.get("lerp"), "From the docs.");
+      assert(!docs.get("seconds") && !docs.get("third"));
+      const hash = built.coreMethods("Hash")!;
+      assert(hash.includes("angle_to") && !hash.includes("distance"));
+    } finally {
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+});
+
 describe("EngineIndex.build with a synthesized engine dir", () => {
   it("labels the index from the engine directory name", () => {
     assertEquals(index.label, "7.11");
@@ -497,7 +562,7 @@ describe("EngineIndex cache", () => {
       rebuilt.api.get("Geometry")?.some((e) => e.label === "intersect_rect?"),
     );
     const after = JSON.parse(await Deno.readTextFile(path));
-    assertEquals(after.schemaVersion, 6);
+    assertEquals(after.schemaVersion, 7);
 
     await Deno.remove(dir, { recursive: true });
     await Deno.remove(cacheDir, { recursive: true });

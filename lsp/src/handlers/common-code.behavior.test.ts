@@ -149,13 +149,37 @@ describe("common code: what completes", () => {
       "pl = Player.find 'a'\npl&.‸",
       ["equip"],
     ],
+    "a chain after `split`": ["'a b'.split.‸", ["each"]],
+    "a range": ["(1..5).‸", ["each", "to_a"]],
+    "a symbol": [":a.‸", ["to_proc"]],
+    "`Math.`": ["Math.‸", ["sin", "sqrt"]],
+    "Array's `reject!`, `append` and `clear`": [
+      "items = []\nitems.‸",
+      ["reject!", "append", "clear"],
+    ],
+    "a rescued error, bare": [
+      "begin\n  go\nrescue => err\n  ‸\nend",
+      ["err"],
+    ],
+    "a rescued error's methods": [
+      "begin\n  go\nrescue => err\n  err.‸\nend",
+      ["message"],
+    ],
+    "an exception class": [
+      "begin\n  go\nrescue Stand‸\nend",
+      ["StandardError"],
+    ],
+    "a `for` variable": ["for idx in [1]\n  id‸\nend", ["idx"]],
   };
   for (const [name, [body, labels]] of Object.entries(cases)) {
     it(name, async () => {
       const s = await tick(body);
       offers(s, ...labels);
       const [first] = s.complete().items;
-      assert([Kind.Method, Kind.Field].includes(first.kind as 2 | 5));
+      const kinds: number[] = /\.‸|::‸/.test(body)
+        ? [Kind.Method, Kind.Field]
+        : [Kind.Variable, Kind.Class];
+      assert(kinds.includes(first.kind as number), first.label);
     });
   }
 
@@ -522,27 +546,6 @@ describe("common code: diagnostics", () => {
 
 describe("common code: empty where Ruby has an answer", () => {
   const missing: Record<string, [string, string[]]> = {
-    "a chain after `split`": ["'a b'.split.‸", ["each"]],
-    "a range": ["(1..5).‸", ["each", "to_a"]],
-    "a symbol": [":a.‸", ["to_proc"]],
-    "`Math.`": ["Math.‸", ["sin", "sqrt"]],
-    "Array's `reject!`, `append` and `clear`": [
-      "items = []\nitems.‸",
-      ["reject!", "append", "clear"],
-    ],
-    "a rescued error, bare": [
-      "begin\n  go\nrescue => err\n  ‸\nend",
-      ["err"],
-    ],
-    "a rescued error's methods": [
-      "begin\n  go\nrescue => err\n  err.‸\nend",
-      ["message"],
-    ],
-    "an exception class": [
-      "begin\n  go\nrescue Stand‸\nend",
-      ["StandardError"],
-    ],
-    "a `for` variable": ["for idx in [1]\n  id‸\nend", ["idx"]],
     "hash keys in `h[:`": ["h = { hp: 1 }\nh[:‸]", ["hp"]],
     "keywords": ["unl‸", ["unless"]],
   };

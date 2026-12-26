@@ -751,11 +751,14 @@ but class-level (constant-receiver) methods live in a **bullet list** under a`
 channel must be retained and drives constant-receiver completion (`Array.` lists
 `filter_map`, which the behavior lock asserts). A heading-only rewrite would
 drop it. `coreMethods(cls)` returns `baseline ∪ extension labels`;
-`methodDocs(cls)` returns the subset with md docs. Core classes get richer
-completion/hover but are **never** added to `validityReceivers` (they have core
-methods beyond the documented set — principle 2). Hover for a core/class method:
-the hover handler resolves the literal receiver via `literalClass`, then looks
-up `methodDocs(cls).get(word)` — no new engine API needed.
+`methodDocs(cls)` returns the subset with docs: the md's, else the comment above
+the method in `numeric.rb`, `string.rb` or `geometry.rb` (`CORE_ADDITIONS` in
+engine/surface.ts, which also adds the names those files define). Core classes
+get richer completion/hover but are **never** added to `validityReceivers` (they
+have core methods beyond the documented set — principle 2). Hover for a
+core/class method: the hover handler resolves the literal receiver via
+`literalClass`, then looks up `methodDocs(cls).get(word)` — no new engine API
+needed.
 
 ### 2. Inference-lite (P3)
 
@@ -844,7 +847,13 @@ sameMethodLiteral(method: Node, name: string): Node | null;
    coming round in a loop. Otherwise all writes must agree. An ivar's writes
    (`#stored`, indexed with the fields) must always agree, `nil` aside.
 
-Rules 5 to 8 can go round in a circle (`@a = @b`, `@b = @a`). `#once` works each
+   `for item in list` and `rescue Boom => err` are writes too (`#typeBinding`);
+   an error that is not a class of the project's is an "Exception".
+
+9. **expression as the receiver** — `'a b'.split.`, `(1..5).`: typed as if
+   assigned (`#typeExpression`), but a `@return` stays with rule 4.
+
+Rules 5 to 9 can go round in a circle (`@a = @b`, `@b = @a`). `#once` works each
 answer out once per edit, takes an open question for null, and reuses an answer
 that rested on such an assumption only where it still holds.
 

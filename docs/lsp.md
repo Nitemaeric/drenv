@@ -18,9 +18,10 @@ editors report the server crashing on startup.
 - **Completions** — the full `args.*` tree (`args.outputs.`, `args.inputs.`,
   `args.audio.`, `args.events.`, …), `Geometry`, `Easing`, `DR`, `Layout`,
   `Grid`, mruby core methods on literal receivers (`[1, 2].`), your project's
-  and vendored libraries' definitions, and one-hop typed variables
-  (`enemies = []` → `enemies.` completes Array; `@anim = Animation.new` →
-  `@anim.` completes the class, inherited methods included). YARD `@param`,
+  and vendored libraries' definitions, and variables whose class is certain from
+  the code (`enemies = []` → `enemies.` completes Array; `@anim = Animation.new`
+  → `@anim.` completes the class, inherited methods included; so do
+  `w = 16 * 4`, `enemies.each { |e| e. }` and `rescue => err`). YARD `@param`,
   `@type`, and `@return` type those receivers, including comma unions.
   `@!method` and `@!attribute` complete as methods. `args.state.` lists the
   fields your project assigns.
