@@ -40,6 +40,8 @@ Show every method the engine or the project can actually reach.
       `is_a?`), and nothing else. `shipped`
 - [x] `String.`, `Object.`, `Kernel.` complete Class's or Module's methods.
       `shipped`
+- [x] A constant holding a value (`MAX = 3`, `HERO = Player.new`) completes as
+      that value; one holding a class completes as the class. `shipped`
 - [x] `Game::` completes the namespace's constants and class methods, not the
       bare list. `shipped`
 - [x] Bare completion is locals, constants, and methods reachable on `self`.
@@ -80,9 +82,9 @@ Show every method the engine or the project can actually reach.
       `my_outputs.solids` on the same line is not engine API. `shipped`
 - [x] Hover, completion and signature help share one engine-receiver test:
       `$args.`, `@args.`, `self.args.`, `$gtk.`, `$gtk.args.` and, in a class
-      with `attr_gtk`, the bare `outputs.` / `inputs.` / `keyboard.` / `gtk.`. A
-      local alias (`outputs = args.outputs; outputs.`) completes; hover and
-      signature help do not follow it. `shipped`
+      with `attr_gtk`, the bare `outputs.` / `inputs.` / `keyboard.` / `gtk.`.
+      An alias (`outputs = args.outputs; outputs.`, `Geo = Geometry; Geo.`) is
+      followed by all three. `shipped`
 - [x] A method the project redefines on an engine module
       (`module Geometry; def self.distance`) hovers as the project's def and
       says it overrides the engine's, as definition and diagnostics already

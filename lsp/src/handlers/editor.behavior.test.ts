@@ -102,6 +102,80 @@ describe("a constant holding an object, every feature", () => {
   });
 });
 
+describe("an alias of an engine receiver, every feature", () => {
+  const spellings: Record<string, Record<string, string>> = {
+    "a local": {
+      "app/main.rb": "def tick args\n  geo = Geometry\n  geo.CALL\nend\n",
+    },
+    "a local of a local, inside a block": {
+      "app/main.rb": "def tick args\n  g = Geometry\n  geo = g\n" +
+        "  3.times do\n    geo.CALL\n  end\nend\n",
+    },
+    "a constant from another file": {
+      "app/names.rb": "Geo = Geometry\n",
+      "app/main.rb": "def tick args\n  Geo.CALL\nend\n",
+    },
+  };
+  for (const [name, files] of Object.entries(spellings)) {
+    it(`reads ${name} as the engine module it holds`, async () => {
+      const at = (call: string) =>
+        given({
+          ...files,
+          "app/main.rb": files["app/main.rb"].replace("CALL", call),
+        });
+      const hover = (await at("dis‸tance(1, 2)")).hover();
+      assert(hover?.includes("**Geometry.distance** — DragonRuby"), `${hover}`);
+      const help = (await at("distance(1, ‸)")).signature();
+      assert(help?.label.endsWith(".distance(point_one, point_two)"));
+      assertEquals(help?.parameter, "point_two");
+      assertEquals((await at("dis‸")).complete().top(1), ["distance"]);
+    });
+  }
+
+  it("hovers `outputs = args.outputs` members as the engine's", async () => {
+    const s = await given(`
+      def tick args
+        outputs = args.outputs
+        outputs.so‸lids << { x: 1 }
+      end
+    `);
+    const hover = s.hover();
+    assert(hover?.includes("**args.outputs.solids** — DragonRuby"), `${hover}`);
+    assert(s.complete().has("solids"));
+  });
+
+  it("does not follow a name that no longer holds the engine", async () => {
+    for (
+      const body of [
+        "geo = Geometry\n  geo = 3\n  geo.CALL",
+        "geo = Geometry\n  [1].each { |geo| geo.CALL }",
+        "geo.CALL\n  geo = Geometry",
+      ]
+    ) {
+      const at = (call: string) =>
+        given(`def tick args\n  ${body.replace("CALL", call)}\nend\n`);
+      const hover = (await at("dis‸tance(1, 2)")).hover();
+      assertEquals(hover, null, body);
+      assertEquals((await at("distance(‸)")).signature(), null, body);
+      assertEquals((await at("dis‸")).complete().has("distance"), false, body);
+    }
+  });
+
+  it("survives constants assigned in a circle", async () => {
+    const s = await given(`
+      A = B.outputs
+      B = A.outputs
+      C = D
+      D = C
+      A.so‸lids
+      C.solids
+    `);
+    assertEquals(s.hover(), null);
+    s.at({ line: 5, character: 2 });
+    assert(s.complete().has("nil?"));
+  });
+});
+
 describe("engine calls as the user reads them", () => {
   it("accepts every method completion offers on an engine module", async () => {
     const s = await given(`

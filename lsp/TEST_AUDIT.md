@@ -167,14 +167,25 @@ buffers seen from other buffers, diagnostics clearing: all added.
 - `server.behavior.test.ts`: one editing session over stdio, and a non-project
   folder.
 
+## Closed after the audit
+
+Each has behaviour tests in `completion.behavior.test.ts` or
+`editor.behavior.test.ts`.
+
+- Hover and signature help did not follow `outputs = args.outputs`; completion
+  did. All three now share one rule, for constants (`Geo = Geometry`) too. The
+  hover test that pinned the old answer now expects the engine's docs.
+- `Geometry.constants` and the other Module and Object methods completion offers
+  were reported as "not a method on Geometry". Diagnostics now read the same
+  verified tables; `Geometry.constnats` and `Geometry.new` are still reported.
+- `MAX = 3` then `MAX.` offered Class's methods (`new`). A constant now
+  completes as the value it holds, and as a class only when it holds one.
+
 ## Still open
 
-- Hover and signature help do not follow `outputs = args.outputs`; completion
-  does. A hover test pins it.
-- `Geometry.constants` and other Module methods complete but are reported as
-  "not a method on Geometry".
-- `MAX = 3` then `MAX.` offers Class's methods (`new`): the index does not say
-  what a value constant holds.
+- A constant holding anything but a literal, `Klass.new`, another constant or a
+  `@type`-tagged value (`WIDTH = 16 * 4`, `ALL = load_all`) completes only what
+  every object answers.
 - `private` is not read. mruby ignores it, so those methods stay offered.
 
 ## Suggested next steps

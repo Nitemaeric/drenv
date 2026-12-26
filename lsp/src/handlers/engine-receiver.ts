@@ -126,20 +126,33 @@ const attrGtkReader = (
  * `x.args` (`$gtk.args`, `game.args`), `Geometry` / `::Geometry`, and in a
  * class with `attr_gtk` the bare readers (`outputs`, `inputs`, `gtk`, …).
  * Each further link is a bare name with no arguments or block. A user method
- * or `my_outputs` is not. Nor is a local (`outputs = args.outputs`), unless
- * `followLocals`: completion then reads the chain it was assigned. */
+ * or `my_outputs` is not. A local (`outputs = args.outputs`) or a constant
+ * (`Geo = Geometry`) is the chain it was assigned. */
 export const engineChain = (
   ctx: Ctx,
   uri: string,
   receiver: Node | null | undefined,
-  followLocals = false,
 ): string | null => {
-  const path = (node: Node): string | null => {
+  // Constants can be assigned in a circle (`A = B.x`, `B = A.x`).
+  const followed = new Set<string>();
+  // `at` is the file `node` is in: a constant's value can be in another.
+  const path = (node: Node, at: string): string | null => {
     const bare = unwrapParens(node) ?? node;
     switch (bare.type) {
       case "constant":
-      case "scope_resolution":
-        return engineConstant(bare);
+      case "scope_resolution": {
+        const name = engineConstant(bare);
+        if (name && ctx.engine.api.has(name)) return name;
+        const target = ctx.resolver.constantTarget(bare);
+        if (!target) return null;
+        if ("name" in target) return target.name;
+        const [write] = target.writes;
+        if (target.writes.length !== 1 || !write?.value) return null;
+        const key = `${write.uri}:${write.value.startIndex}`;
+        if (followed.has(key)) return null;
+        followed.add(key);
+        return path(write.value, write.uri);
+      }
       case "global_variable":
         return bare.text === "$args"
           ? "args"
@@ -150,11 +163,11 @@ export const engineChain = (
         return bare.text === "@args" ? "args" : null;
       case "identifier": {
         if (bare.text === "args") return "args";
-        const reader = attrGtkReader(ctx, uri, bare, bare.text);
-        if (reader || !followLocals) return reader;
+        const reader = attrGtkReader(ctx, at, bare, bare.text);
+        if (reader) return reader;
         // Ends: each value is written before the local that reads it.
-        const value = ctx.resolver.localValue(uri, bare);
-        return value ? path(value) : null;
+        const value = ctx.resolver.localValue(at, bare);
+        return value ? path(value, at) : null;
       }
       case "call": {
         if (
@@ -168,9 +181,9 @@ export const engineChain = (
         const recv = bare.childForFieldName("receiver");
         const name = method.text;
         if (!recv || unwrapParens(recv)?.type === "self") {
-          return name === "args" ? "args" : attrGtkReader(ctx, uri, bare, name);
+          return name === "args" ? "args" : attrGtkReader(ctx, at, bare, name);
         }
-        const left = path(recv);
+        const left = path(recv, at);
         // `$gtk.args`, `game.args`: the tick's `args` however it was reached.
         if (name === "args") return "args";
         return left ? `${left}.${name}` : null;
@@ -180,7 +193,7 @@ export const engineChain = (
     }
   };
   if (!receiver) return null;
-  const key = path(receiver);
+  const key = path(receiver, uri);
   return key && ctx.engine.api.has(key) ? key : null;
 };
 

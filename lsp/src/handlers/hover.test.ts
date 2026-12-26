@@ -290,7 +290,7 @@ describe("hover — engine api", () => {
       "  end",
       "  def alias_local",
       "    outputs = $args.outputs",
-      "    outputs.«n2»solids", // a local, even with attr_gtk
+      "    outputs.«i»solids", // a local holding `$args.outputs`
       "    outputs.«cn2»",
       "    x = 1",
       "  end",
@@ -319,7 +319,7 @@ describe("hover — engine api", () => {
         detail?: string;
       }[]).filter((i) => i.detail !== "Kernel").map((i) => i.label);
 
-    for (const k of ["a", "b", "d", "e", "f", "h"]) {
+    for (const k of ["a", "b", "d", "e", "f", "h", "i"]) {
       assertEquals(show(k), "**args.outputs.solids** — DragonRuby unknown", k);
     }
     assertEquals(show("c"), "**args.gtk.notify** — DragonRuby unknown");
@@ -331,12 +331,11 @@ describe("hover — engine api", () => {
       show("m"),
       "**args.inputs.keyboard.left** — DragonRuby unknown",
     );
-    for (const k of ["n1", "n2", "n3", "n4"]) {
+    for (const k of ["n1", "n3", "n4"]) {
       assert(!show(k).includes("DragonRuby"), `${k}: ${show(k)}`);
     }
     assertEquals(offers("ca"), ["solids"]);
     assertEquals(offers("ce"), ["solids"]);
-    // Completion follows the local to its engine value; hover does not.
     assertEquals(offers("cn2"), ["solids"]);
     const sig = signatureHelp(ctx, uri("g.rb"), {
       line: marks.sig.line,

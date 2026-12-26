@@ -398,8 +398,11 @@ export class Resolver implements ConstResolver {
   /** Every copy of `name` in the nearest owner of `methodsOf`'s order (a
    * reopened class has several). `nearestMethod` is the last of them. */
   nearestMethods(qualified: string, name: string, singleton?: boolean): Def[];
-  /** A receiver's class: literal core class, else `receiverType`, else a
-   * constant resolved by cref; `singleton` when the receiver is a constant. */
+  /** What a constant names, by cref and through aliases: a class or module, or
+   * the values the workspace assigns it. */
+  constantTarget(node: Node): ConstantTarget | null;
+  /** A receiver's class: literal core class, else `receiverType`, else the
+   * class or module a constant names, with `singleton`. */
   receiverClass(
     uri: string,
     recv: Node,
@@ -514,10 +517,10 @@ perf hints are all version-independent and keep firing with an empty engine.
   a class whose ancestors call `attr_gtk` / `attr_dr` (or include `AttrGTK`) the
   AttrDR readers (`outputs`, `inputs`, `keyboard`, `gtk`, …) unless a local or
   the class's own method shadows them. Every further link is a bare name with no
-  arguments or block, and the result must be an `engine.api` key. A local alias
-  (`outputs = args.outputs`) is followed only with `followLocals`, which
-  completion passes and hover and signature help do not. `engineConstant` is the
-  cheap constant-only part diagnostics uses.
+  arguments or block, and the result must be an `engine.api` key. An alias, a
+  local (`outputs = args.outputs`) or a constant (`Geo = Geometry`), is the
+  chain it was assigned. `engineConstant` is the cheap constant-only part
+  diagnostics uses.
 - `completion.ts`: `completion(ctx, uri, pos): unknown[]` — engine chains via
   `engineChain` on the receiver node (a constant chain such as `Geometry.` also
   lists the singleton methods the workspace index holds for that name),
@@ -575,17 +578,18 @@ perf hints are all version-independent and keep firing with an empty engine.
   validity, arity, kwargs, duck shapes, perf hints. Validity/arity/kwargs/shape
   fire only when both `engine.validityReceivers.has(recv)` AND `engine.api` has
   a non-empty entry for `recv` (an unparsed receiver emits nothing). A method
-  the workspace index defines on that module
-  (`module Geometry; def
-  self.my_helper`) is the project's: it is neither
-  unknown nor checked against an engine signature of the same name. A name on
-  the line after a line-ending dot (`Geometry.` typed above `Geometry.x`, which
-  parses as one chain) is not checked either. `MUTATORS`, the fixed `PERF_GUIDE`
-  URL, and `mutationDuringIteration` are module constants/functions here —
-  syntax errors and perf hints are engine-independent and fire with or without
-  an engine, as in the spike. All gating rules (VALIDITY_RECEIVERS only, literal
-  args only, Information severity for perf) preserved exactly, including message
-  wording (client-test asserts on it).
+  every module answers (`MODULE_ANSWERS`: `Geometry.constants`, the mruby
+  methods completion lists) is not unknown. A method the workspace index defines
+  on that module (`module Geometry; def
+  self.my_helper`) is the project's: it
+  is neither unknown nor checked against an engine signature of the same name. A
+  name on the line after a line-ending dot (`Geometry.` typed above
+  `Geometry.x`, which parses as one chain) is not checked either. `MUTATORS`,
+  the fixed `PERF_GUIDE` URL, and `mutationDuringIteration` are module
+  constants/functions here — syntax errors and perf hints are engine-independent
+  and fire with or without an engine, as in the spike. All gating rules
+  (VALIDITY_RECEIVERS only, literal args only, Information severity for perf)
+  preserved exactly, including message wording (client-test asserts on it).
 
 ### server.ts (integration, rewritten last)
 
@@ -789,6 +793,11 @@ sameMethodLiteral(method: Node, name: string): Node | null;
    This is the `camera.ui.view` case. The result is **not** re-fed to type a
    further receiver: a chain types at most the immediately-prior hop, then
    resolves the next method, then stops.
+
+5. **constant ← value** — `MAX = 3`, `LIST = [].freeze`, `HERO = Klass.new`, or
+   a `@type` tag; every assignment must agree. A constant naming a class or
+   module (`class`, `Struct.new`, `Class.new`, an alias of one) is not typed
+   here: it is the class.
 
 **Where inference may act (BINDING gate):**
 

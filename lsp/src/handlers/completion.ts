@@ -91,7 +91,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // `attr_gtk`'s `outputs.`): the same test hover uses, on the receiver node.
   const rawRecv = receiverNode(ctx, uri, pos, prefix);
   const recv = rawRecv && ownStatement(expressionOf(rawRecv));
-  const chain = recv ? engineChain(ctx, uri, recv, true) : null;
+  const chain = recv ? engineChain(ctx, uri, recv) : null;
   const entries = chain ? engine.api.get(chain) : undefined;
   if (chain && entries) {
     const items: unknown[] = entries.map((e) => ({
