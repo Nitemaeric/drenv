@@ -3,7 +3,6 @@
 import { Parser, type Tree } from "npm:web-tree-sitter@0.25.3";
 
 import {
-  constantPath,
   CORE_CLASSES,
   enclosingMethod,
   selfKind,
@@ -805,15 +804,13 @@ const userSignature = (
   const { resolver } = ctx;
   let def: Def | undefined;
   const bare = unwrapParens(recv) ?? recv;
+  // `(Game)::Host` and `(Foo::Bar)` name that class. `Game::(Host)` is a call.
+  // `HERO = Player.new` is an instance.
+  const at = resolver.receiverClass(uri, recv);
   if (bare.type === "self") {
     def = selfMethod(ctx, uri, call, method);
-  } else if (bare.type === "constant" || bare.type === "scope_resolution") {
-    // `(Game)::Host` and `(Foo::Bar)` name that class. `Game::(Host)` is a call.
-    const path = constantPath(bare);
-    const q = path
-      ? resolver.resolveConstName(path, resolver.lexicalScopes(bare))
-      : null;
-    def = q ? resolver.nearestMethod(q, method, true) : undefined;
+  } else if (at?.singleton) {
+    def = resolver.nearestMethod(at.cls, method, true);
   } else {
     const guess = resolver.receiverType(uri, recv);
     const arms = guess?.classes ?? (guess?.class ? [guess.class] : []);

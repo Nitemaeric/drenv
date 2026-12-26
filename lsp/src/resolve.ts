@@ -22,6 +22,20 @@ export type TypeGuess = {
   keys?: string[];
 };
 
+/** One assignment of a constant. `value` is null when it cannot be read. */
+export type ConstantWrite = {
+  uri: string;
+  assignment: Node;
+  value: Node | null;
+};
+
+/** What a constant names (`constantTarget`): a class or module, or the values
+ * the workspace assigns it. `defined` is false for a name the workspace does
+ * not define (`String`); `module` is set for `Module.new`. */
+export type ConstantTarget =
+  | { name: string; defined: boolean; module?: boolean }
+  | { writes: ConstantWrite[] };
+
 // Literal RHS node type -> the core class it constructs. Numeric literals both
 // collapse to "Numeric" (the receiver key the engine's core tables use).
 const LITERAL_CLASS: Record<string, string> = {
@@ -53,6 +67,36 @@ const EXTRA_LITERAL: Record<string, string> = {
 
 const nodeClass = (n: Node): string | null =>
   LITERAL_CLASS[n.type] ?? EXTRA_LITERAL[n.type] ?? null;
+
+/** `-3` is an operator on a literal in the tree. */
+const isNegativeNumber = (n: Node): boolean =>
+  n.type === "unary" && n.child(0)?.type === "-" &&
+  ["integer", "float"].includes(
+    n.childForFieldName("operand")?.type ?? "",
+  );
+
+/** `[1, 2].freeze` is the array. */
+const unfrozen = (value: Node | null): Node | null => {
+  let cur = unwrapParens(value);
+  while (
+    cur?.type === "call" &&
+    cur.childForFieldName("method")?.text === "freeze" &&
+    !cur.childForFieldName("arguments") && cur.childForFieldName("receiver")
+  ) {
+    cur = unwrapParens(cur.childForFieldName("receiver"));
+  }
+  return cur;
+};
+
+/** `Struct.new(…)`, `Class.new(…)` and `Module.new` make a class or module. */
+const madeNamespace = (value: Node | null): "class" | "module" | null => {
+  if (value?.type !== "call") return null;
+  if (value.childForFieldName("method")?.text !== "new") return null;
+  const made = constantPath(value.childForFieldName("receiver"))
+    ?.replace(/^::/, "");
+  if (made === "Module") return "module";
+  return made === "Struct" || made === "Class" ? "class" : null;
+};
 
 /** A literal receiver node names its core class outright. */
 export const literalCoreClass = (n: Node): string | null => nodeClass(n);
@@ -999,8 +1043,8 @@ export class Resolver implements ConstResolver {
   }
 
   /** The class a call's receiver is, and whether the call is on the class
-   * itself. A literal is its core class; a typed receiver is an instance; a
-   * constant is the class (receiverType does not type constants). */
+   * itself. A literal is its core class; a typed receiver is an instance, a
+   * constant holding a value included; any other constant is the class. */
   receiverClass(
     uri: string,
     recv: Node,
@@ -1008,11 +1052,10 @@ export class Resolver implements ConstResolver {
     const bare = unwrapParens(recv) ?? recv;
     const constant = bare.type === "constant" ||
       bare.type === "scope_resolution";
-    const path = constant ? constantPath(bare) : null;
-    const cls = literalCoreClass(recv) ??
-      this.receiverType(uri, recv)?.class ??
-      (path ? this.resolveConstName(path, this.lexicalScopes(bare)) : null);
-    return cls ? { cls, singleton: constant } : null;
+    const typed = literalCoreClass(recv) ?? this.receiverType(uri, recv)?.class;
+    if (typed) return { cls: typed, singleton: false };
+    const cls = constant ? this.#classNamed(bare) : null;
+    return cls ? { cls, singleton: true } : null;
   }
 
   /** The defs a call of `name` on `recv` dispatches to — hover and definition
@@ -1286,6 +1329,123 @@ export class Resolver implements ConstResolver {
       { includes: [], extends: [], prepends: [] };
   }
 
+  /** What the constant at `node` names, by Ruby's lookup from there. Aliases
+   * (`Hero = Game::Player`) are followed. Null when `node` is not a constant
+   * path, or the aliases go in a circle. */
+  constantTarget(node: Node): ConstantTarget | null {
+    const seen = new Set<string>();
+    let cur = node;
+    while (true) {
+      const path = constantPath(cur);
+      if (!path) return null;
+      const q = this.resolveConstName(path, this.lexicalScopes(cur));
+      if (!q) return { name: path.replace(/^::/, ""), defined: false };
+      if (seen.has(q)) return null;
+      seen.add(q);
+      const writes = this.#constantWrites(q);
+      if (!writes) return { name: q, defined: true };
+      const made = writes.map((w) => madeNamespace(w.value)).find(Boolean);
+      if (made) return { name: q, defined: true, module: made === "module" };
+      const value = writes.length === 1 ? writes[0]!.value : null;
+      if (!value || !constantPath(value)) return { writes };
+      cur = value;
+    }
+  }
+
+  /** The workspace class or module the constant at `node` names. */
+  #classNamed(node: Node): string | null {
+    const target = this.constantTarget(node);
+    return target && "name" in target && target.defined ? target.name : null;
+  }
+
+  /** Every assignment of the constant `qualified`; null when a `class` or
+   * `module` opens it. */
+  #constantWrites(qualified: string): ConstantWrite[] | null {
+    // `class Game::Enemy` is indexed by the whole path as written.
+    const parts = qualified.split("::");
+    const defs = parts.flatMap((_, i) => {
+      const container = parts.slice(0, i).join("::");
+      return (this.#ws.defs.get(parts.slice(i).join("::")) ?? []).filter((d) =>
+        d.kind && d.kind !== "method" && (d.container ?? "") === container
+      );
+    });
+    if (defs.some((d) => d.kind !== "constant")) return null;
+    const writes: ConstantWrite[] = [];
+    for (const def of defs) {
+      let target = this.#ws.fileTree(def.uri)?.rootNode.descendantForPosition({
+        row: def.range.start.line,
+        column: def.range.start.character,
+      }) ?? null;
+      if (target?.parent?.type === "scope_resolution") target = target.parent;
+      const left = target?.parent?.type === "left_assignment_list"
+        ? target.parent
+        : target;
+      const assignment = left?.parent;
+      if (!target || !left || !assignment || !isAssignNode(assignment)) {
+        continue;
+      }
+      let value = assignment.childForFieldName("right");
+      if (
+        assignment.type === "operator_assignment" &&
+        assignment.childForFieldName("operator")?.text !== "||="
+      ) {
+        value = null;
+      }
+      if (left !== target) {
+        // `A, B = 1, 2`. A splat on either side moves the places.
+        const splat = [left, value].some((list) =>
+          list?.namedChildren.some((c) =>
+            c?.type === "rest_assignment" || c?.type === "splat_argument"
+          )
+        );
+        const place = left.namedChildren.findIndex((c) => c?.id === target.id);
+        value = value?.type === "right_assignment_list" && !splat
+          ? value.namedChild(place)
+          : null;
+      }
+      writes.push({ uri: def.uri, assignment, value: unfrozen(value) });
+    }
+    return writes;
+  }
+
+  /** `MAX = 3`, `HERO = Player.new`: the type of the value the constant holds,
+   * when every assignment of it agrees. Null for a class or module. */
+  #typeConstant(node: Node): TypeGuess | null {
+    const target = this.constantTarget(node);
+    if (!target || "name" in target) return null;
+    const guesses = target.writes.map((w) => this.#typeWrite(w));
+    const first = guesses[0];
+    if (!first || guesses.some((g) => g?.class !== first.class)) return null;
+    return guesses.length === 1
+      ? first
+      : { class: first.class, source: first.source };
+  }
+
+  #typeWrite({ uri, assignment, value }: ConstantWrite): TypeGuess | null {
+    const tag = this.#ws.typeTag(uri, assignment.startPosition.row);
+    if (tag) {
+      const left = assignment.childForFieldName("left");
+      return !tag.name || tag.name === left?.text
+        ? this.#yardGuess(tag.type, this.enclosingNamespace(assignment))
+        : null;
+    }
+    if (!value) return null;
+    if (isNegativeNumber(value)) return { class: "Numeric", source: "literal" };
+    const core = nodeClass(value);
+    if (core) {
+      const keys = value.type === "hash" ? hashLiteralKeys(value) : [];
+      return {
+        class: core,
+        source: "literal",
+        ...(keys.length ? { keys } : {}),
+      };
+    }
+    const built = this.#newClass(value);
+    return built && built !== "untyped"
+      ? { class: built, source: "new" }
+      : null;
+  }
+
   /** One explicit hop of receiver typing (§3.2). Returns a core class or a
    * workspace-qualified class plus the rule that fired, or null when nothing is
    * certain. The `return`-dispatch rule may type the immediately-prior receiver,
@@ -1308,6 +1468,9 @@ export class Resolver implements ConstResolver {
       return this.#typeIvar(uri, node);
     }
     if (node.type === "call") return this.#typeReturn(uri, node);
+    if (node.type === "constant" || node.type === "scope_resolution") {
+      return this.#typeConstant(node);
+    }
     return null;
   }
 
@@ -1644,9 +1807,11 @@ export class Resolver implements ConstResolver {
     // invent the constant `A::B::C`.
     const path = constantPath(recv);
     if (!path) return "untyped";
-    return this.resolveConstName(path, this.lexicalScopes(recv)) ??
-      coreConstructor(path) ??
-      "untyped";
+    const target = this.constantTarget(recv);
+    if (!target || "writes" in target) return "untyped";
+    return target.defined
+      ? target.name
+      : coreConstructor(target.name) ?? "untyped";
   }
 
   #assignedClass(rhs: Node): string | null {
@@ -1676,20 +1841,19 @@ export class Resolver implements ConstResolver {
     }
     let recv = receiver.childForFieldName("receiver");
     while (recv?.type === "parenthesized_statements") recv = recv.namedChild(0);
-    const singletonRecv = recv?.type === "constant" ||
-      recv?.type === "scope_resolution";
     const recvType = recv ? this.receiverType(uri, recv) : null;
+    // A constant is the class, unless it holds a value.
+    const singletonRecv = !recvType &&
+      (recv?.type === "constant" || recv?.type === "scope_resolution");
     if (recvType?.source === "return") return null;
     if (recv?.type === "call" && !recvType) return null;
     if (recvType && !recvType.class) return null;
 
     let arms = recvType?.classes ?? (recvType?.class ? [recvType.class] : null);
     if (singletonRecv && recv) {
-      const path = constantPath(recv);
-      const q = path
-        ? this.resolveConstName(path, this.lexicalScopes(recv))
-        : null;
-      arms = q ? [q] : null;
+      const constant = this.constantTarget(recv);
+      if (constant && "writes" in constant) return null;
+      arms = constant?.defined ? [constant.name] : null;
     }
 
     let target: Def | null = null;

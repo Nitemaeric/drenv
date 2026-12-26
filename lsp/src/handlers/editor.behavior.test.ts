@@ -87,6 +87,21 @@ describe("one receiver, every feature", () => {
   });
 });
 
+describe("a constant holding an object, every feature", () => {
+  it("knows `HERO = Gizmo.new` is a Gizmo", async () => {
+    const at = (call: string) =>
+      given({
+        "app/gizmo.rb": GIZMO,
+        "app/main.rb": `HERO = Gizmo.new\ndef tick args\n  HERO.${call}\nend\n`,
+      });
+    const hovering = await at("sp‸in(3)");
+    assert(hovering.hover()?.includes("Gizmo#spin"), `${hovering.hover()}`);
+    assertEquals(hovering.definition(), ["app/gizmo.rb:4"]);
+    const help = (await at("spin(‸)")).signature();
+    assert(help?.label.includes("spin(speed"), `${help?.label}`);
+  });
+});
+
 describe("engine calls as the user reads them", () => {
   it("accepts every method completion offers on an engine module", async () => {
     const s = await given(`

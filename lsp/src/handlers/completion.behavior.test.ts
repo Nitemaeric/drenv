@@ -1175,6 +1175,110 @@ describe("completion on class and module receivers", () => {
   });
 });
 
+describe("completion on a constant that holds a value", () => {
+  const PLAYER = `
+    class Player
+      def self.build
+      end
+
+      def hp
+      end
+    end
+  `;
+  const at = (value: string, line = "MAX.‸") =>
+    given({
+      "app/player.rb": PLAYER,
+      "app/main.rb": `${value}\ndef tick args\n  ${line}\nend\n`,
+    });
+  const CLASS_ONLY = ["new", "allocate", "superclass", "constants"];
+
+  const values: Record<string, string> = {
+    "MAX = 3": "clamp",
+    "MAX = -3": "clamp",
+    "MAX = 1.5": "clamp",
+    'MAX = "three"': "upcase",
+    "MAX = [1, 2]": "each_slice",
+    "MAX = [1, 2].freeze": "each_slice",
+    "MAX = %w[a b]": "each_slice",
+    "MAX ||= {}": "each_pair",
+    "MIN, MAX = 1, 'x'": "upcase",
+    "MAX = Player.new": "hp",
+    "LIMIT = 3\nMAX = LIMIT": "clamp",
+    "# @type [Array<Player>]\nMAX = load_all": "each_slice",
+  };
+  for (const [value, own] of Object.entries(values)) {
+    it(`completes \`${value}\` as that value`, async () => {
+      const menu = (await at(value)).complete();
+      assert(menu.ranks(own, "nil?"), menu.top(5).join());
+      for (const name of CLASS_ONLY) assertFalse(menu.has(name), name);
+      onlyMembers(menu, value);
+    });
+  }
+
+  it("offers a hash constant's keys first", async () => {
+    const menu = (await at("MAX = { speed: 3, lives: 2 }.freeze")).complete();
+    assertEquals(menu.top(2), ["speed", "lives"]);
+    assert(menu.has("each_pair"));
+  });
+
+  it("finds the value through a namespace and from another file", async () => {
+    const s = await given({
+      "app/game.rb": "module Game\n  MAX = 3\nend\n",
+      "app/main.rb": "def tick args\n  Game::MAX.‸\nend\n",
+    });
+    assert(s.complete().has("clamp"));
+    assertFalse(s.complete().has("new"));
+  });
+
+  it("still completes `class Game::Enemy` as a class, aliased or not", async () => {
+    for (const line of ["Game::Enemy.‸", "Foe.‸"]) {
+      const s = await given({
+        "app/enemy.rb": "module Game\nend\n" +
+          "class Game::Enemy\n  def self.spawn\n  end\nend\n" +
+          "Foe = Game::Enemy\n",
+        "app/main.rb": `def tick args\n  ${line}\nend\n`,
+      });
+      assertEquals(s.complete().top(2), ["spawn", "new"], line);
+    }
+  });
+
+  it("offers only every object's methods when the value is unknown", async () => {
+    for (
+      const value of [
+        "MAX = compute",
+        "MAX = 3\nMAX = 'three'",
+        "MIN, *MAX = 1, 2",
+      ]
+    ) {
+      const menu = (await at(value)).complete();
+      assertEquals(menu.labels, menu.mruby, value);
+      assert(menu.has("nil?"), value);
+      for (const name of CLASS_ONLY) assertFalse(menu.has(name), value);
+    }
+  });
+
+  it("still completes a constant that holds a class as the class", async () => {
+    for (
+      const value of [
+        "MAX = Struct.new(:x)",
+        "MAX = Class.new(Player)",
+        "MAX = Player",
+        "MAX = String",
+      ]
+    ) {
+      const menu = (await at(value)).complete();
+      for (const name of CLASS_ONLY) assert(menu.has(name), `${value} ${name}`);
+      assertFalse(menu.has("hp"), value);
+    }
+    assertEquals((await at("MAX = Player")).complete().top(1), ["build"]);
+    const made = (await at("MAX = Player", "MAX.new.‸")).complete();
+    assertEquals(made.top(1), ["hp"]);
+    const mod = (await at("MAX = Module.new")).complete();
+    assert(mod.has("module_function"));
+    assertFalse(mod.has("new"));
+  });
+});
+
 describe("completion in code that does not parse yet", () => {
   const PLAYER = `
     class Player

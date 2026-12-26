@@ -202,21 +202,22 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     // `Factory.` / `Game::Player.` / `(Klass).` — singleton methods.
     // The same def bit as `factory.`; there is not a second list.
     if (recv.type === "constant" || recv.type === "scope_resolution") {
-      const path = constantPath(recv);
-      const q = path
-        ? resolver.resolveConstName(path, resolver.lexicalScopes(recv))
-        : null;
-      if (!q) {
+      const target = resolver.constantTarget(recv);
+      // `LIMIT = compute`: a value of unknown type, not a class.
+      if (!target || "writes" in target) return ranked([objectGroup()], typed);
+      const q = target.name;
+      if (!target.defined) {
         // mruby's own `String`, `Object`, `Kernel`, or a constant nothing
         // here defines, which is at least an object.
-        const core = constantGroup(ctx, (path ?? "").replace(/^::/, ""));
+        const core = constantGroup(ctx, q);
         return ranked([...(core ? [core] : []), objectGroup()], typed);
       }
       // Its own singleton methods, then what every class (or module) and
       // every object answers.
       return ranked([
         { origin: "user", items: methodCompletions(ctx, q, true) },
-        constantGroup(ctx, q) ?? moduleGroup("class"),
+        constantGroup(ctx, q) ??
+          moduleGroup(target.module ? "module" : "class"),
         objectGroup(),
       ], typed);
     }
