@@ -159,6 +159,10 @@ const ENGINE_FILES: Record<string, string> = {
   def intersect_rect? rect_one, rect_two, tolerance = 0.1
     rect_one.x
   end
+
+  class << self
+    alias_method :gap_between, :distance
+  end
 end
 `,
   "docs/oss/dragon/args.rb": `module GTK
@@ -237,6 +241,18 @@ Helps to determine the index of a sprite animation.
 ## \`times\`
 
 Executes a block a number of times.
+`,
+  "docs/api/layout.md": `# Layout
+
+## \`rect\`
+
+Returns a cell of the layout.
+`,
+  "docs/api/grid.md": `# Grid
+
+## \`allscreen_w\`
+
+Returns the width of the screen.
 `,
   "docs/api/geometry.md": `# Geometry
 

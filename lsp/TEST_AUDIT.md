@@ -93,7 +93,7 @@ A later pass over everyday Ruby and DragonRuby code: does the menu list what the
 receiver answers, and do completion and hover show its documentation? About 200
 cursor positions were asked over stdio against the real 7.25-pro docs, then
 written as `src/handlers/common-code.behavior.test.ts`. Nothing was fixed. The
-54 `KNOWN GAP` tests there are open. The server has no `completionItem/resolve`:
+65 `KNOWN GAP` tests there are open. The server has no `completionItem/resolve`:
 a row's documentation is what it is sent with.
 
 **As expected**, completion and docs: YARD and plain comments on project methods
@@ -152,12 +152,65 @@ Each of these offers only what every object answers, or lacks the row:
 - `pla` puts the class `Player` above the local `player`: case is ignored, and
   ties go by label.
 
+### Sweep of the engine's samples
+
+The samples shipped with DragonRuby 7.25-pro (`samples/` in the drenv version
+directory: 228 apps, 269 Ruby files, 46,816 lines) were read, never written or
+copied here. Each app was indexed as its own project and every position asked.
+The code runs, so the method after a dot is one the menu should list, and a
+warning is a likely false positive. Diagnostics of 249 app files and 1,513 menus
+were asked again over stdio: all equal. No handler threw; completion took 0.3 ms
+(median), 12 ms at most.
+
+| Question                                  | Result                                                          |
+| ----------------------------------------- | --------------------------------------------------------------- |
+| Menu after a dot lists the method used    | 9,388 of 30,475 (31%); 4,336 of them are `args.` itself         |
+| Menu on a bare name lists it              | 22,965 of 27,000 (85%)                                          |
+| Listed method is described                | 7,622 of 9,388; 848 placeholder, 741 none, 177 cut off          |
+| Hover on a called method shows anything   | 9,188 of 30,475 (30%)                                           |
+| Signature help inside written parentheses | 156 of 3,346; bare calls of project methods 0 of 604            |
+| Error or warning severity                 | 19 in 10 files, all false                                       |
+| Information or hint                       | 117: 85 Array primitives, 17 recursion, 12 bulk append, 3 other |
+
+What the 21,087 missed dots are called on:
+
+| Receiver                                                        | Missed |
+| --------------------------------------------------------------- | ------ |
+| `state.` and `state.name.`                                      | 7,832  |
+| A local                                                         | 2,585  |
+| `inputs.`, `outputs.` and below (`keyboard.key_down.`)          | 2,163  |
+| A call's result                                                 | 1,773  |
+| A method parameter                                              | 1,630  |
+| A constant: `Kernel` 442, `DR` 356, `Layout` 314, `Grid` 184, … | 1,607  |
+| A block parameter                                               | 1,501  |
+| An ivar                                                         | 636    |
+| `list[0].`                                                      | 633    |
+| Other                                                           | 727    |
+
+- **False positives.** Checked by running the calls in the 7.25 engine:
+  `Geometry.rect` (11, native, in no doc) and `Geometry.angle_vector` (1, an
+  `alias_method`) are reported as not methods; `Geometry.distance(*points)` and
+  `Geometry.angle(*points)` as given 0 arguments; `def id = raise "…"` as a
+  syntax error (5, one file).
+- **Advice on code that is fine.** `Array` primitives are the documented slower
+  form, so those 85 are right but frequent. Recursion is flagged on `heapify`
+  and on `rect.map { |r| to_world_space camera, r }`, which are shallow.
+- **Bare names.** 2,801 of the 4,035 missing are `state`, `outputs`, `inputs` or
+  `args` in files with `attr_dr`, which works after the dot. `for` variables and
+  GLSL-like helpers (`vec4`) are most of the rest.
+- **`outputs.` with no `attr_dr`.** 721 are an `attr_accessor :outputs` or a
+  parameter of that name.
+- **Hover by name alone.** It shows a project method on 885 hash keys (`x:`,
+  `y:`), 210 symbols, 1,052 words in comments and 112 in strings, and on 859
+  calls whose receiver has no type.
+
 ### To decide
 
 - Signature help is silent for a method with no `@param` or `@return`, plain
   comments included (`draw_all(1,` shows nothing). CHECKLIST.md and
   `signature.test.ts` say so on purpose, so it is not a `KNOWN GAP`. It is what
-  most hobby code looks like, and `super(` already shows untyped parameters.
+  most hobby code looks like (0 of 604 such calls in the samples), and `super(`
+  already shows untyped parameters.
 
 ## By feature
 

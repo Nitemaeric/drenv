@@ -259,6 +259,52 @@ describe("common code: wrong answers", () => {
   });
 });
 
+// Patterns met in the engine's own samples, which all run: any warning on them
+// is a false positive.
+describe("common code: diagnostics", () => {
+  it("everyday game code has none", async () => {
+    const s = await file(`
+      class Game
+        attr_dr
+
+        def tick
+          state.foes ||= []
+          state.foes << { x: 0, y: 0 } if inputs.up
+          state.foes.reject! { |foe| foe.x > 1280 }
+          near = state.foes.find { |foe| Geometry.distance(foe, state.hero) < 9 }
+          outputs.labels << { x: 9, y: 9, text: "near: #{near&.x}" }
+        rescue => err
+          puts err.message
+        end
+      end
+
+      def tick args
+        $game ||= Game.new
+        $game.args = args
+        $game.tick‸
+      end
+    `);
+    assertEquals(s.diagnostics(), []);
+  });
+  gap("a splat fills `Geometry.distance(*points)`", async () => {
+    const s = await tick(
+      "points = args.state.ends\nGeometry.distance(*points)‸",
+    );
+    assertEquals(s.diagnostics(), []);
+  });
+  gap("a method the engine defines with alias_method exists", async () => {
+    assertEquals((await tick("Geometry.gap_between 1, 2‸")).diagnostics(), []);
+  });
+  gap("`Geometry.rect`, native and undocumented, exists", async () => {
+    const s = await tick("Geometry.rect(x: 1, y: 1, w: 1, h: 1)‸");
+    assertEquals(s.diagnostics(), []);
+  });
+  gap('`def id = raise "…"` is not a syntax error', async () => {
+    const s = await file('class Scene\n  def id = raise "no id"‸\nend\n');
+    assertEquals(s.diagnostics(), []);
+  });
+});
+
 describe("common code: empty where Ruby has an answer", () => {
   const missing: Record<string, [string, string[]]> = {
     "a block parameter over an array": [
@@ -290,6 +336,14 @@ describe("common code: empty where Ruby has an answer", () => {
     "`Kernel.`": ["Kernel.‸", ["tick_count"]],
     "`GTK.`": ["GTK.‸", ["write_file"]],
     "`DR.`": ["DR.‸", ["write_file"]],
+    "`Layout.`": ["Layout.‸", ["rect"]],
+    "`Layout::rect`": ["Layout::‸", ["rect"]],
+    "`Grid.`": ["Grid.‸", ["allscreen_w"]],
+    "a render target": ["args.outputs[:hud].‸", ["sprites"]],
+    "Array's `reject!`, `append` and `clear`": [
+      "items = []\nitems.‸",
+      ["reject!", "append", "clear"],
+    ],
     "`args.inputs.keyboard.`": ["args.inputs.keyboard.‸", ["key_down"]],
     "`args.outputs.sprites.`": ["args.outputs.sprites.‸", ["each"]],
     "a rescued error, bare": [
@@ -316,6 +370,20 @@ describe("common code: empty where Ruby has an answer", () => {
       await file("class Boss\n  ‸\nend\n"),
       "attr_accessor",
       "include",
+    ));
+  gap("`outputs.` where it is an attr_accessor or a parameter", async () => {
+    offers(
+      await file(
+        "class Boss\n  attr_accessor :outputs\n  def go\n    outputs.‸\n  end\nend\n",
+      ),
+      "sprites",
+    );
+    offers(await file("def go outputs\n  outputs.‸\nend\n"), "sprites");
+  });
+  gap("`state` bare under attr_dr", async () =>
+    offers(
+      await file("class Boss\n  attr_dr\n  def go\n    sta‸\n  end\nend\n"),
+      "state",
     ));
   gap("`outputs` bare under attr_gtk", async () =>
     offers(
