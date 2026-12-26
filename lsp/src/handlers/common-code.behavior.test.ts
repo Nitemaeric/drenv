@@ -841,7 +841,7 @@ describe("common code: documentation missing", () => {
       assert((await tick(body)).hover());
     });
   }
-  gap("engine prose does not stop at `Invocation variants:`", async () => {
+  it("engine prose does not stop at `Invocation variants:`", async () => {
     assertStringIncludes(
       (await tick("Geometry.inter‸sect_rect? 1, 2")).hover()!,
       "returns whether they intersect",
@@ -900,17 +900,48 @@ describe("common code: documentation missing", () => {
     // An override with no comment has the one it inherits, as hover does.
     assertStringIncludes(doc(menu.item("rect")), "The box used for");
   });
-  gap("a local hovers with its type", async () => {
-    assertStringIncludes(
-      (await tick("pl = Player.new 1\np‸l.x")).hover()!,
-      "Player",
+  it("a local and an ivar hover with their type", async () => {
+    const says = async (body: string) => (await tick(body)).hover() ?? "";
+    for (
+      const [body, type] of [
+        ["pl = Player.new 1\np‸l.x", "[`Player`]("],
+        ["p‸l = Player.new 1", "[`Player`]("],
+        ["@pl = Player.new 1\n@p‸l.x", "[`Player`]("],
+        ["@p‸l = Player.new 1", "[`Player`]("],
+        ["w = 16 * 4\n‸w", "`Numeric`"],
+        ["s = 'a'\n‸s", "`String`"],
+        ["ps = [Player.new(1)]\np‸s", "`Array<Player>`"],
+        ["pl = Player.find 'a'\np‸l", "[`Player`]("],
+        ["[Player.new(1)].each { |pl| p‸l.x }", "[`Player`]("],
+        ["[Player.new(1)].each { |p‸l| pl.x }", "[`Player`]("],
+      ]
+    ) assertStringIncludes(await says(body), type, body);
+  });
+  it("of the value it has there, and nothing when that is not certain", async () => {
+    const twice = "v = 1\nv = 'a'\nputs v";
+    const at = async (n: number) => {
+      const lines = twice.split("\n");
+      lines[n] = n === 2 ? "puts ‸v" : `‸${lines[n]}`;
+      return (await tick(lines.join("\n"))).hover() ?? "";
+    };
+    assertStringIncludes(await at(0), "`Numeric`");
+    assertStringIncludes(await at(1), "`String`");
+    assertStringIncludes(await at(2), "`String`");
+    assertEquals(
+      (await tick("v = whatever\n‸v")).hover(),
+      "**v** — local variable of `tick`",
+    );
+    assertEquals(
+      (await tick("@v = 1\n@v = 'a'\n@‸v")).hover(),
+      "**@v** — instance variable",
     );
   });
-  gap("an ivar hovers with its type", async () => {
-    assertStringIncludes(
-      (await tick("@pl = Player.new 1\n@p‸l.x")).hover()!,
-      "Player",
+  it("a documented parameter says its type once", async () => {
+    const s = await file(
+      "# @param n [Integer] how many\ndef go n\n  ‸n\nend\n",
     );
+    assertEquals(s.hover()!.match(/Integer/g)?.length, 1);
+    assertFalse(s.hover()!.includes("Numeric"));
   });
 });
 

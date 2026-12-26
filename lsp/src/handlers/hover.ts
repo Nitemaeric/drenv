@@ -131,6 +131,41 @@ const onCoreClass = (ctx: Ctx, cls: string, word: string): Def[] => {
   );
 };
 
+/** The type line of a variable, where its class is certain: the value it has
+ * at `node`, or is given there. Else "". */
+const typeLine = (ctx: Ctx, uri: string, node: Node): string => {
+  const { ws, resolver, yard } = ctx;
+  let value: Node | null = node;
+  // An ivar has one class everywhere. A local being written has the new one.
+  if (node.type === "identifier" && node.parent) {
+    const { parent } = node;
+    const isLeft = parent.childForFieldName("left")?.id === node.id;
+    if (isLeft && parent.type === "assignment") {
+      if (ws.typeTag(uri, parent.startPosition.row)) return "";
+      value = parent.childForFieldName("right");
+    } else if (isLeft && parent.type === "operator_assignment") return "";
+  }
+  if (!value) return "";
+  const chain = engineChain(ctx, uri, value);
+  if (chain) return chain === node.text ? "" : `\n\nType: \`${chain}\``;
+  const guess = resolver.receiverType(uri, value);
+  const classes = guess?.classes ?? (guess?.class ? [guess.class] : []);
+  // `nil` alone is where a variable starts.
+  if (classes.length === 0 || classes.every((c) => c === "NilClass")) return "";
+  const element = guess?.element?.class;
+  const type = classes.map((cls) =>
+    cls === "Array" && element ? `Array<${element}>` : WRITTEN[cls] ?? cls
+  ).join(", ");
+  return `\n\nType: ${yard.renderType(type, "")}`;
+};
+
+/** As a YARD type names them. */
+const WRITTEN: Record<string, string> = {
+  NilClass: "nil",
+  TrueClass: "true",
+  FalseClass: "false",
+};
+
 export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
   const { ws, resolver, yard, engine } = ctx;
   const line = (ws.fileText(uri) ?? "").split("\n")[at.line] ?? "";
@@ -170,6 +205,7 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
     );
     return md(
       `**${nodeAt.text}** — ${kindLabel}${ns ? ` of \`${ns}\`` : ""}` +
+        typeLine(ctx, uri, nodeAt) +
         (attr?.doc ? `\n\n---\n\n${yard.render(attr.doc, ns)}` : ""),
     );
   }
@@ -232,8 +268,12 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
         break;
       }
     }
+    // A `@param` line has the type as it was written.
+    const type = paramDoc || nodeAt?.type !== "identifier"
+      ? ""
+      : typeLine(ctx, uri, nodeAt);
     return md(
-      `**${word}** — ${local.role} of \`${local.methodLabel}\`${paramDoc}`,
+      `**${word}** — ${local.role} of \`${local.methodLabel}\`${type}${paramDoc}`,
     );
   }
 

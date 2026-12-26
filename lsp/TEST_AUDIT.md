@@ -92,7 +92,7 @@ A later pass over everyday Ruby and DragonRuby code: does the menu list what the
 receiver answers, and do completion and hover show its documentation? About 200
 cursor positions were asked over stdio against the real 7.25-pro docs, then
 written as `src/handlers/common-code.behavior.test.ts`. The wrong answers have
-since been fixed; the 14 `KNOWN GAP` tests there, all of something missing, are
+since been fixed; the 11 `KNOWN GAP` tests there, all of something missing, are
 open. The server has no `completionItem/resolve`: a row's documentation is what
 it is sent with.
 
@@ -128,10 +128,6 @@ Hover with the cursor just past a word now answers for that word: at the end of
   mruby's source or docs. The rest needs a table written by hand (about 500
   entries, and Ruby's own docs are wrong where mruby differs) or a second source
   to download.
-- Engine prose is the first paragraph only, so where that introduces a list it
-  ends at the colon: `Geometry.intersect_rect?` reads "Invocation variants:". 31
-  of 101 `Geometry` entries do, 88 of 730 across the index.
-- Hover on a local or ivar says what it is, not its type.
 
 ### Completion missing
 
@@ -408,6 +404,13 @@ Each has behaviour tests in `completion.behavior.test.ts` or
   (`equip(weapon, slot: :right) → Weapon`), by signature help's rules: nothing
   where copies in other files differ. Its comment is the nearest class's; it was
   missing when an override and its parent both had one.
+- Engine prose stopped at its first paragraph, so 89 entries ended at a colon
+  (`Geometry.intersect_rect?` read "Invocation variants:"). It goes on through
+  the list to the first paragraph that says something, with an example of up to
+  15 lines where the text introduces one; none ends at a colon now.
+- Hover on a local or an ivar gives its type where that is certain, by the rules
+  completion uses (`Type: Player`, `Array<Player>`, `args.outputs`). A local
+  being assigned shows what it is given; a tagged parameter, its tag.
 
 ## Still open
 
