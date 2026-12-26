@@ -93,7 +93,7 @@ A later pass over everyday Ruby and DragonRuby code: does the menu list what the
 receiver answers, and do completion and hover show its documentation? About 200
 cursor positions were asked over stdio against the real 7.25-pro docs, then
 written as `src/handlers/common-code.behavior.test.ts`. The wrong answers have
-since been fixed; the 53 `KNOWN GAP` tests there, all of something missing, are
+since been fixed; the 51 `KNOWN GAP` tests there, all of something missing, are
 open. The server has no `completionItem/resolve`: a row's documentation is what
 it is sent with.
 
@@ -128,8 +128,6 @@ Hover with the cursor just past a word now answers for that word: at the end of
 - Engine prose is the first paragraph only, so where that introduces a list it
   ends at the colon: `Geometry.intersect_rect?` reads "Invocation variants:". 31
   of 101 `Geometry` entries do, 88 of 730 across the index.
-- `Klass.new(` has no signature help and no hover, even with a tagged
-  `initialize`.
 - A project method's row has no `detail`: its parameters are not in the menu.
 - Hover on a local or ivar says what it is, not its type.
 
@@ -174,7 +172,7 @@ were asked again over stdio: all equal. No handler threw; completion took 0.3 ms
 | Menu on a bare name lists it              | 22,965 of 27,000 (85%)                                          |
 | Listed method is described                | 7,622 of 9,388; 848 placeholder, 741 none, 177 cut off          |
 | Hover on a called method shows anything   | 9,188 of 30,475 (30%)                                           |
-| Signature help inside written parentheses | 156 of 3,346; bare calls of project methods 0 of 604            |
+| Signature help inside written parentheses | 974 of 3,354; see [Signature help](#signature-help-since-fixed) |
 | Error or warning severity                 | 19 in 10 files, all false; 0 since the fixes                    |
 | Information or hint                       | 117: 85 Array primitives, 17 recursion, 12 bulk append, 3 other |
 
@@ -215,13 +213,33 @@ What the 21,087 missed dots are called on:
   still does on calls whose receiver has no type (859), on purpose: it says
   which class the method is from, and lists them when there are several.
 
-### To decide
+### Signature help, since fixed
 
-- Signature help is silent for a method with no `@param` or `@return`, plain
-  comments included (`draw_all(1,` shows nothing). CHECKLIST.md and
-  `signature.test.ts` say so on purpose, so it is not a `KNOWN GAP`. It is what
-  most hobby code looks like (0 of 604 such calls in the samples), and `super(`
-  already shows untyped parameters.
+It was silent, on purpose, for a method with no `@param` or `@return`, and for
+every `Klass.new(`. It now shows the parameters as written, with the comment.
+The same samples, asked inside written parentheses before and after:
+
+| Calls                  | Before       | After        |
+| ---------------------- | ------------ | ------------ |
+| All                    | 166 of 3,354 | 974 of 3,354 |
+| Bare, a project method | 0 of 603     | 598 of 603   |
+| `Klass.new(`           | 0 of 178     | 175 of 178   |
+
+The diagnostics of all 269 files are unchanged, byte for byte.
+
+- `Klass.new` is the class's own `def self.new`, else the nearest `initialize`,
+  inherited and mixed in ones included; hover on `new` shows the same method.
+- Still silent: a receiver or method that does not resolve, a union whose
+  classes each have their own, several top-level defs in other files, and a
+  class reopened in other files whose parameters differ (this one used to show
+  whichever was indexed last). `Point = Struct.new(:x)` has no `initialize` to
+  show. Methods written in C and built-ins (`puts`) are not covered.
+- `(a, b)`, `&blk` and `...` used to be left out of the label. They are shown,
+  for tagged methods too.
+- Tests changed because they expected silence: "stays quiet for an untyped,
+  unreachable or unknown bare call" (`signature.test.ts`) and "types a parameter
+  until it is assigned" (`yard-intel.test.ts`). Two `KNOWN GAP`s for `new` are
+  closed (`common-code.behavior.test.ts`).
 
 ## By feature
 

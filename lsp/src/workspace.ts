@@ -10,7 +10,7 @@ import {
 } from "@std/path";
 
 import { readLock } from "../../utils/lockfile.ts";
-import { extractParams, nodeRange } from "./analyze.ts";
+import { nodeRange, writtenParams } from "./analyze.ts";
 import {
   constantPath,
   joinSpaced,
@@ -303,10 +303,7 @@ export class Workspace {
         name: name.text,
         container: container || undefined,
         doc,
-        rubyParams: extractParams(method).map(({ name: n, label }) => ({
-          name: n,
-          label,
-        })),
+        rubyParams: writtenParams(method),
         ...(tags ? { tags } : {}),
         ...(singleton ? { singleton: true } : {}),
       });

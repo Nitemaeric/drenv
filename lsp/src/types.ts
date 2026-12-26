@@ -28,7 +28,8 @@ export type Def = Loc & {
   doc?: string; // raw comment block, rendered lazily
   /** Method name. Set on method defs so inheritance can match without the map key. */
   name?: string;
-  /** Parameters as written on the def or on an `@!method` signature. */
+  /** Every parameter as written on the def (`&blk` and `...` too) or on an
+   * `@!method` signature. */
   rubyParams?: { name: string; label: string }[];
   /** YARD tags parsed once at index time. Absent when the comment has none. */
   tags?: YardTags;

@@ -66,6 +66,21 @@ export const extractParams = (method: Node): Param[] => {
   return params;
 };
 
+/** Every parameter of a def as written, on one line. Unlike `extractParams`,
+ * which feeds the argument checks, this leaves none out: `(a, b)`, `&blk` and
+ * `...` are listed. */
+export const writtenParams = (
+  method: Node,
+): { name: string; label: string }[] =>
+  (method.childForFieldName("parameters")?.namedChildren ?? []).flatMap((p) =>
+    p && p.type !== "comment"
+      ? [{
+        name: p.childForFieldName("name")?.text ?? p.text,
+        label: p.text.replace(/\s*\n\s*/g, " "),
+      }]
+      : []
+  );
+
 /** A block parameter list binds `name` (the default expression does not).
  * `|(rect)|` is a destructured parameter, not a bare identifier. */
 const blockBinds = (params: Node, name: string): boolean => {

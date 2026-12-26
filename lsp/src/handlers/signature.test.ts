@@ -783,9 +783,9 @@ describe("signatureHelp — calls on self, closed calls, overloads", () => {
     assertEquals(sig("wrap"), "Wrap.new.m(from_p: Integer) @0");
   });
 
-  it("stays quiet for an untyped, unreachable or unknown bare call", () => {
+  it("stays quiet for an unreachable or unknown bare call", () => {
     const sig = fresh("self.rb", SELF);
-    assertEquals(sig("untyped"), null);
+    assertEquals(sig("untyped"), "untyped(a, b) @1");
     // `build` is a class method. An instance method cannot call it bare.
     assertEquals(sig("wrong_side"), null);
     assertEquals(sig("missing"), null);
@@ -1149,5 +1149,262 @@ describe("signature help for overloads told apart by keywords", () => {
     // Ruby makes the pair a hash for `y`.
     assertEquals(sig("s.move(1, point: p«)"), `${xy} @1`);
     assertEquals(sig("s.move(1, 2, 3«)"), null);
+  });
+});
+
+/** Signature help at the `‸` in one of `files`: `label @index`, and the doc. */
+const helpIn = (
+  files: Record<string, string>,
+): { sig: string | null; doc: string | undefined } => {
+  const ws = new Workspace(ruby);
+  const resolver = new Resolver(ws);
+  const local: Ctx = {
+    ws,
+    resolver,
+    yard: new YardRenderer(resolver),
+    engine: ctx.engine,
+  };
+  let at: { uri: string; before: string[] } | undefined;
+  for (const [name, text] of Object.entries(files)) {
+    const uri = `file:///test/${name}`;
+    const cursor = text.indexOf("‸");
+    if (cursor >= 0) at = { uri, before: text.slice(0, cursor).split("\n") };
+    ws.indexFile(uri, text.replace("‸", ""));
+  }
+  const help: Sig = signatureHelp(local, at!.uri, {
+    line: at!.before.length - 1,
+    character: at!.before.at(-1)!.length,
+  });
+  return {
+    sig: help ? `${help.signatures[0].label} @${help.activeParameter}` : null,
+    doc: help?.signatures[0].documentation?.value,
+  };
+};
+
+describe("signature help for methods with no tags", () => {
+  const SHIP = `class Hull
+  # Patches a hole.
+  def patch(hole, with: :tape); end
+end
+class Ship < Hull
+  # Moves the ship.
+  def move(x, y = 0, speed: 1); end
+  def plain(a, b); end
+  def all(a, (b, c), *rest, key:, **opts, &blk); end
+  def pass(a, ...); end
+  def lines(
+    a,
+    b = [
+      1
+    ]
+  ); end
+  def reset; end
+  # Builds one.
+  def self.build(name, size = 1); end
+  def self.make
+    MAKE
+  end
+  def run
+    RUN
+  end
+end
+# Draws them.
+def draw_all(list, scale = 1); end
+def tick args
+  s = Ship.new
+  TICK
+end
+`;
+  const at = (place: "MAKE" | "RUN" | "TICK", line: string) =>
+    helpIn({
+      "ship.rb": SHIP.replace(place, line).replace(/MAKE|RUN|TICK/g, "nil"),
+    });
+
+  it("shows the parameters as written, with the comment", () => {
+    for (
+      const [place, line, sig, doc] of [
+        ["RUN", "move(‸)", "move(x, y = 0, speed: 1) @0", "Moves the ship."],
+        ["RUN", "self.move(1, ‸)", "self.move(x, y = 0, speed: 1) @1", "Moves"],
+        ["TICK", "s.move(1, sp‸)", "s.move(x, y = 0, speed: 1) @2", "Moves"],
+        ["TICK", "s.move 1, ‸", "s.move(x, y = 0, speed: 1) @1", "Moves"],
+        ["TICK", "s.move ‸", "s.move(x, y = 0, speed: 1) @0", "Moves"],
+        ["TICK", "s.patch(1, ‸)", "s.patch(hole, with: :tape) @1", "Patches"],
+        ["TICK", "Ship.build(‸)", "Ship.build(name, size = 1) @0", "Builds"],
+        ["MAKE", "build(1, ‸)", "build(name, size = 1) @1", "Builds one."],
+        ["TICK", "draw_all(1, ‸)", "draw_all(list, scale = 1) @1", "Draws"],
+        ["RUN", "draw_all(‸)", "draw_all(list, scale = 1) @0", "Draws them."],
+        ["TICK", "s.plain(‸)", "s.plain(a, b) @0", undefined],
+        ["TICK", "s.reset(‸)", "s.reset() @0", undefined],
+      ] as const
+    ) {
+      const got = at(place, line);
+      assertEquals(got.sig, sig, line);
+      if (doc) assert(got.doc?.includes(doc), `${line}: ${got.doc}`);
+      else assertEquals(got.doc, undefined, line);
+    }
+  });
+
+  it("leaves no written parameter out", () => {
+    const all = "s.all(a, (b, c), *rest, key:, **opts, &blk)";
+    assertEquals(at("TICK", "s.all(1, ‸)").sig, `${all} @1`);
+    assertEquals(at("TICK", "s.all(1, 2, 3, 4‸)").sig, `${all} @2`);
+    assertEquals(at("TICK", "s.all(1, 2, key: ‸)").sig, `${all} @3`);
+    assertEquals(at("TICK", "s.all(1, 2, &b‸)").sig, `${all} @5`);
+    assertEquals(at("TICK", "s.pass(1, 2, 3‸)").sig, "s.pass(a, ...) @1");
+    // One line, however it is written.
+    assertEquals(at("TICK", "s.lines(‸)").sig, "s.lines(a, b = [ 1 ]) @0");
+  });
+
+  it("stays quiet where the method is not certain", () => {
+    for (
+      const [place, line] of [
+        ["TICK", "nope.move(‸)"],
+        ["TICK", "args.state.ship.move(‸)"],
+        ["TICK", "move(‸)"],
+        ["TICK", "s.missing(‸)"],
+        ["TICK", "s.build(‸)"],
+        ["TICK", "Ship.move(‸)"],
+        ["RUN", "build(‸)"],
+        ["TICK", "s.reset ‸"],
+        ["TICK", "s.move(1)‸"],
+      ] as const
+    ) assertEquals(at(place, line).sig, null, line);
+  });
+
+  it("stays quiet when a union's classes each have their own", () => {
+    const src = (other: string) =>
+      `class A
+  def go(a); end
+end
+class B
+  ${other}
+end
+# @param t [A, B]
+def tick t
+  t.go(‸)
+end
+`;
+    assertEquals(helpIn({ "u.rb": src("def go(b); end") }).sig, null);
+    assertEquals(helpIn({ "u.rb": src("def stop; end") }).sig, "t.go(a) @0");
+  });
+
+  it("stays quiet when files disagree, and agrees when they do", () => {
+    const call = "class Foo\n  def run\n    go(‸)\n  end\nend\n";
+    const def = (params: string) =>
+      `class Foo\n  def go(${params}); end\nend\n`;
+    const three = (a: string, b: string) =>
+      helpIn({ "a.rb": def(a), "b.rb": def(b), "c.rb": call }).sig;
+    assertEquals(three("x", "x, y"), null);
+    assertEquals(three("x, y", "x, y"), "go(x, y) @0");
+    // Two top-level copies: which one loads last is not known.
+    const top = (params: string) => `def go(${params}); end\n`;
+    assertEquals(
+      helpIn({ "a.rb": top("x"), "b.rb": top("y"), "c.rb": "go(‸)\n" }).sig,
+      null,
+    );
+    // In one file the later def replaces the earlier.
+    assertEquals(
+      helpIn({ "a.rb": def("x") + def("x, y"), "c.rb": call }).sig,
+      "go(x, y) @0",
+    );
+  });
+});
+
+describe("signature help on `new`", () => {
+  const GAME = `module Named
+  def initialize(from_named); end
+end
+class Entity
+  # Places it.
+  # @param x [Numeric] left edge
+  # @return [void]
+  def initialize(x, y = 0); end
+end
+class Player < Entity; end
+class Boss < Entity
+  # Wakes the boss.
+  def initialize(name, hp: 10); end
+  def self.spawn
+    SPAWN
+  end
+  def clone_it
+    CLONE
+  end
+end
+class Tagged
+  include Named
+end
+class Pool
+  def initialize(size); end
+  # Reuses one.
+  def self.new(kind); end
+end
+class Empty; end
+class Odd < Unknown::Thing; end
+Point = Struct.new(:x, :y)
+Alias = Boss
+HERO = Boss.new("a")
+module Tools
+  def initialize(never); end
+end
+def new(top_level); end
+def tick args
+  TICK
+end
+`;
+  const at = (place: "SPAWN" | "CLONE" | "TICK", line: string) =>
+    helpIn({
+      "game.rb": GAME.replace(place, line).replace(/SPAWN|CLONE|TICK/g, "nil"),
+    });
+
+  it("shows the parameters and comment of `initialize`", () => {
+    for (
+      const [place, line, sig, doc] of [
+        ["TICK", "Boss.new(‸)", "Boss.new(name, hp: 10) @0", "Wakes the boss."],
+        [
+          "TICK",
+          "b = Boss.new(1, hp: ‸)",
+          "Boss.new(name, hp: 10) @1",
+          "Wakes",
+        ],
+        ["TICK", "Boss.new ‸", "Boss.new(name, hp: 10) @0", "Wakes"],
+        ["TICK", "(Boss).new(‸)", "(Boss).new(name, hp: 10) @0", "Wakes"],
+        ["TICK", "::Boss.new(‸)", "::Boss.new(name, hp: 10) @0", "Wakes"],
+        ["TICK", "Alias.new(‸)", "Alias.new(name, hp: 10) @0", "Wakes"],
+        // Its `@return` is not what `new` returns.
+        ["TICK", "Entity.new(‸)", "Entity.new(x: Numeric, y = 0) @0", "Places"],
+        // Inherited, from a class and from a module.
+        ["TICK", "Player.new(1, ‸)", "Player.new(x: Numeric, y = 0) @1", "Pla"],
+        ["TICK", "Tagged.new(‸)", "Tagged.new(from_named) @0", undefined],
+        ["SPAWN", "new(‸)", "new(name, hp: 10) @0", "Wakes"],
+        ["SPAWN", "self.new(‸)", "self.new(name, hp: 10) @0", "Wakes"],
+        // The class's own `new` runs first.
+        ["TICK", "Pool.new(‸)", "Pool.new(kind) @0", "Reuses one."],
+      ] as const
+    ) {
+      const got = at(place, line);
+      assertEquals(got.sig, sig, line);
+      if (doc) assert(got.doc?.includes(doc), `${line}: ${got.doc}`);
+      else assertEquals(got.doc, undefined, line);
+    }
+  });
+
+  it("stays quiet without a class or an `initialize` in the project", () => {
+    for (
+      const line of [
+        "Empty.new(‸)",
+        "Odd.new(‸)",
+        "Point.new(‸)",
+        "Tools.new(‸)",
+        "HERO.new(‸)",
+        "Nope.new(‸)",
+        "Struct.new(‸)",
+        "Array.new(‸)",
+        "thing.new(‸)",
+        "Boss.new(1)‸",
+      ]
+    ) assertEquals(at("TICK", line).sig, null, line);
+    // On an instance, `self.new` is not the class's.
+    assertEquals(at("CLONE", "self.new(‸)").sig, "self.new(top_level) @0");
   });
 });

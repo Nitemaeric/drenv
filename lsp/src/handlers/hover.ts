@@ -5,6 +5,7 @@ import { constantPath, CORE_CLASSES, coreOwners } from "../resolve.ts";
 import { splitParam } from "../yard.ts";
 import type { Node } from "../ruby.ts";
 import type { Def, Pos } from "../types.ts";
+import { constructors } from "./constructor.ts";
 import type { Ctx } from "./ctx.ts";
 import { definedInWorkspace, engineChain } from "./engine-receiver.ts";
 import { knownMissing } from "./reach.ts";
@@ -243,6 +244,22 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
     ? nodeAt.parent
     : null;
   const recv = call?.childForFieldName("receiver") ?? null;
+  /** The method these copies are, when they are one, with its comment. */
+  const one = (defs: Def[]) => {
+    const names = [
+      ...new Set(defs.map((f) => qualifiedName(f, f.name ?? word))),
+    ];
+    if (names.length !== 1) return null;
+    const files = [...new Set(defs.map((f) => rel(f.uri)))];
+    const doc = commentFor(ws, resolver, defs.at(-1)!);
+    return md(
+      `**${names[0]}** — defined in ${files.slice(0, 3).join(", ")}` +
+        (doc ? `\n\n---\n\n${yard.render(doc.text, doc.container)}` : ""),
+    );
+  };
+  // `Player.new` runs `Player#initialize`.
+  const made = call && one(constructors(ctx, uri, call) ?? []);
+  if (made) return made;
   if (recv) {
     // A constant is the class; anything typed is an instance.
     const cls = resolver.receiverClass(uri, recv)?.cls;
@@ -269,17 +286,8 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
         ) {
           return null;
         }
-        const names = [...new Set(nearest.map((f) => qualifiedName(f, word)))];
-        if (names.length === 1 && nearest[0]) {
-          const files = [...new Set(nearest.map((f) => rel(f.uri)))];
-          const doc = nearest.length
-            ? commentFor(ws, resolver, nearest[nearest.length - 1])
-            : undefined;
-          return md(
-            `**${names[0]}** — defined in ${files.slice(0, 3).join(", ")}` +
-              (doc ? `\n\n---\n\n${yard.render(doc.text, doc.container)}` : ""),
-          );
-        }
+        const shown = one(nearest);
+        if (shown) return shown;
       }
     }
   }

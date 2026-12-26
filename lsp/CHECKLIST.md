@@ -116,8 +116,11 @@ Show every method the engine or the project can actually reach.
 
 - [x] Engine methods, paren-less calls included, with the active argument: the
       one the cursor is in or touching, until a comma. `shipped`
-- [x] User methods. A method with no own or inherited `@param` / `@return` stays
-      quiet. Engine signatures stay exact. `shipped`
+- [x] User methods, tagged or not: with no `@param` / `@return`, the parameters
+      as written and the comment. Quiet when the method is not certain. Engine
+      signatures stay exact. `shipped`
+- [x] `Klass.new(` shows the class's own `self.new`, else its `initialize`,
+      inherited ones included. Hover on `new` shows the same method. `shipped`
 - [x] `@param` names and types on that signature. `shipped`
 - [x] Bare calls and `self.` calls: the method `self` reaches in the enclosing
       class chain, then a top-level def. `shipped`

@@ -11,6 +11,7 @@ import {
 import type { Node } from "../ruby.ts";
 import type { ApiEntry, Def, Pos, YardSig } from "../types.ts";
 import { typeArms } from "../yard.ts";
+import { constructors } from "./constructor.ts";
 import type { Ctx } from "./ctx.ts";
 import { engineChain } from "./engine-receiver.ts";
 
@@ -317,7 +318,7 @@ const signCall = (ctx: Ctx, uri: string, node: Node, pos: Pos): unknown => {
   // `go(1, |)` is a call on `self`. The engine has no receiver-less entry.
   if (!receiverNode || !receiver) {
     const def = selfMethod(ctx, uri, node, method);
-    return def ? renderUser(ctx, uri, def, node, pos, method, true) : null;
+    return def ? renderUser(ctx, uri, def, node, pos, method) : null;
   }
   // Cursor on `mp` in `unit.mp=(1)` signs the writer. Cursor on `=` is outside
   // the method token, so it may still see the reader.
@@ -447,7 +448,7 @@ const paramKind = (label: string): ParamKind => {
  * a method on `self` or at top level, or an `attr_gtk` reader. */
 const reads = (ctx: Ctx, uri: string, pos: Pos) => (word: Node): boolean =>
   ctx.resolver.localsInScope(uri, pos).includes(word.text) ||
-  !!selfMethod(ctx, uri, word, word.text) ||
+  ownMethods(ctx, word, word.text).length > 0 ||
   !!ctx.ws.defs.get(word.text)?.some((d) =>
     d.kind === "method" && !d.container && !d.singleton
   ) ||
@@ -545,23 +546,45 @@ const activeParameter = (
   return current ? other : open[0]?.index ?? other;
 };
 
+/** The one of these copies of a method that runs. In this file, and within
+ * any one file, a later def replaces an earlier one. Which other file loads
+ * last is not known, so their parameters have to agree. */
+const settled = (defs: Def[], uri: string): Def | undefined => {
+  const here = defs.filter((d) => d.uri === uri);
+  if (here.length > 0) return here.at(-1);
+  const last = new Map(defs.map((d) => [d.uri, d]));
+  const written = (d: Def) =>
+    JSON.stringify((d.rubyParams ?? []).map((p) => p.label));
+  return new Set([...last.values()].map(written)).size === 1
+    ? defs.at(-1)
+    : undefined;
+};
+
+/** The enclosing class chain's copies of a method called on `self` at this
+ * node, on the instance or singleton side, as `self` is here. */
+const ownMethods = (ctx: Ctx, call: Node, method: string): Def[] => {
+  const kind = selfKind(call);
+  const ns = ctx.resolver.enclosingNamespace(call);
+  return ns && kind !== "skip"
+    ? ctx.resolver.nearestMethods(ns, method, kind === "singleton")
+    : [];
+};
+
 /** The method a call on `self` reaches from this node: the enclosing class
- * chain (instance or singleton side, as `self` is here), then a top-level
- * def, which every object answers to. Several top-level defs of one name in
- * other files stay quiet. */
+ * chain, then a top-level def, which every object answers to. Several
+ * top-level defs of one name in other files stay quiet. */
 const selfMethod = (
   ctx: Ctx,
   uri: string,
   call: Node,
   method: string,
 ): Def | undefined => {
-  const kind = selfKind(call);
-  if (kind === "skip") return undefined;
-  const ns = ctx.resolver.enclosingNamespace(call);
-  const own = ns
-    ? ctx.resolver.nearestMethod(ns, method, kind === "singleton")
-    : undefined;
-  if (own) return own;
+  if (selfKind(call) === "skip") return undefined;
+  // A class answers `new` itself, before any top-level def of that name.
+  const made = constructors(ctx, uri, call);
+  if (made) return settled(made, uri);
+  const own = ownMethods(ctx, call, method);
+  if (own.length > 0) return settled(own, uri);
   const top = (ctx.ws.defs.get(method) ?? []).filter((d) =>
     d.kind === "method" && !d.container && !d.singleton
   );
@@ -726,7 +749,6 @@ const renderUser = (
   call: Node,
   pos: Pos,
   head: string,
-  requireTypes: boolean,
 ): unknown => {
   const { resolver } = ctx;
   const overloads = target.tags?.overloads ?? [];
@@ -740,7 +762,6 @@ const renderUser = (
     pieces = sig.params.map((p) => pieceOf(p.name, p.label, p.type));
     written = sig.params.map((p) => p.label);
     ret = sig.returns;
-    if (!ret && !sig.params.some((p) => p.type)) return null;
   } else {
     const ruby = target.rubyParams ?? [];
     pieces = ruby.map((p) =>
@@ -748,9 +769,9 @@ const renderUser = (
     );
     written = ruby.map((p) => p.label);
     ret = resolver.returnType(target)?.type;
-    const typed = !!ret || ruby.some((p, i) => pieces[i] !== p.label);
-    if (requireTypes && !typed) return null;
   }
+  // `new` returns the instance, whatever `initialize` does.
+  if (target.name === "initialize" && head !== "super") ret = undefined;
 
   const active = activeParameter(written, call, pos, reads(ctx, uri, pos));
   const arrow = ret ? ` → ${formatType(ret)}` : "";
@@ -788,8 +809,8 @@ const superSignature = (
     d.range.start.character === nameNode.startPosition.column
   );
   if (!def) return null;
-  // `super` forwards to the method we're in, typed or not.
-  return renderUser(ctx, uri, def, call, pos, "super", false);
+  // `super` forwards to the method we're in.
+  return renderUser(ctx, uri, def, call, pos, "super");
 };
 
 const userSignature = (
@@ -810,18 +831,25 @@ const userSignature = (
   if (bare.type === "self") {
     def = selfMethod(ctx, uri, call, method);
   } else if (at?.singleton) {
-    def = resolver.nearestMethod(at.cls, method, true);
+    def = settled(
+      constructors(ctx, uri, call) ??
+        resolver.nearestMethods(at.cls, method, true),
+      uri,
+    );
   } else {
     const guess = resolver.receiverType(uri, recv);
     const arms = guess?.classes ?? (guess?.class ? [guess.class] : []);
     const found: Def[] = [];
     for (const cls of arms) {
       if (!cls || CORE_CLASSES.has(cls)) continue;
-      const hit = resolver.nearestMethod(cls, method);
-      if (hit) found.push(hit);
+      const copies = resolver.nearestMethods(cls, method);
+      if (copies.length === 0) continue;
+      const hit = settled(copies, uri);
+      if (!hit) return null;
+      found.push(hit);
     }
     if (new Set(found).size === 1) def = found[0];
   }
   if (!def) return null;
-  return renderUser(ctx, uri, def, call, pos, `${receiver}.${method}`, true);
+  return renderUser(ctx, uri, def, call, pos, `${receiver}.${method}`);
 };

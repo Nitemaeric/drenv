@@ -28,9 +28,10 @@ editors report the server crashing on startup.
   YARD tags (`@param`, `@return`, `@example`, …) as rich markdown and constant
   references as clickable links.
 - **Signature help** — positional/keyword parameters with the active argument
-  highlighted, including paren-less calls. Project methods pick up `@param` and
-  `@return` (inherited when the method itself omits them). `@overload` is shown
-  when the argument count matches one variant.
+  highlighted, including paren-less calls. Project methods show their parameters
+  as written, plus `@param` and `@return` types when tagged (inherited when the
+  method itself omits them), and `Player.new(` shows its `initialize`.
+  `@overload` is shown when the argument count matches one variant.
 - **Go to definition / references** — across `mygame/` and `vendor/`, with
   Ruby-style method resolution (own class, superclass chain, then same file) and
   method-scoped results for locals and parameters.

@@ -611,14 +611,29 @@ describe("common code: documentation missing", () => {
       "returns whether they intersect",
     );
   });
-  gap("`Player.new(` shows the parameters of a tagged initialize", async () => {
+  it("`Player.new(` shows the parameters of a tagged initialize", async () => {
     assertEquals(
       (await tick("Entity.new(‸)")).signature()?.parameter,
       "x: Numeric",
     );
   });
-  gap("`Player.new` hovers", async () => {
-    assert((await tick("Player.ne‸w 1")).hover());
+  it("`Player.new` hovers with the `initialize` it runs", async () => {
+    const hover = (await tick("Player.ne‸w 1")).hover() ?? "";
+    assertStringIncludes(hover, "**Entity#initialize**");
+    assertStringIncludes(hover, "left edge");
+    const inClass = (line: string, init = "def initialize name\n  end") =>
+      file(
+        `class Foe\n  # Names it.\n  ${init}\n  def self.make\n    ${line}\n  end\nend\n`,
+      );
+    for (const line of ["ne‸w(1)", "self.ne‸w(1)", "Foe.ne‸w(1)"]) {
+      const own = (await inClass(line)).hover() ?? "";
+      assertStringIncludes(own, "**Foe#initialize**", line);
+      assertStringIncludes(own, "Names it.", line);
+      const made = await inClass(line, "def self.new name\n  end");
+      assertStringIncludes(made.hover() ?? "", "**Foe.new**", line);
+    }
+    // No `initialize` in the project: nothing to say.
+    assertEquals((await tick("Weapon.ne‸w")).hover(), null);
   });
   gap("a method row shows its parameters", async () => {
     const menu = (await tick("pl = Player.new 1\npl.‸")).complete();

@@ -240,7 +240,7 @@ describe("YARD tags as types", () => {
       0,
       ["clip: Animation"],
     );
-    expectQuiet(ctx, u, src, "scene.bare(1)", "1");
+    expectSig(ctx, u, src, "scene.bare(1)", "1", "scene.bare(x)", 0, ["x"]);
     const md = hoverText(ctx, u, src, "def use(anim)", "use");
     assert(
       md.includes("`anim` (`Animation`)") ||
