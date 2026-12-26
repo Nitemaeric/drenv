@@ -392,7 +392,7 @@ describe("YARD tags as types", () => {
     assert(plus.includes("times"), plus.join(","));
     assert(!plus.includes("play"));
     assertEquals(labelsAt(ctx, u, src, "anim.before_mass", "anim"), play);
-    assertEquals(labelsAt(ctx, u, src, "anim.after_mass", "anim"), []);
+    assertEquals(labelsAt(ctx, u, src, "anim.after_mass", "anim"), plus);
     assertEquals(labelsAt(ctx, u, src, "anim.inside", "anim"), []);
     assertEquals(labelsAt(ctx, u, src, "anim.after_block", "anim"), play);
     assertEquals(labelsAt(ctx, u, src, "anim.before_leak", "anim"), play);

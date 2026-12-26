@@ -134,8 +134,6 @@ Hover with the cursor just past a word now answers for that word: at the end of
 
 Each of these offers only what every object answers, or lacks the row:
 
-- **Locals and ivars from an expression**: arithmetic, `map`, a ternary, a
-  `[Player, nil]` return.
 - **Core**: ranges, symbols, `Math.`, `'a b'.split.`, `rescue => err` (neither
   `err` nor `err.message`), exception classes, `for` variables.
 - **Words**: keywords, `attr_accessor`, `include`, hash keys in `h[:`,
@@ -364,14 +362,18 @@ Each has behaviour tests in `completion.behavior.test.ts` or
   its literal, its `<<`/`push` calls and `Array<Player>` tags agree on; a list
   of several classes, or with one element of unknown class, has none.
 
+- A local or an ivar needed a literal, `Klass.new` or a tag. Both are now typed
+  from the expressions a constant is (`w = 16 * 4`, `pl = Player.find 'a'`). A
+  local has the class of the write that surely ran last, else what all its
+  writes agree on; an ivar what all its writes agree on, `nil` aside. `x *= 3`
+  used to give `x` the class of the `3`.
+
 ## Still open
 
-- A constant completes only what every object answers when its class is not
+- A variable completes only what every object answers when its class is not
   certain: a project method without `@return` (its body is not read), an element
   of a mixed list, a comparison, sides of `||` or `? :` that differ or are
   unknown, and an `if`, `case` or `begin` used as a value.
-- Only constants are typed from an expression. A local or an ivar (`w = 16 * 4`,
-  then `w.`) still needs a literal, `Klass.new` or a tag.
 - `private` is not read. mruby ignores it, so those methods stay offered.
 
 ## Suggested next steps

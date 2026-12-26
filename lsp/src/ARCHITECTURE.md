@@ -838,6 +838,16 @@ sameMethodLiteral(method: Node, name: string): Node | null;
    `ps.first`), `#yielded` what a method calls its block with (the `YIELDS_*`
    tables in engine/core.ts).
 
+8. **local or `@ivar` ← any other expression** — typed as a constant's value is
+   (rule 5). `#localGuess` follows the write that `reaches` the reader: a
+   statement before it in the same body or one around it, with no later write
+   coming round in a loop. Otherwise all writes must agree. An ivar's writes
+   (`#stored`, indexed with the fields) must always agree, `nil` aside.
+
+Rules 5 to 8 can go round in a circle (`@a = @b`, `@b = @a`). `#once` works each
+answer out once per edit, takes an open question for null, and reuses an answer
+that rested on such an assumption only where it still holds.
+
 **Where inference may act (BINDING gate):**
 
 | consumer                                                 | may use                                                                                     |

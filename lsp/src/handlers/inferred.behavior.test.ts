@@ -442,3 +442,100 @@ describe("values that are read from themselves", () => {
     ]);
   });
 });
+
+describe("locals and ivars assigned from an expression", () => {
+  it("have its class", async () => {
+    for (const v of ["w", "@w"]) {
+      await all([
+        [`${v} = 16 * 4\n${v}.‸`, "times"],
+        [`${v} = args.state.tick_count / 2\n${v}.‸`, "times"],
+        [`${v} = [1].map { |x| x.to_s }\n${v}.‸`, "each_slice"],
+        [`${v} = [1].map { |x| x.to_s }\n${v}.each { |s| s.‸ }`, "upcase"],
+        [`${v} = true ? 'a' : 'b'\n${v}.‸`, "upcase"],
+        [`${v} = 3 || 4\n${v}.‸`, "times"],
+        [`${v} = Player.find 'a'\n${v}&.‸`, "equip", "x"],
+        [`${v} = Player.new.equip(1)\n${v}.‸`, "swing"],
+        [`${v} = (Player.new)\n${v}.‸`, "equip"],
+        [`${v} = { hp: 1 }.dup\n${v}.‸`, "hp"],
+        [`pl = Player.new\n${v} = pl\n${v}.‸`, "equip"],
+        [`@list = [Player.new]\n${v} = @list.first\n${v}.‸`, "equip"],
+        [`args.state.boss = Enemy.new\n${v} = args.state.boss\n${v}.‸`, "bite"],
+      ]);
+    }
+  });
+
+  it("follow one another, and the write before", async () => {
+    await all([
+      ["a = 3\nb = a * 2\nc = b.to_s\nc.‸", "upcase"],
+      ["a = 3\na = a.to_s\na.‸", "upcase"],
+      ["a = 3\na = a.‸", "times"],
+      ["a = 'x'\na *= 3\na.‸", "upcase"],
+      ["a = [1]\na += [2]\na.‸", "each_slice"],
+      ["a = 3\na += 1\na.‸", "times"],
+      ["a, b = 'x', 2\na.‸", "upcase"],
+      ["a, b = 'x', 2\nb.‸", "times"],
+      ["a = 3\n[1].each { |x| b = a + x\nb.‸ }", "times"],
+    ]);
+  });
+
+  it("an ivar: every write counts, `nil` only alone", async () => {
+    const boss = (body: string) => file(`class Boss\n${body}\nend\n`);
+    lists(
+      await boss(
+        "def initialize\n@target = nil\nend\ndef go\n@target = Player.new\nend\ndef tick\n@target.‸\nend",
+      ),
+      "equip",
+    );
+    lists(
+      await boss(
+        "def initialize\n@hp = 3\nend\ndef go\n@hp -= 1\n@hp = @hp - 1\n@hp.‸\nend",
+      ),
+      "times",
+    );
+    lists(await tick("@a, @b = 'x', 2\n@b.‸"), "times");
+    unknown(await tick("@a = 3\n@a, @b = 'x', 2\n@a.‸"));
+    unknown(await boss("def go\n@hp = 3 * 2\n@hp = 'a' * 2\n@hp.‸\nend"));
+    unknown(await boss("def go\n@hp = 3\n@hp = compute\n@hp.‸\nend"));
+    // Another class's ivar of that name is a different one.
+    unknown(
+      await boss("def go\n@hp = compute\n@hp.‸\nend\nend\nclass B\n@hp = 3"),
+    );
+  });
+
+  it("are not guessed", async () => {
+    await none([
+      "w = compute\nw.‸",
+      "w = compute * 2\nw.‸",
+      "w = compute ? 1 : 'a'\nw.‸",
+      "w = 3\nw = compute\nw.‸",
+      "w = w.‸",
+      "@w = @w.‸",
+      "@a = @b\n@b = @a\n@a.‸",
+      "a = b\nb = a\na.‸",
+      "w = 1 > 2\nw.‸",
+      "a, b = compute\na.‸",
+    ]);
+  });
+
+  it("a tag still decides", async () => {
+    await all([
+      ["# @type [Enemy]\nw = 3 * 2\nw.‸", "bite"],
+      ["# @type [Enemy]\n@w = 3 * 2\n@w.‸", "bite"],
+    ]);
+    unknown(await tick("# @type [Nope]\nw = 3 * 2\nw.‸"));
+  });
+
+  it("end quickly however often values name each other", async () => {
+    const lines = Array.from(
+      { length: 60 },
+      (_, i) => `v${i + 1} = v${i} > 1 ? v${i} : v${i}`,
+    );
+    for (const v of ["v", "@v"]) {
+      const body = lines.join("\n").replaceAll("v", v);
+      const s = await tick(`${v}0 = 3\n${body}\n${v}60.‸`);
+      const start = performance.now();
+      lists(s, "times");
+      assert(performance.now() - start < 500, v);
+    }
+  });
+});

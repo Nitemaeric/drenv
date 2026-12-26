@@ -1464,7 +1464,10 @@ describe("Resolver.receiverType — assignment shapes", () => {
       class: "Animation",
       source: "yard",
     });
-    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "after_mass")), null);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "after_mass")), {
+      class: "Numeric",
+      source: "literal",
+    });
     assertEquals(r.receiverType(uri, receiverOf(ws, uri, "play_named")), {
       class: "Animation",
       source: "yard",

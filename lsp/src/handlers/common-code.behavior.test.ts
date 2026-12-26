@@ -141,6 +141,14 @@ describe("common code: what completes", () => {
     ],
     "the index of `times`": ["5.times { |i| i.‸ }", ["abs"]],
     "an element by index": ["ps = [Player.new(1)]\nps[0].‸", ["equip"]],
+    "a local from arithmetic": ["w = 16 * 4\nw.‸", ["times"]],
+    "an ivar from arithmetic": ["@w = 1280 / 2\n@w.‸", ["times"]],
+    "a local from `map`": ["w = [1].map { |x| x }\nw.‸", ["each"]],
+    "a local from a ternary": ["w = true ? 'a' : 'b'\nw.‸", ["upcase"]],
+    "a local from a `[Player, nil]` call": [
+      "pl = Player.find 'a'\npl&.‸",
+      ["equip"],
+    ],
   };
   for (const [name, [body, labels]] of Object.entries(cases)) {
     it(name, async () => {
@@ -514,14 +522,6 @@ describe("common code: diagnostics", () => {
 
 describe("common code: empty where Ruby has an answer", () => {
   const missing: Record<string, [string, string[]]> = {
-    "a local from arithmetic": ["w = 16 * 4\nw.‸", ["times"]],
-    "an ivar from arithmetic": ["@w = 1280 / 2\n@w.‸", ["times"]],
-    "a local from `map`": ["w = [1].map { |x| x }\nw.‸", ["each"]],
-    "a local from a ternary": ["w = true ? 'a' : 'b'\nw.‸", ["upcase"]],
-    "a local from a `[Player, nil]` call": [
-      "pl = Player.find 'a'\npl&.‸",
-      ["equip"],
-    ],
     "a chain after `split`": ["'a b'.split.‸", ["each"]],
     "a range": ["(1..5).‸", ["each", "to_a"]],
     "a symbol": [":a.‸", ["to_proc"]],

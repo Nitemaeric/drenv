@@ -1369,6 +1369,7 @@ describe("completion on a constant that holds a computed value", () => {
       "MAX = format('%03d', 7)",
       "MAX = 'abc'.upcase.reverse",
       "MAX = [1, 2].join(', ')",
+      "x = 'a'\nx += compute\nMAX = x",
       "MAX = 3.to_s",
       "MAX = 'a-b'.gsub('-', '_')",
       "MAX = Player.new.title",
@@ -1509,7 +1510,6 @@ describe("completion on a constant that holds a computed value", () => {
         "MAX = (compute; 3)",
         "MAX = 16 * 4\nMAX = 'x' * 4",
         "x = 3\nx = 'a' if compute\nMAX = x",
-        "x = 'a'\nx += compute\nMAX = x",
         // Constants assigned in a circle.
         "MAX = MIN + 1\nMIN = MAX - 1",
         "MAX = MAX * 2",
