@@ -257,6 +257,81 @@ describe("common code: hash keys in `h[:`", () => {
   });
 });
 
+describe("common code: class bodies", () => {
+  const BODY = ["attr_accessor", "attr_reader", "include", "extend", "private"];
+
+  it("list what a class body calls, first of what Ruby gives", async () => {
+    for (
+      const source of [
+        "class Boss\n  ‸\nend\n",
+        "class Boss < Entity\n  include Movable\n  ‸\n  def go\n  end\nend\n",
+        "module Util\n  ‸\nend\n",
+        "class Boss\n  class << self\n    ‸\n  end\nend\n",
+      ]
+    ) {
+      const s = await file(source);
+      offers(s, ...BODY, "define_method", "alias_method", "const_get");
+      assert(s.complete().ranks("attr_accessor", "puts"), source);
+      assert(s.complete().ranks("attr_accessor", "const_get"), source);
+    }
+    const typed = await file("class Boss\n  attr_a‸\nend\n");
+    assertEquals(typed.complete().filtered("attr_a")[0], "attr_accessor");
+  });
+  it("only a module has `module_function`, only a class `new`", async () => {
+    const cls = (await file("class Boss\n  ‸\nend\n")).complete();
+    assert(cls.has("new"));
+    assertFalse(cls.has("module_function"));
+    const mod = (await file("module Util\n  ‸\nend\n")).complete();
+    assert(mod.has("module_function"));
+    assertFalse(mod.has("new"));
+  });
+  it("a class method can call them, and `new`", async () => {
+    offers(
+      await file("class Boss\n  def self.make\n    ‸\n  end\nend\n"),
+      "new",
+      "name",
+      "define_method",
+    );
+  });
+  it("an instance method, the top level and a name being given cannot", async () => {
+    for (
+      const source of [
+        "class Boss\n  def go\n    ‸\n  end\nend\n",
+        "def go\n  ‸\nend\n",
+        "‸\n",
+        "class Boss < ‸\nend\n",
+        "class Boss\n  def a‸\n  end\nend\n",
+      ]
+    ) {
+      const menu = (await file(source)).complete();
+      for (const name of [...BODY, "attr_dr", "const_get"]) {
+        assertFalse(menu.has(name), `${name}: ${source}`);
+      }
+    }
+  });
+  it("DragonRuby's own macros, with the engine's words on them", async () => {
+    const menu = (await file("class Boss\n  attr_‸\nend\n")).complete();
+    assertStringIncludes(doc(menu.item("attr_dr")), "adds DragonRuby's");
+    assertStringIncludes(doc(menu.item("attr_sprite")), "render a sprite");
+    assert(menu.has("attr_gtk"));
+    const bare = await given("class Boss\n  attr_‸\nend\n", {
+      engine: false,
+    });
+    assertFalse(bare.complete().has("attr_dr"));
+    offers(bare, "attr_accessor");
+  });
+  it("the project's own names come first", async () => {
+    const menu = (await file(
+      "class Boss\n  def self.attr_health\n  end\n  attr_‸\nend\n",
+    )).complete();
+    assertEquals(menu.labels[0], "attr_health");
+  });
+  it("`private` says that it does nothing there", async () => {
+    const menu = (await file("class Boss\n  pri‸\nend\n")).complete();
+    assertStringIncludes(doc(menu.item("private")), "does not hide");
+  });
+});
+
 describe("common code: keywords", () => {
   const rows = (menu: { items: Item[] }) =>
     menu.items.filter((i) => i.kind === Kind.Keyword).map((i) => i.label);
@@ -655,12 +730,6 @@ describe("common code: diagnostics", () => {
 });
 
 describe("common code: empty where Ruby has an answer", () => {
-  gap("`attr_accessor` and `include` in a class body", async () =>
-    offers(
-      await file("class Boss\n  ‸\nend\n"),
-      "attr_accessor",
-      "include",
-    ));
   gap("`outputs.` where it is an attr_accessor or a parameter", async () => {
     offers(
       await file(

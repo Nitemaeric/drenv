@@ -620,6 +620,25 @@ export const CLASS_METHODS: readonly string[] = [
 ];
 export const MODULE_ONLY_METHODS: readonly string[] = ["module_function"];
 
+/** What a class or module body calls, for a bare name there: before the rest
+ * of MODULE_METHODS. Each was called in one in the DragonRuby 7.25 engine. */
+export const BODY_METHODS: readonly string[] =
+  ("attr_accessor attr_reader attr_writer attr include extend prepend " +
+    "define_method alias_method private public protected").split(" ");
+
+/** The visibility words run in DragonRuby and change nothing: a method after
+ * `private`, or named to it, is still called from outside. Probed in 7.25. */
+export const VISIBILITY: ReadonlySet<string> = new Set([
+  "private",
+  "public",
+  "protected",
+]);
+
+/** DragonRuby's class macros (`docs/oss/dragon/attr_*.rb`), each called in a
+ * class of the running 7.25 engine. */
+export const CLASS_MACROS: readonly string[] =
+  "attr_dr attr_gtk attr_sprite attr_rect attr_line attr_label".split(" ");
+
 /** Every mruby method a module answers: what completion lists after its own
  * functions, so diagnostics must not call one unknown. */
 export const MODULE_ANSWERS: ReadonlySet<string> = new Set([

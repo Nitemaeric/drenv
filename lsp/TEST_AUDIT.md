@@ -92,7 +92,7 @@ A later pass over everyday Ruby and DragonRuby code: does the menu list what the
 receiver answers, and do completion and hover show its documentation? About 200
 cursor positions were asked over stdio against the real 7.25-pro docs, then
 written as `src/handlers/common-code.behavior.test.ts`. The wrong answers have
-since been fixed; the 19 `KNOWN GAP` tests there, all of something missing, are
+since been fixed; the 18 `KNOWN GAP` tests there, all of something missing, are
 open. The server has no `completionItem/resolve`: a row's documentation is what
 it is sent with.
 
@@ -138,7 +138,7 @@ Hover with the cursor just past a word now answers for that word: at the end of
 
 Fixed, but for these rows, which are not in the menu:
 
-- **Words**: `attr_accessor`, `include`, `module_function` methods.
+- **Words**: `module_function` methods.
 
 ### Order
 
@@ -397,6 +397,11 @@ Each has behaviour tests in `completion.behavior.test.ts` or
 - `h[:` listed every bare name. It lists the hash's symbol keys, for a literal,
   a variable and a hash in `args.state`, and nothing when none are known. `:` is
   a trigger character now; after a label (`x:`) the reply is empty.
+- A class or module body listed none of what it calls. It has `attr_accessor`,
+  `include`, `define_method` and the rest a class answers, and `attr_dr`,
+  `attr_sprite` and DragonRuby's other macros with the engine's docs; a class
+  method has `new` too. `private`, `public` and `protected` say that they hide
+  nothing in DragonRuby. All were called in a class of the 7.25 engine.
 
 ## Still open
 

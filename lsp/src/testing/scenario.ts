@@ -192,6 +192,10 @@ Add sprites to the screen.
 ## \`labels\`
 
 Add labels to the screen.
+
+### \`attr_sprite\`
+
+The \`attr_sprite\` class macro adds all properties needed to render a sprite.
 `,
   "docs/api/inputs.md": `# Inputs (\`args.inputs\`)
 
@@ -304,6 +308,12 @@ Invocation variants:
 Given two rectangles, returns whether they intersect.
 `,
   "docs/api/runtime.md": `# Runtime (\`DR\`)
+
+## Class Macros
+
+### \`attr_dr\`
+
+The \`attr_dr\` class macro adds DragonRuby's environment methods to your class.
 
 ## Top Level Functions
 

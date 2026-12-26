@@ -26,7 +26,7 @@ const DEFAULT_CACHE_DIR = join(homePath, "cache", "lsp");
 // to the api/methodDocs payload shape: #loadCache keys only on drenv/engine
 // version, so a dev machine (unchanged drenvVersion) would otherwise serve stale
 // derived data after an args-tree or CORE_BASELINE edit. Shape 1 was the spike.
-const CACHE_SCHEMA_VERSION = 7;
+const CACHE_SCHEMA_VERSION = 8;
 
 // The built index serialized as plain data (no tree-sitter objects). Keyed by
 // {schemaVersion, drenvVersion, engineVersion} so a schema bump, a drenv
@@ -54,6 +54,10 @@ const DOC_FILES: [string, string][] = [
   ["array.md", "Array"],
   ["numeric.md", "Numeric"],
 ];
+
+// Where the class macros (`attr_dr`, `attr_sprite`) are described. They are
+// methods of every class and module, so their docs are under "Module".
+const MACRO_FILES = ["runtime.md", "outputs.md"];
 
 // The constants the docs recommend over `args.x`: the same object's methods
 // (`method_missing` in runtime.rb, layout.rb and grid.rb passes them on).
@@ -342,6 +346,10 @@ export class EngineIndex {
       await this.#loadDocs(dir, file, key);
     }
 
+    for (const file of MACRO_FILES) {
+      await this.#loadDocs(dir, file, "Module", /^attr(_\w+)?$/);
+    }
+
     for (const cls of Object.keys(CORE_BASELINE)) {
       await this.#loadClassMethods(dir, `${cls.toLowerCase()}.md`, cls);
     }
@@ -357,7 +365,12 @@ export class EngineIndex {
     this.#enrich();
   }
 
-  async #loadDocs(dir: string, file: string, key: string): Promise<void> {
+  async #loadDocs(
+    dir: string,
+    file: string,
+    key: string,
+    wanted = /./,
+  ): Promise<void> {
     let text: string;
     try {
       text = await Deno.readTextFile(join(dir, "docs", "api", file));
@@ -369,7 +382,7 @@ export class EngineIndex {
     const bodies = this.#docBodies.get(key) ?? new Map<string, string[]>();
     for (const h of parseHeadings(text)) {
       if (h.level < 2) continue;
-      const names = memberNames(h.text);
+      const names = memberNames(h.text).filter((name) => wanted.test(name));
       if (names.length === 0) continue;
       const doc = firstProse(h.body);
       for (const name of names) {

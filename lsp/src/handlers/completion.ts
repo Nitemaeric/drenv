@@ -1,6 +1,7 @@
 import {
   constantPath,
   CORE_CLASSES,
+  enclosingMethod,
   hashLiteralKeys,
   literalCoreClass,
   selfKind,
@@ -16,6 +17,8 @@ import {
   ownStatement,
 } from "./engine-receiver.ts";
 import {
+  BODY_METHODS,
+  CLASS_MACROS,
   CLASS_METHODS,
   CORE_BASELINE,
   CORE_CONSTANTS,
@@ -25,6 +28,7 @@ import {
   MODULE_METHODS,
   MODULE_ONLY_METHODS,
   OBJECT_METHODS,
+  VISIBILITY,
 } from "../engine/core.ts";
 
 export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
@@ -390,6 +394,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     { origin: "user", items: keywords.filter((k) => k.label === typed) },
     { origin: "user", items: meant(items) },
     { origin: "provided", items: [...readers, ...modules] },
+    ...(node && kind === "singleton" ? classScope(ctx, node, prefix) : []),
     { origin: "mruby", items: keywords },
     {
       origin: "mruby",
@@ -431,12 +436,15 @@ const NAMING = [
   /(?:^|[^:\w]):\w*$/,
 ];
 
+const isNaming = (prefix: string): boolean =>
+  NAMING.some((re) => re.test(prefix));
+
 /** The keywords that can come at the cursor, after `prefix` on its line, and
  * begin with the word typed. */
 const keywordsAt = (prefix: string, typed: string): unknown[] => {
   const words = /\bdef\s+\w*$/.test(prefix)
     ? ["self"]
-    : NAMING.some((re) => re.test(prefix))
+    : isNaming(prefix)
     ? []
     : KEYWORDS;
   return words.filter((word) => word.startsWith(typed))
@@ -636,6 +644,45 @@ const moduleGroup = (kind: "class" | "no-new" | "module"): Group => ({
     ...(kind === "module" ? mrubyItems(MODULE_ONLY_METHODS, "Module", 2) : []),
   ],
 });
+
+/** What `self` answers as a class or module, for a bare name at `node`: in
+ * its body, what a body calls and DragonRuby's macros first. */
+const classScope = (ctx: Ctx, node: Node, prefix: string): Group[] => {
+  const ns = ctx.resolver.enclosingNamespace(node);
+  if (!ns || isNaming(prefix)) return [];
+  const rest = constantGroup(ctx, ns) ?? moduleGroup("class");
+  if (enclosingMethod(node) || node.type.endsWith("method")) return [rest];
+  const docs = ctx.engine.methodDocs("Module");
+  const described = (label: string, value: string) => ({
+    label,
+    kind: 2, // Method
+    detail: "Module",
+    documentation: { kind: "markdown", value },
+  });
+  return [
+    {
+      origin: "mruby",
+      items: BODY_METHODS.map((label) =>
+        described(
+          label,
+          docs?.get(label) ??
+            (VISIBILITY.has(label)
+              ? `mruby \`Module#${label}\`. In DragonRuby it does not hide a ` +
+                "method: each can still be called from outside."
+              : `mruby \`Module#${label}\``),
+        )
+      ),
+    },
+    {
+      origin: "mruby",
+      // No engine, no macros.
+      items: (ctx.engine.api.size > 0 ? CLASS_MACROS : []).map((label) =>
+        described(label, docs?.get(label) ?? `DragonRuby \`${label}\``)
+      ),
+    },
+    rest,
+  ];
+};
 
 /** Whether the workspace defines `qualified` (`Game::Player`) as a class or
  * a module; null when it defines neither. A name opened as both is a class. */
