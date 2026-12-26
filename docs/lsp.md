@@ -16,13 +16,14 @@ editors report the server crashing on startup.
 ## What you get
 
 - **Completions** — the full `args.*` tree (`args.outputs.`, `args.inputs.`,
-  `args.audio.`, `args.events.`, …), `Geometry`/`Easing` and friends, mruby core
-  methods on literal receivers (`[1, 2].`), your project's and vendored
-  libraries' definitions, and one-hop typed variables (`enemies = []` →
-  `enemies.` completes Array; `@anim = Animation.new` → `@anim.` completes the
-  class, inherited methods included). YARD `@param`, `@type`, and `@return` type
-  those receivers, including comma unions. `@!method` and `@!attribute` complete
-  as methods. `args.state.` lists the fields your project assigns.
+  `args.audio.`, `args.events.`, …), `Geometry`, `Easing`, `DR`, `Layout`,
+  `Grid`, mruby core methods on literal receivers (`[1, 2].`), your project's
+  and vendored libraries' definitions, and one-hop typed variables
+  (`enemies = []` → `enemies.` completes Array; `@anim = Animation.new` →
+  `@anim.` completes the class, inherited methods included). YARD `@param`,
+  `@type`, and `@return` type those receivers, including comma unions.
+  `@!method` and `@!attribute` complete as methods. `args.state.` lists the
+  fields your project assigns.
 - **Docs on hover** — the same content docs.dragonruby.org serves, matched to
   your installed engine version; your own code's comment blocks render too, with
   YARD tags (`@param`, `@return`, `@example`, …) as rich markdown and constant

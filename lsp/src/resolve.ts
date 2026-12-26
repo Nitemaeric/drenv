@@ -1,5 +1,6 @@
 import {
   coreReturn,
+  ENGINE_VALUE_CLASS,
   NUMERIC_CONSTANTS,
   SAME_OBJECT,
   TO_STRING,
@@ -212,6 +213,15 @@ const coreConstructor = (path: string): string | null => {
   const match = /^(?:::)?([A-Z]\w*)$/.exec(path);
   if (!match || !CORE_CLASSES.has(match[1]!)) return null;
   return match[1]!;
+};
+
+/** The engine's constants that stand for something in `args`. */
+const ENGINE_CONSTANTS: Record<string, string> = {
+  Kernel: "Kernel",
+  GTK: "args.gtk",
+  DR: "args.gtk",
+  Layout: "args.layout",
+  Grid: "args.grid",
 };
 
 export type SelfKind = "instance" | "singleton" | "skip";
@@ -1527,10 +1537,24 @@ export class Resolver implements ConstResolver {
 
   /** `node` as a path from `args.state` (`args.state.player.x`), or null. */
   statePath(uri: string, node: Node): string | null {
-    const path = chainPath({ ws: this.#ws, resolver: this }, uri, node);
+    const path = this.#enginePath(uri, node);
     return path === "args.state" || path?.startsWith("args.state.")
       ? path
       : null;
+  }
+
+  /** `node` as a path from `args` or `Kernel`: `Grid.w` is `args.grid.w`. */
+  #enginePath(uri: string, node: Node): string | null {
+    const path = chainPath(
+      { ws: this.#ws, resolver: this },
+      uri,
+      node,
+      (name) => name in ENGINE_CONSTANTS,
+    );
+    const root = path?.match(/^[A-Z]\w*/)?.[0];
+    return root && root in ENGINE_CONSTANTS
+      ? ENGINE_CONSTANTS[root] + path!.slice(root.length)
+      : path;
   }
 
   #fieldIndex = new Map<string, Map<string, FieldPlace>>();
@@ -1817,12 +1841,16 @@ export class Resolver implements ConstResolver {
     }
   }
 
-  /** The class of `node` when it is a field of `args.state`; `guess` is null
-   * when the project's writes do not agree on one. Null when `node` is not a
-   * field, or is a method of what its parent holds (`player.equip`). */
+  /** The class of `node` when it is a value of the engine's (`Grid.w`) or a
+   * field of `args.state`; `guess` is null when the project's writes do not
+   * agree on one. Null when `node` is neither, or is a method of what its
+   * parent holds (`player.equip`). */
   #typePath(uri: string, node: Node): { guess: TypeGuess | null } | null {
-    const path = this.statePath(uri, node);
-    if (!path || path === "args.state") return null;
+    const path = this.#enginePath(uri, node);
+    if (!path) return null;
+    const value = ENGINE_VALUE_CLASS.get(path);
+    if (value) return { guess: { class: value, source: "field" } };
+    if (!path.startsWith("args.state.")) return null;
     const field = this.#typeField(path);
     const parent = path.slice(0, path.lastIndexOf("."));
     if (parent === "args.state") return { guess: field };
@@ -1919,7 +1947,10 @@ export class Resolver implements ConstResolver {
     }
     node = unwrapParens(node);
     if (!node) return null;
-    if (node.type === "identifier" || node.type === "call") {
+    if (
+      node.type === "identifier" || node.type === "call" ||
+      node.type === "global_variable"
+    ) {
       const field = this.#typePath(uri, node);
       if (field) return field.guess && { ...field.guess, source: "field" };
     }

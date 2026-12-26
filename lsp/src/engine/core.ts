@@ -558,6 +558,56 @@ export const coreReturn = (
   return null;
 };
 
+/** What the engine's readers return, where it is always the same class. Each
+ * was called in the running DragonRuby 7.25 engine and its source read: one
+ * that can also be `nil` or `true` (`keyboard.left`, `mouse.click`) is left
+ * out. `GTK::SpritesOutputsArray` and the like are Arrays. */
+const ENGINE_VALUES: [string, string, string][] = [
+  ["Kernel", "Numeric", "tick_count global_tick_count"],
+  ["args", "Numeric", "tick_count"],
+  ["args.state", "Numeric", "tick_count"],
+  [
+    "args.grid",
+    "Numeric",
+    "x y w h left right top bottom center_x center_y w_half h_half " +
+    "allscreen_x allscreen_y allscreen_w allscreen_h allscreen_left " +
+    "allscreen_right allscreen_top allscreen_bottom allscreen_offset_x " +
+    "allscreen_offset_y native_scale render_scale texture_scale",
+  ],
+  ["args.grid", "Hash", "rect allscreen_rect center"],
+  ["args.grid", "Symbol", "orientation origin_name"],
+  [
+    "args.layout",
+    "Numeric",
+    "row_count col_count row_max_index col_max_index cell_width cell_height " +
+    "gutter",
+  ],
+  ["args.inputs.mouse", "Numeric", "x y w h relative_x relative_y"],
+  ["args.inputs.mouse", "Hash", "point rect"],
+  ["args.inputs", "Numeric", "left_right up_down left_right_perc up_down_perc"],
+  ["args.inputs", "Array", "text controllers"],
+  ["args.inputs.keyboard", "Numeric", "left_right up_down"],
+  ["args.audio", "Hash", ""],
+  ["args.events", "Hash", ""],
+  ["args.outputs", "Numeric", "w h width height"],
+  ...["args", "args.outputs"].map((on): [string, string, string] => [
+    on,
+    "Array",
+    "solids sprites labels lines borders primitives static_solids " +
+    "static_sprites static_labels static_lines static_borders " +
+    "static_primitives",
+  ]),
+  ["args.outputs", "Array", "debug static_debug screenshots"],
+];
+
+export const ENGINE_VALUE_CLASS: ReadonlyMap<string, string> = new Map(
+  ENGINE_VALUES.flatMap(([on, cls, names]) =>
+    names.split(" ").map((name) =>
+      [name ? `${on}.${name}` : on, cls] as [string, string]
+    )
+  ),
+);
+
 /** Methods every object has that return a String, and those that return the
  * object itself or a copy. `tap` only with a block. Probed with RETURNS. */
 export const TO_STRING: ReadonlySet<string> = new Set(["to_s", "inspect"]);

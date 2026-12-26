@@ -234,6 +234,38 @@ Invokes the block for each item.
   "docs/oss/dragon/keyboard.rb": `module GTK
   class Keyboard
     attr_accessor :key_down
+
+    def left_wasd
+      a_scancode
+    end
+
+    def __directional_vector__ l
+    end
+  end
+end
+`,
+  "docs/oss/dragon/keyboard_keys_aliases.rb": `module GTK
+  class KeyboardKeys
+    attr_accessor :g, :space,
+                  :enter
+
+    alias_method :return_key, :enter
+  end
+end
+`,
+  "docs/oss/dragon/controller/keys.rb": `module GTK
+  class Controller
+    class Keys
+      LABELS = [
+        :a, :b
+      ].freeze
+
+      LABELS.each do |label|
+        attr label
+      end
+
+      alias_method :south, :a
+    end
   end
 end
 `,
@@ -303,6 +335,18 @@ Entity cast to a \`Hash\`.
 ## \`tick_count\`
 
 Returns the current tick of the game.
+
+# \`Kernel\`
+
+Kernel has patches.
+
+## \`tick_count\`
+
+Returns the current tick, reset with the game.
+
+## \`global_tick_count\`
+
+Returns the tick since the start.
 `,
 };
 

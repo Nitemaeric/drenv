@@ -126,6 +126,15 @@ describe("common code: what completes", () => {
       "args.state.score ||= 0\nargs.state.‸",
       ["score"],
     ],
+    "`Kernel.`": ["Kernel.‸", ["tick_count"]],
+    "`GTK.`": ["GTK.‸", ["write_file"]],
+    "`DR.`": ["DR.‸", ["write_file"]],
+    "`Layout.`": ["Layout.‸", ["rect"]],
+    "`Layout::rect`": ["Layout::‸", ["rect"]],
+    "`Grid.`": ["Grid.‸", ["allscreen_w"]],
+    "a render target": ["args.outputs[:hud].‸", ["sprites"]],
+    "`args.inputs.keyboard.`": ["args.inputs.keyboard.‸", ["key_down"]],
+    "`args.outputs.sprites.`": ["args.outputs.sprites.‸", ["each"]],
   };
   for (const [name, [body, labels]] of Object.entries(cases)) {
     it(name, async () => {
@@ -517,19 +526,10 @@ describe("common code: empty where Ruby has an answer", () => {
     "a range": ["(1..5).‸", ["each", "to_a"]],
     "a symbol": [":a.‸", ["to_proc"]],
     "`Math.`": ["Math.‸", ["sin", "sqrt"]],
-    "`Kernel.`": ["Kernel.‸", ["tick_count"]],
-    "`GTK.`": ["GTK.‸", ["write_file"]],
-    "`DR.`": ["DR.‸", ["write_file"]],
-    "`Layout.`": ["Layout.‸", ["rect"]],
-    "`Layout::rect`": ["Layout::‸", ["rect"]],
-    "`Grid.`": ["Grid.‸", ["allscreen_w"]],
-    "a render target": ["args.outputs[:hud].‸", ["sprites"]],
     "Array's `reject!`, `append` and `clear`": [
       "items = []\nitems.‸",
       ["reject!", "append", "clear"],
     ],
-    "`args.inputs.keyboard.`": ["args.inputs.keyboard.‸", ["key_down"]],
-    "`args.outputs.sprites.`": ["args.outputs.sprites.‸", ["each"]],
     "a rescued error, bare": [
       "begin\n  go\nrescue => err\n  ‸\nend",
       ["err"],

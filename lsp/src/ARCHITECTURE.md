@@ -44,6 +44,7 @@ lsp/
     engine.ts          engine-index facade (EngineIndex) → engine/*, ruby, analyze, types
     engine/            (P2 split — see Fleet contracts)
       args_tree.ts     args.* chain tree from docs/api/*.md
+      surface.ts       members of the engine's classes from docs/oss/dragon/**/*.rb
       modules.ts       Geometry/Easing from docs/oss/dragon/*.rb + md enrichment
       core.ts          CORE_BASELINE (mruby exception) + DR core-class extensions
       md.ts            md heading/fence parsing, doc-only signature extraction
@@ -701,6 +702,14 @@ are runtime/user-defined (P5). Chain members are properties: no
 `signature`/`params`; `doc` is the first prose paragraph under the member's
 heading (until the next heading or code fence), else a generic
 `DragonRuby`args.CHAIN.member`` fallback.
+
+**Class surfaces (`engine/surface.ts`).** The docs leave members out
+(`keyboard.key_down` is only in a table), so each chain whose object is an
+instance of a shipped class also gets the public methods that class defines:
+`def`, `attr*`, `alias_method`, and `LABELS.each { attr }`. Names only. Which
+class a chain is (`INSTANCES`) was checked in the running engine. `GTK`, `DR`,
+`Layout` and `Grid` pass every method on to `args.gtk`, `args.layout` and
+`args.grid`, and share their entries.
 
 **Runtime modules (`engine/modules.ts`).** The spike's `#indexEngineModule`
 (parse `docs/oss/dragon/*.rb`, collect non-`_`-prefixed `method` defs with

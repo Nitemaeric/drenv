@@ -237,3 +237,78 @@ describe("attr_gtk and attr_dr: the readers by bare name", () => {
     assertEquals(local.all("state").map((i) => i.kind), [Kind.Variable]);
   });
 });
+
+describe("the engine's constants and objects", () => {
+  it("`GTK.`, `DR.`, `Layout.`, `Grid.` and `Kernel.` list their members", async () => {
+    await all([
+      ["GTK.‸", "write_file", "reset"],
+      ["DR.wri‸", "write_file"],
+      ["Layout.‸", "rect"],
+      ["Layout::‸", "rect"],
+      ["Grid.‸", "allscreen_w"],
+      ["::Grid.‸", "allscreen_w"],
+      ["Kernel.‸", "tick_count", "global_tick_count", "rand", "puts"],
+    ]);
+    assertStringIncludes(
+      (await tick("DR.write‸_file 1, 2")).hover()!,
+      "Writes",
+    );
+    assert(!(await tick("args.state.‸")).complete().has("global_tick_count"));
+    const bare = (await tick("‸")).complete();
+    for (const name of ["GTK", "DR", "Layout", "Grid"]) {
+      assertEquals(bare.all(name).length, 1, name);
+    }
+  });
+
+  it("a project's own `Grid` is that one", async () => {
+    const s = await file(
+      "module Game\n  class Grid\n    def self.cells\n    end\n  end\n  def self.go\n    Grid.‸\n  end\nend\n",
+    );
+    lists(s, "cells");
+    assert(!s.complete().has("allscreen_w"));
+  });
+
+  it("no new diagnostics on them", async () => {
+    for (
+      const body of [
+        "DR.nope 1‸",
+        "Grid.nope‸",
+        "Kernel.nope‸",
+        "GTK.reset 1, 2‸",
+      ]
+    ) assertEquals((await tick(body)).diagnostics(), [], body);
+  });
+
+  it("keys and buttons, from the engine's source", async () => {
+    await all([
+      ["args.inputs.keyboard.‸", "left", "key_down", "left_wasd"],
+      ["args.inputs.keyboard.key_down.‸", "g", "space", "enter", "return_key"],
+      ["$inputs.keyboard.key_held.‸", "g"],
+      ["args.inputs.controller_one.key_down.‸", "a", "b", "south"],
+    ]);
+    const s = await tick("args.inputs.keyboard.‸");
+    assert(!s.complete().has("__directional_vector__"));
+    assertEquals(s.complete().all("left").length, 1);
+  });
+
+  it("what they return", async () => {
+    await all([
+      ["args.outputs.sprites.‸", "each", "map_2d"],
+      ["args.outputs[:hud].‸", "sprites", "labels"],
+      ["args.outputs[:hud].sprites.‸", "each"],
+      ["args.render_target(:hud).‸", "sprites"],
+      ["Kernel.tick_count.‸", "times"],
+      ["args.state.tick_count.‸", "frame_index"],
+      ["Grid.w.‸", "round"],
+      ["args.grid.w.‸", "round"],
+      ["args.inputs.mouse.x.‸", "round"],
+    ]);
+    lists(
+      await file(
+        "class Boss\n  attr_dr\n  def go\n    tick_count.‸\n  end\nend\n",
+      ),
+      "times",
+    );
+    await none(["args.inputs.keyboard.key_down.g.‸"]);
+  });
+});

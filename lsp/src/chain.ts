@@ -42,13 +42,13 @@ const ATTR_DR_READERS: Record<string, string> = {
   cvars: "args.cvars",
   temp_state: "args.temp_state",
   pixel_arrays: "args.pixel_arrays",
+  tick_count: "Kernel.tick_count",
+  global_tick_count: "Kernel.global_tick_count",
 };
 
 /** What else AttrDR defines (`docs/oss/dragon/attr_dr.rb`), and where it
  * delegates to. */
 const ATTR_DR_METHODS: Record<string, string> = {
-  tick_count: "Kernel.tick_count",
-  global_tick_count: "Kernel.global_tick_count",
   new_entity: "args.state.new_entity",
   new_entity_strict: "args.state.new_entity_strict",
 };
@@ -155,7 +155,8 @@ export const attrGtkMethods = (
  * Roots: `args`, `@args`, `self.args`, the globals (`$gtk` is `args.gtk`), any
  * `x.args` (`$gtk.args`, `game.args`), a constant `isEngine` accepts, and in a
  * class with `attr_gtk` the bare readers (`outputs`, `inputs`, `gtk`, …).
- * Each further link is a bare name with no arguments or block. A local
+ * Each further link is a bare name with no arguments or block, or
+ * `args.outputs[:hud]`. A local
  * (`outputs = args.outputs`) or a constant is what it was assigned. */
 export const chainPath = (
   ctx: Project,
@@ -172,7 +173,14 @@ export const chainPath = (
       case "constant":
       case "scope_resolution": {
         const name = topConstant(bare);
-        if (name && isEngine(name)) return name;
+        // `Grid` in `module Game` with a `class Grid` is that class.
+        if (
+          name && isEngine(name) &&
+          !ctx.resolver.resolveConstName(
+            name,
+            ctx.resolver.lexicalScopes(bare),
+          )?.includes("::")
+        ) return name;
         const target = ctx.resolver.constantTarget(bare);
         if (!target) return null;
         if ("name" in target) return target.name;
@@ -195,16 +203,25 @@ export const chainPath = (
         const value = ctx.resolver.localValue(at, bare);
         return value ? path(value, at) : null;
       }
+      case "element_reference": {
+        // `args.outputs[:hud]`: a render target has the same methods.
+        const on = bare.childForFieldName("object");
+        return on && path(on, at) === "args.outputs" ? "args.outputs" : null;
+      }
       case "call": {
+        const method = bare.childForFieldName("method");
+        const recv = bare.childForFieldName("receiver");
         if (
           bare.childForFieldName("arguments") ||
           bare.childForFieldName("block")
         ) {
-          return null;
+          // `args.render_target(:hud)` is `args.outputs[:hud]`.
+          const on = method?.text === "render_target" && recv
+            ? path(recv, at)
+            : null;
+          return on === "args" || on === "args.outputs" ? "args.outputs" : null;
         }
-        const method = bare.childForFieldName("method");
         if (method?.type !== "identifier") return null;
-        const recv = bare.childForFieldName("receiver");
         const name = method.text;
         if (!recv || unwrapParens(recv)?.type === "self") {
           return name === "args" ? "args" : attrGtkReader(ctx, at, bare, name);

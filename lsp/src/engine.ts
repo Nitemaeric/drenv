@@ -8,6 +8,7 @@ import type { Ruby } from "./ruby.ts";
 import type { ApiEntry } from "./types.ts";
 import { buildArgsChains } from "./engine/args_tree.ts";
 import { buildModule } from "./engine/modules.ts";
+import { buildSurfaces } from "./engine/surface.ts";
 import { CORE_BASELINE } from "./engine/core.ts";
 import {
   classMethodBullets,
@@ -25,7 +26,7 @@ const DEFAULT_CACHE_DIR = join(homePath, "cache", "lsp");
 // to the api/methodDocs payload shape: #loadCache keys only on drenv/engine
 // version, so a dev machine (unchanged drenvVersion) would otherwise serve stale
 // derived data after an args-tree or CORE_BASELINE edit. Shape 1 was the spike.
-const CACHE_SCHEMA_VERSION = 5;
+const CACHE_SCHEMA_VERSION = 6;
 
 // The built index serialized as plain data (no tree-sitter objects). Keyed by
 // {schemaVersion, drenvVersion, engineVersion} so a schema bump, a drenv
@@ -51,6 +52,15 @@ const DOC_FILES: [string, string][] = [
   ["easing.md", "Easing"],
   ["array.md", "Array"],
   ["numeric.md", "Numeric"],
+];
+
+// The constants the docs recommend over `args.x`: the same object's methods
+// (`method_missing` in runtime.rb, layout.rb and grid.rb passes them on).
+const CONSTANT_CHAINS: [string, string][] = [
+  ["GTK", "args.gtk"],
+  ["DR", "args.gtk"],
+  ["Layout", "args.layout"],
+  ["Grid", "args.grid"],
 ];
 
 const cacheFilePath = (cacheDir: string, label: string): string =>
@@ -288,6 +298,22 @@ export class EngineIndex {
 
     for (const [chain, members] of await buildArgsChains(dir)) {
       this.api.set(chain, members);
+    }
+
+    for (const [chain, names] of await buildSurfaces(this.#ruby, dir)) {
+      const entries = this.api.get(chain) ?? [];
+      const documented = new Set(entries.map((e) => e.label));
+      this.api.set(chain, [
+        ...entries,
+        ...names.filter((name) => !documented.has(name)).map((label) => ({
+          label,
+          doc: `DragonRuby \`${chain}.${label}\``,
+        })),
+      ]);
+    }
+    for (const [name, chain] of CONSTANT_CHAINS) {
+      const entries = this.api.get(chain);
+      if (entries) this.api.set(name, entries);
     }
 
     // `args.geometry` delegates to the Geometry module — reuse its entries so

@@ -137,9 +137,6 @@ Each of these offers only what every object answers, or lacks the row:
 
 - **Elements and blocks**: `ps.each { |pl| pl. }`, `5.times { |i| i. }`,
   `ps[0].`.
-- **Engine**: `GTK.` and `DR.` (the docs' recommended form; `args.gtk.` works),
-  `args.inputs.keyboard.key_down` (only in a table in `inputs.md`),
-  `args.outputs.sprites.`, `Kernel.tick_count`.
 - **Locals and ivars from an expression**: arithmetic, `map`, a ternary, a
   `[Player, nil]` return.
 - **Core**: ranges, symbols, `Math.`, `'a b'.split.`, `rescue => err` (neither
@@ -356,6 +353,14 @@ Each has behaviour tests in `completion.behavior.test.ts` or
 
 - `outputs`, `state` and the other `AttrDR` methods worked before a dot but were
   not listed as bare names in a class with `attr_gtk`. They are, documented.
+
+- `GTK.`, `DR.`, `Layout.` and `Grid.` list what `args.gtk`, `args.layout` and
+  `args.grid` do, and `Kernel.` its ticks and functions. The members the docs
+  leave out (`keyboard.key_down.space`, `mouse.buttons.left.held_at`) are read
+  from the engine's classes (`engine/surface.ts`); all of them were found on the
+  objects of the running 7.25 engine. `args.outputs[:hud]` is a set of outputs,
+  `args.outputs.sprites` an Array, `Grid.w` and `tick_count` numbers
+  (`ENGINE_VALUES`, probed). None of it is used by diagnostics.
 
 ## Still open
 

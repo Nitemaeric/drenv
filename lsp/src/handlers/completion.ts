@@ -129,8 +129,19 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         items: items.filter((i) => !own.has((i as { label: string }).label)),
       },
       { origin: "user", items: reopened },
+      ...(chain === "Kernel"
+        ? [{
+          origin: "mruby" as const,
+          items: mrubyItems(KERNEL_FUNCTIONS, "Kernel", 2),
+        }]
+        : []),
       // `Array` is here for its documented class methods. It is a class.
-      ...(isModule ? [constantGroup(ctx, chain) ?? moduleGroup("module")] : []),
+      ...(isModule
+        ? [
+          constantGroup(ctx, chain) ??
+            moduleGroup(ENGINE_CLASSES.has(chain) ? "no-new" : "module"),
+        ]
+        : []),
       objectGroup(),
     ], typed);
   }
@@ -329,8 +340,12 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       documentation: { kind: "markdown", value: engineDoc(ctx, reads) },
     }));
   const modules: unknown[] = [];
-  for (const mod of ["Geometry", "Easing"]) {
-    if (engine.api.has(mod)) modules.push({ label: mod, kind: 9 }); // Module
+  for (
+    const mod of ["Geometry", "Easing", "GTK", "DR", "Layout", "Grid"]
+      .filter((mod) => engine.api.has(mod) && !known.has(mod))
+  ) {
+    // Class or Module
+    modules.push({ label: mod, kind: ENGINE_CLASSES.has(mod) ? 7 : 9 });
   }
   // The project's names in label order within a match tier, as a client
   // without sortText would show them; then the engine's modules; then the
@@ -354,6 +369,9 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     },
   ], typed);
 };
+
+/** Classes, though only their class methods are used. */
+const ENGINE_CLASSES = new Set(["Layout", "Grid"]);
 
 /** The docs of `args.outputs`, the member of `args`. */
 const engineDoc = (ctx: Ctx, path: string): string => {

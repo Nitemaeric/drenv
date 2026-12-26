@@ -34,6 +34,10 @@ const FILE_CHAIN_ROOTS: Record<string, string> = {
 // `DR.respond_to?(:boot)` is false.)
 const NOT_MEMBERS = new Set(["Top Level Functions", "Class Macros"]);
 
+// `# `Kernel``, below the state section of runtime.md: its members are called
+// on the constant.
+const KERNEL = /^`Kernel`$/;
+
 const CHAIN_ANNOTATION = /\(`(args[^`]*)`\)/;
 
 // A heading whose only backtick is the chain itself: `` `args.inputs.touch` ``.
@@ -114,7 +118,8 @@ const membersOf = (headingText: string): string[] => {
     // A failed alternation must not fall through to a prefix like `key_`.
     if (token.includes("|")) continue;
     const name = leadingIdent(token);
-    if (name && name !== "args") names.push(name);
+    // `key_STATE?(key)` stands for `key_down?`, `key_held?`, …
+    if (name && name !== "args" && !/[A-Z]/.test(name)) names.push(name);
   }
   return names;
 };
@@ -220,6 +225,10 @@ export async function buildArgsChains(
     if (root) ensure(root);
     let skipped = 0; // level of the `NOT_MEMBERS` heading we are under
     for (const h of parseHeadings(text)) {
+      if (KERNEL.test(h.text)) {
+        current = ["Kernel"];
+        continue;
+      }
       if (skipped && h.level > skipped) continue;
       skipped = root && NOT_MEMBERS.has(h.text) ? h.level : 0;
       const ann = h.text.match(CHAIN_ANNOTATION);
