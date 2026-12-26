@@ -332,6 +332,84 @@ describe("common code: class bodies", () => {
   });
 });
 
+describe("common code: `module_function`", () => {
+  const util = (body: string, call: string) =>
+    file(
+      `module Util\n  # Doubles it.\n  # @return [String]\n  def twice v\n  end\n  def once\n  end\n${body}\nend\n${call}\n`,
+    );
+
+  it("a method named to it is on the module, and stays in it", async () => {
+    for (
+      const body of [
+        "  module_function :twice",
+        "  module_function :once, :twice",
+        "  module_function(:twice)",
+        "  self.module_function :twice",
+        "end\nmodule Util\n  module_function :twice",
+      ]
+    ) {
+      const s = await util(body, "Util.‸");
+      assertEquals(s.complete().all("twice").length, 1, body);
+      assertStringIncludes(doc(s.complete().item("twice")), "Doubles it.");
+    }
+    offers(
+      await util(
+        "  module_function :twice",
+        "class Boss\n  include Util\nend\nBoss.new.‸",
+      ),
+      "twice",
+      "once",
+    );
+  });
+  it("only that method is", async () => {
+    const menu = (await util("  module_function :twice", "Util.‸")).complete();
+    assertFalse(menu.has("once"));
+  });
+  it("around a def", async () => {
+    const s = await file(
+      "module Util\n  module_function def twice v\n  end\nend\nUtil.‸\n",
+    );
+    offers(s, "twice");
+  });
+  it("hover, definition, signature help and the result agree", async () => {
+    const body = "  module_function :twice";
+    const s = await util(body, "Util.twi‸ce 1");
+    assertStringIncludes(s.hover() ?? "", "**Util.twice**");
+    assertEquals(s.definition(), ["app/main.rb:4"]);
+    assertEquals(
+      (await util(body, "Util.twice(‸)")).signature()?.parameter,
+      "v",
+    );
+    offers(await util(body, "Util.twice(1).‸"), "upcase");
+    const own = await util("  module_function :twi‸ce", "");
+    assertEquals(own.definition(), ["app/main.rb:4"]);
+    assertStringIncludes(own.hover() ?? "", "**Util#twice**");
+    const def = await file(
+      "module Util\n  def twi‸ce v\n  end\n  module_function :twice\nend\nUtil.twice 1\n",
+    );
+    assertStringIncludes(def.hover() ?? "", "**Util#twice**");
+    assertEquals(def.references().includes("app/main.rb:6"), true);
+    assertEquals(new Set(def.references()).size, def.references().length);
+  });
+  it("does nothing with no name, in a class, or before the def", async () => {
+    // As the 7.25 engine: `Util.twice` raises after a bare `module_function`.
+    for (
+      const source of [
+        "module Util\n  module_function\n\n  def twice v\n  end\nend\nUtil.‸\n",
+        "module Util\n  module_function :twice\n  def twice v\n  end\nend\nUtil.‸\n",
+        "class Util\n  def twice v\n  end\n  module_function :twice\nend\nUtil.‸\n",
+      ]
+    ) assertFalse((await file(source)).complete().has("twice"), source);
+    const row = (await file("module Util\n  module_f‸\nend\n")).complete()
+      .item("module_function");
+    assertStringIncludes(doc(row), "names");
+  });
+  it("brings no warning", async () => {
+    const s = await util("  module_function :twice", "Util.twice 1‸");
+    assertEquals(s.diagnostics(), []);
+  });
+});
+
 describe("common code: keywords", () => {
   const rows = (menu: { items: Item[] }) =>
     menu.items.filter((i) => i.kind === Kind.Keyword).map((i) => i.label);
@@ -739,13 +817,6 @@ describe("common code: empty where Ruby has an answer", () => {
     );
     offers(await file("def go outputs\n  outputs.‸\nend\n"), "sprites");
   });
-  gap("a `module_function` method on its module", async () =>
-    offers(
-      await file(
-        "module Util\n  module_function\n  def twice v\n  end\nend\nUtil.‸\n",
-      ),
-      "twice",
-    ));
 });
 
 describe("common code: documentation missing", () => {

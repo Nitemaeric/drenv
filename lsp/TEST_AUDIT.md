@@ -92,7 +92,7 @@ A later pass over everyday Ruby and DragonRuby code: does the menu list what the
 receiver answers, and do completion and hover show its documentation? About 200
 cursor positions were asked over stdio against the real 7.25-pro docs, then
 written as `src/handlers/common-code.behavior.test.ts`. The wrong answers have
-since been fixed; the 18 `KNOWN GAP` tests there, all of something missing, are
+since been fixed; the 17 `KNOWN GAP` tests there, all of something missing, are
 open. The server has no `completionItem/resolve`: a row's documentation is what
 it is sent with.
 
@@ -136,9 +136,7 @@ Hover with the cursor just past a word now answers for that word: at the end of
 
 ### Completion missing
 
-Fixed, but for these rows, which are not in the menu:
-
-- **Words**: `module_function` methods.
+All fixed; see [Closed](#closed-after-the-audit).
 
 ### Order
 
@@ -402,6 +400,10 @@ Each has behaviour tests in `completion.behavior.test.ts` or
   `attr_sprite` and DragonRuby's other macros with the engine's docs; a class
   method has `new` too. `private`, `public` and `protected` say that they hide
   nothing in DragonRuby. All were called in a class of the 7.25 engine.
+- `module_function :twice` and `module_function def twice` put the method on the
+  module. The gap test here asked for it after a `module_function` with no name,
+  which was wrong: DragonRuby's mruby ignores that, and `Util.twice` raises. It
+  is not offered, and the word's own row says so.
 
 ## Still open
 

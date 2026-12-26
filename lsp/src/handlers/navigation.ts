@@ -66,7 +66,17 @@ export const definition = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
     const typed = receiverNarrow(ctx, uri, pos, word);
     narrowed = typed ?? resolver.contextCandidates(uri, pos, found) ?? found;
   }
-  return narrowed.map(({ uri, range }) => ({ uri, range }));
+  return uniquePlaces(narrowed).map(({ uri, range }) => ({ uri, range }));
+};
+
+/** The defs less any at the place of an earlier one: `module_function :a`
+ * makes a second method of the one `def a`. */
+export const uniquePlaces = (defs: Def[]): Def[] => {
+  const seen = new Set<string>();
+  return defs.filter(({ uri, range: { start } }) => {
+    const at = `${start.line}:${start.character}:${uri}`;
+    return !seen.has(at) && !!seen.add(at);
+  });
 };
 
 // When `word` is the method of a call `recv.word`, type `recv` one hop and keep

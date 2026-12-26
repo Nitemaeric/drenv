@@ -364,6 +364,32 @@ export class Workspace {
       }
     };
 
+    // `module_function :a, :b` and `module_function def a` copy those methods
+    // to the module itself, as they are at that line. With no name DragonRuby's
+    // mruby ignores it (`Util.a` raises in 7.25), so it is nothing here too.
+    const moduleFunctions = (node: Node, container: string) => {
+      if (
+        node.type !== "call" ||
+        node.childForFieldName("method")?.text !== "module_function"
+      ) return;
+      const recv = unwrapParens(node.childForFieldName("receiver"));
+      if (recv && recv.type !== "self") return;
+      for (
+        const arg of node.childForFieldName("arguments")?.namedChildren ?? []
+      ) {
+        const name = arg?.type === "simple_symbol"
+          ? arg.text.slice(1)
+          : arg?.type === "method"
+          ? arg.childForFieldName("name")?.text
+          : undefined;
+        const def = this.defs.get(name ?? "")?.findLast((d) =>
+          d.uri === uri && d.kind === "method" && !d.singleton &&
+          d.container === container
+        );
+        if (def) addDef(name!, { ...def, singleton: true });
+      }
+    };
+
     // `cref`: the class/module bodies around `node`, innermost first.
     // `module A::B; class C` is two bodies, `A::B` and `A::B::C`.
     const visit = (
@@ -629,6 +655,9 @@ export class Workspace {
 
       for (let i = 0; i < node.namedChildCount; i++) {
         visit(node.namedChild(i)!, container, owner, mode, cref);
+      }
+      if (mode === "instance" && owner?.kind === "module") {
+        moduleFunctions(node, container);
       }
     };
     visit(tree.rootNode, "", undefined, "instance");

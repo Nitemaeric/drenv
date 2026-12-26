@@ -641,7 +641,20 @@ const moduleGroup = (kind: "class" | "no-new" | "module"): Group => ({
       2,
     )),
     ...mrubyItems(MODULE_METHODS, "Module", 2),
-    ...(kind === "module" ? mrubyItems(MODULE_ONLY_METHODS, "Module", 2) : []),
+    ...(kind === "module"
+      ? MODULE_ONLY_METHODS.map((label) => ({
+        label,
+        kind: 2, // Method
+        detail: "Module",
+        documentation: {
+          kind: "markdown",
+          value:
+            `mruby \`Module#${label}\`. In DragonRuby it takes the names ` +
+            "of methods already defined (`module_function :a, :b`). With none " +
+            "it does nothing.",
+        },
+      }))
+      : []),
   ],
 });
 
