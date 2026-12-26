@@ -54,21 +54,63 @@ export function memberNames(headingText: string): string[] {
   return names;
 }
 
-/** First prose paragraph under a heading: consecutive non-blank lines until the
- * next blank line or a code fence. Empty when the body opens with a fence. */
-export function firstProse(body: string[]): string {
-  const lines: string[] = [];
-  let started = false;
+/** An example longer than this is left to the engine's docs. */
+const MAX_EXAMPLE = 15;
+
+/** The paragraphs, lists and code fences of a body, in order. */
+const blocksOf = (body: string[]): { fence: boolean; lines: string[] }[] => {
+  const blocks: { fence: boolean; lines: string[] }[] = [];
+  let open: { fence: boolean; lines: string[] } | null = null;
   for (const line of body) {
-    if (/^\s*```/.test(line)) break;
-    if (line.trim() === "") {
-      if (started) break;
-      continue;
-    }
-    started = true;
-    lines.push(line.trim());
+    if (/^\s*```/.test(line)) {
+      if (open?.fence) {
+        open.lines.push(line);
+        open = null;
+      } else blocks.push(open = { fence: true, lines: [line] });
+    } else if (open?.fence) open.lines.push(line);
+    else if (line.trim() === "") open = null;
+    else if (open) open.lines.push(line.trim());
+    else blocks.push(open = { fence: false, lines: [line.trim()] });
   }
-  return lines.join("\n").trim();
+  return blocks;
+};
+
+const LIST_ITEM = /^[-*] /;
+/** `Invocation variants:`, `Example:`: a title, not a sentence. */
+const TITLE = /^(?:\S+ )?\S+:$/;
+/** `Here's an example of …:`, the last sentence, when the example is not shown. */
+const LEFT_OUT = /(?:^|(?<=[.!?])\s+)[^.!?]*\bexamples?\b[^]*:$/i;
+
+/** What a heading's body says first: its first paragraph, and where that only
+ * introduces something (`Invocation variants:`, or a bare list of calls), the
+ * list too and on to the first paragraph after it. A code fence ends it, but
+ * for a short one the text introduces (`returns this form:`). Empty when the
+ * body opens with a fence. */
+export function firstProse(body: string[]): string {
+  const out: string[] = [];
+  let intro = ""; // the paragraph above, when it ends in a colon
+  for (const { fence, lines } of blocksOf(body)) {
+    if (fence) {
+      if (intro && lines.length <= MAX_EXAMPLE + 2) {
+        out.push(lines.join("\n"));
+        intro = "";
+      }
+      break;
+    }
+    out.push(lines.join("\n"));
+    const isList = LIST_ITEM.test(lines.at(-1)!);
+    const before = LIST_ITEM.test(lines[0]) ? intro : lines[0];
+    intro = lines.at(-1)!.endsWith(":") && !isList ? lines.at(-1)! : "";
+    // A sentence, or the list one introduces, is the answer.
+    if (!intro && !(isList && (!before || TITLE.test(before)))) break;
+  }
+  if (intro) {
+    // What it introduces is not shown.
+    const last = out.pop()!;
+    const kept = last.replace(LEFT_OUT, "") || last;
+    if (!TITLE.test(last)) out.push(kept.replace(/:$/, "."));
+  }
+  return out.join("\n\n").trim();
 }
 
 /** Class-level (constant-receiver) method names from a `` `Class` Class Methods ``
