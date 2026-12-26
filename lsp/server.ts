@@ -168,7 +168,8 @@ export default async function lsp() {
     ctx = { ws, resolver, yard: new YardRenderer(resolver), engine };
 
     const capabilities: Record<string, unknown> = {
-      textDocumentSync: { openClose: true, change: 2 }, // incremental
+      // `change: 2` is incremental.
+      textDocumentSync: { openClose: true, change: 2, save: true },
       completionProvider: { triggerCharacters: [".", "@"] },
       signatureHelpProvider: { triggerCharacters: ["(", ",", " "] },
       hoverProvider: true,
@@ -374,6 +375,17 @@ export default async function lsp() {
           } else {
             ctx.ws.applyEdits(uri, changes);
           }
+          await publishDiagnostics(uri);
+        }
+        if (id !== undefined) await conn.respond(id, null);
+        return;
+      }
+
+      case "textDocument/didSave": {
+        // A saved line is finished: report what was held back while typing.
+        const uri = params.textDocument.uri;
+        if (ctx && openUris.has(uri) && ctx.ws.typing?.uri === uri) {
+          ctx.ws.typing = null;
           await publishDiagnostics(uri);
         }
         if (id !== undefined) await conn.respond(id, null);

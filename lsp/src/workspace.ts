@@ -157,6 +157,9 @@ const SKIP_VENDOR = [/[/\\]vendor[/\\]/];
 export class Workspace {
   readonly defs = new Map<string, Def[]>();
   generation = 0;
+  /** Where the last edit left off: the name that ends here is still being
+   * typed. Null once its file is indexed whole or saved. */
+  typing: { uri: string; pos: Pos } | null = null;
 
   #ruby: Ruby;
   #fileText = new Map<string, string>();
@@ -210,6 +213,7 @@ export class Workspace {
    * indexed again or removed, so do not keep it or its nodes past that. */
   indexFile(uri: string, text: string): Tree {
     this.generation++;
+    if (this.typing?.uri === uri) this.typing = null;
     this.#fileText.set(uri, text);
     let tree: Tree;
     try {
@@ -636,16 +640,27 @@ export class Workspace {
    * treating the uri as empty when it has no stored buffer yet. */
   applyEdits(uri: string, changes: ContentChange[]): Tree {
     let text = this.#fileText.get(uri) ?? "";
+    let typing: Pos | null = null;
     for (const change of changes) {
       if (change.range === undefined) {
         text = change.text;
+        typing = null;
         continue;
       }
       const start = offsetAt(text, change.range.start);
       const end = offsetAt(text, change.range.end);
       text = text.slice(0, start) + change.text + text.slice(end);
+      const lines = change.text.split("\n");
+      const last = lines.at(-1)!.length;
+      const { line, character } = change.range.start;
+      typing = {
+        line: line + lines.length - 1,
+        character: lines.length === 1 ? character + last : last,
+      };
     }
-    return this.indexFile(uri, text);
+    const tree = this.indexFile(uri, text);
+    this.typing = typing && { uri, pos: typing };
+    return tree;
   }
 
   removeFile(uri: string): void {

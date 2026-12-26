@@ -183,6 +183,21 @@ Deno.test("an editing session over the wire", async (t) => {
     });
 
     await t.step(
+      "a save reports an unknown engine method held back while typing",
+      async () => {
+        await editor.change(main, [{
+          text: "def tick args\n  Geometry.\nend\n",
+        }]);
+        await editor.type(main, { line: 1, character: 11 }, "nope");
+        await editor.notify("textDocument/didSave", {
+          textDocument: { uri: main },
+        });
+        const messages = await editor.diagnostics(main, (m) => m.length === 1);
+        assert(messages[0].includes("`nope` is not a method on Geometry"));
+      },
+    );
+
+    await t.step(
       "a file that exists only in the editor completes too",
       async () => {
         const scratch = uri("app/scratch.rb");

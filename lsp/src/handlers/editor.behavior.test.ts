@@ -133,12 +133,12 @@ describe("engine calls as the user reads them", () => {
     assertEquals(s.diagnostics().filter((m) => m.includes("not a method")), []);
   });
 
-  // Each key of `Geometry.distance` publishes "`d` is not a method on
-  // Geometry", "`di` is not…" until the name is complete: a warning that
-  // flickers under the word being typed.
+  // Each key of `Geometry.distance` published "`d` is not a method on
+  // Geometry", "`di` is not…" until the name was complete: a warning that
+  // flickered under the word being typed.
   it(
-    "KNOWN GAP: does not call the start of an engine method's name unknown",
-    knownGap(async () => {
+    "does not call the start of an engine method's name unknown",
+    async () => {
       const s = await given(`
         def tick args
           Geometry.‸
@@ -150,8 +150,40 @@ describe("engine calls as the user reads them", () => {
         );
         assertEquals(unknown, [], line);
       });
-    }),
+    },
   );
+
+  it("reports an unknown engine method as soon as its name is left", async () => {
+    for (const next of ["(", " ", "\n", "\n  x = 1"]) {
+      const s = await given(`
+        def tick args
+          Geometry.‸
+        end
+      `);
+      s.type("dist");
+      assertEquals(s.diagnostics().filter((m) => m.includes("`dist`")), []);
+      s.type(next);
+      assertEquals(
+        s.diagnostics().filter((m) => m.includes("`dist` is not a method"))
+          .length,
+        1,
+        JSON.stringify(next),
+      );
+    }
+  });
+
+  it("still reports another unknown name while one is typed", async () => {
+    const s = await given(`
+      def tick args
+        Geometry.teleport(1)
+        Geometry.‸
+      end
+    `);
+    s.type("di");
+    const unknown = s.diagnostics().filter((m) => m.includes("not a method"));
+    assertEquals(unknown.length, 1);
+    assert(unknown[0].includes("`teleport`"));
+  });
 
   it("says nothing about engine calls with no engine installed", async () => {
     const s = await given(

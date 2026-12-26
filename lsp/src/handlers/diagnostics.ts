@@ -186,6 +186,14 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
     });
   }
 
+  // `Geometry.d` on the way to `distance` is not an unknown method yet. The
+  // next edit elsewhere, or a save, ends the name.
+  const typing = ctx.ws.typing?.uri === uri ? ctx.ws.typing.pos : null;
+  const stillTyped = (name: Node) => {
+    const { end } = nodeRange(name);
+    return end.line === typing?.line && end.character === typing.character;
+  };
+
   const visit = (node: Node) => {
     if (node.type === "ERROR" || node.isMissing) {
       out.push({
@@ -215,13 +223,15 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
         !(method && definedInWorkspace(ctx, engineName, method.text)) &&
         ctx.engine.api.get(engineName);
       if (known && method && !known.some((e) => e.label === method.text)) {
-        out.push({
-          range: nodeRange(method),
-          severity: 2,
-          source: "drenv",
-          message:
-            `\`${method.text}\` is not a method on ${engineName} (DragonRuby ${ctx.engine.label})`,
-        });
+        if (!stillTyped(method)) {
+          out.push({
+            range: nodeRange(method),
+            severity: 2,
+            source: "drenv",
+            message:
+              `\`${method.text}\` is not a method on ${engineName} (DragonRuby ${ctx.engine.label})`,
+          });
+        }
       } else if (known && method) {
         const matches = known.filter((e) => e.label === method.text);
         // Same name can be an instance wrapper and a later eigenclass def.
