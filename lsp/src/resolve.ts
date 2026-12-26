@@ -1474,16 +1474,19 @@ export class Resolver implements ConstResolver {
   // Rule 3: every `@ivar = …` (or `@@cvar = …`) in the enclosing class body
   // must agree on one literal/`new` type; any untypeable or conflicting
   // assignment -> null. Nested class and module bodies are a different
-  // object. A dangling completion dot collapses the enclosing class into an
-  // ERROR node (the def survives but its `class` parent doesn't), so fall
-  // back to the nearest statement scope where the assignment still parses.
+  // object. With no enclosing class (a top-level `def tick`, or a class a
+  // dangling dot collapsed into an ERROR node) the writes are read from the
+  // whole file, outside any class body.
   // An ivar written only in an included module types the including class.
   // A cvar written only on a superclass types the subclass.
   #typeIvar(uri: string, receiver: Node): TypeGuess | null {
     const cls = enclosingClass(receiver);
     if (!cls) {
-      const scope = enclosingStatementScope(receiver);
-      if (!scope) return null;
+      // No class: the ivar belongs to the top-level object (`def tick args`
+      // in main.rb), or its class collapsed. Either way every write in this
+      // file outside a class body is a write to it, so the scope is the
+      // whole file, not the `if` or block the receiver sits in.
+      const scope = receiver.tree.rootNode;
       return this.#agreeIvar(
         uri,
         receiver,
