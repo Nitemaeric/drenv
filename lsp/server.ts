@@ -170,7 +170,7 @@ export default async function lsp() {
     const capabilities: Record<string, unknown> = {
       // `change: 2` is incremental.
       textDocumentSync: { openClose: true, change: 2, save: true },
-      completionProvider: { triggerCharacters: [".", "@"] },
+      completionProvider: { triggerCharacters: [".", "@", ":"] },
       signatureHelpProvider: { triggerCharacters: ["(", ",", " "] },
       hoverProvider: true,
       definitionProvider: true,
@@ -422,9 +422,16 @@ export default async function lsp() {
               : [],
           );
         }
+        // `:` opens the menu in `Game::` and `h[:`, not after a label (`x:`).
+        const { line, character } = params.position;
+        const opens = params.context?.triggerCharacter !== ":" ||
+          /(?:\S::|[^\s[(,]\[\s*:)$/.test(
+            (ctx?.ws.fileText(uri) ?? "").split("\n")[line]
+              ?.slice(0, character) ?? "",
+          );
         return conn.respond(
           id!,
-          ctx ? completion(ctx, uri, params.position) : [],
+          ctx && opens ? completion(ctx, uri, params.position) : [],
         );
       }
 

@@ -94,6 +94,18 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     if (scope?.isNamed) return scopeCompletions(ctx, scope, typed);
   }
 
+  // `h[:`: the hash's symbol keys. `[:a` and `puts [:a` are lists.
+  const key = prefix.match(AFTER_KEY);
+  if (key) {
+    const left = receiverNode(ctx, uri, pos, prefix, AFTER_KEY);
+    return left
+      ? ranked([{
+        origin: "user",
+        items: keyCompletions(ctx, uri, pos, expressionOf(left), key[1]!),
+      }], typed)
+      : [];
+  }
+
   // Engine receiver (`args.outputs.`, `$args.`, `@args.inputs.`, `Geometry.`,
   // `attr_gtk`'s `outputs.`): the same test hover uses, on the receiver node.
   const rawRecv = receiverNode(ctx, uri, pos, prefix);
@@ -548,6 +560,42 @@ const scopeCompletions = (
   ], typed);
 };
 
+/** `h[:`: the symbol keys of the hash `recv`, a literal or one the project
+ * stores in `args.state`. Empty when none are known. The edit replaces
+ * `written`, the key after the colon, whatever the client takes for a word. */
+const keyCompletions = (
+  ctx: Ctx,
+  uri: string,
+  pos: Pos,
+  recv: Node,
+  written: string,
+): unknown[] => {
+  const { resolver } = ctx;
+  const guess = recv.type === "hash"
+    ? { class: "Hash", keys: hashLiteralKeys(recv) }
+    : resolver.receiverType(uri, recv);
+  if (guess?.class !== "Hash") return [];
+  const state = resolver.statePath(uri, recv);
+  const keys = new Set([
+    ...(state ? resolver.fieldsOf(state, { uri, pos }) : []),
+    ...(guess.keys ?? []),
+  ]);
+  return [...keys].filter((key) => /^[\p{L}_][\p{L}\p{N}_]*[?!]?$/u.test(key))
+    .map((label) => ({
+      label,
+      kind: 5, // Field
+      detail: "hash key",
+      filterText: label,
+      textEdit: {
+        range: {
+          start: { ...pos, character: pos.character - written.length },
+          end: pos,
+        },
+        newText: label,
+      },
+    }));
+};
+
 /** Where a candidate comes from. `user` is the project's code (locals, its
  * classes, methods and hash keys); `provided` is the engine's API and the
  * core classes' own methods (Array#each, DragonRuby's extensions); `mruby` is
@@ -699,6 +747,9 @@ const AFTER_DOT = /(?:&\.|\.)\s*[\p{L}\p{N}_?!]*$/u;
 
 /** The same for `Game::Pl`. */
 const AFTER_SCOPE = /::[\p{L}\p{N}_?!]*$/u;
+
+/** The same for `h[:na`: the bracket directly after what it indexes. */
+const AFTER_KEY = /(?<=[\p{L}\p{N}_?!)\]}"'])\[\s*:([\p{L}\p{N}_]*[?!]?)$/u;
 
 /** Anonymous tokens an expression can end with. */
 const CLOSER = /^(?:[)\]}"'`/]|end)$/;

@@ -50,10 +50,11 @@ Deno.test("an editing session over the wire", async (t) => {
     await editor.open(main, FILES["mygame/app/main.rb"]);
     let cursor = { line: 2, character: 2 };
 
-    await t.step("advertises `.` and `@` as completion triggers", () => {
+    await t.step("advertises `.`, `@` and `:` as completion triggers", () => {
       assertEquals(init.capabilities.completionProvider.triggerCharacters, [
         ".",
         "@",
+        ":",
       ]);
       assertEquals(init.capabilities.textDocumentSync.change, 2);
     });
@@ -289,6 +290,34 @@ Deno.test("common game code over the wire: rows carry their docs, hover agrees",
       "\n  end\nend\n",
     );
     assertEquals((await editor.complete(main, block))[0].label, "value");
+  } finally {
+    await editor.close();
+    await Deno.remove(root, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("a typed `:` opens the menu for a key or a constant, not after a label", async () => {
+  const { root, uri } = await project();
+  const editor = new Editor(root);
+  const main = uri("app/main.rb");
+  try {
+    await editor.start(toFileUrl(root).href);
+    await editor.open(main, "");
+    const typed = async (line: string) => {
+      await editor.change(main, [{
+        text: `class Boss; MAX = 1; end; h = { hp: 1 }\n${line}`,
+      }]);
+      return await editor.request("textDocument/completion", {
+        textDocument: { uri: main },
+        position: { line: 1, character: line.length },
+        context: { triggerKind: 2, triggerCharacter: ":" },
+      }) as { label: string }[];
+    };
+    assertEquals((await typed("h[:")).map((i) => i.label), ["hp"]);
+    assertEquals((await typed("Boss::")).map((i) => i.label), ["MAX"]);
+    for (const line of ["go(x:", "z = { x:", "z = :", "z = [:", "go [:"]) {
+      assertEquals(await typed(line), [], line);
+    }
   } finally {
     await editor.close();
     await Deno.remove(root, { recursive: true }).catch(() => {});

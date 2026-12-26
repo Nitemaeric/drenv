@@ -205,6 +205,58 @@ describe("common code: what completes", () => {
   });
 });
 
+describe("common code: hash keys in `h[:`", () => {
+  const keys = (menu: { items: Item[] }) =>
+    menu.items.filter((i) => i.kind === Kind.Field).map((i) => i.label);
+  const H = 'h = { hp: 1, :mp => 2, "name" => 3, "a b": 4 }\n';
+
+  it("closed, unclosed, half typed, and in a longer line", async () => {
+    for (const at of ["h[:‸]", "h[:‸", "x = h[:‸] + 1", "puts(h[:‸])"]) {
+      assertEquals((await tick(H + at)).complete().labels, ["hp", "mp"], at);
+    }
+    assertEquals((await tick(`${H}h[:m‸]`)).complete().labels[0], "mp");
+    const s = await tick(`${H}‸`);
+    s.type("h[:");
+    assertEquals(s.complete().labels, ["hp", "mp"]);
+    s.type("m");
+    assertEquals(s.complete().labels[0], "mp");
+  });
+  it("replaces only what is typed after the colon", async () => {
+    const s = await tick(`${H}h[:m‸]`);
+    assertEquals(s.complete().item("mp")?.textEdit, {
+      range: {
+        start: { line: 2, character: 3 },
+        end: { line: 2, character: 4 },
+      },
+      newText: "mp",
+    });
+  });
+  it("of an ivar and of a hash in `args.state`", async () => {
+    assertEquals(
+      keys((await tick("@h = { hp: 1 }\n@h[:‸]")).complete()),
+      ["hp"],
+    );
+    assertEquals(
+      keys(
+        (await tick(
+          "args.state.foe = { hp: 1 }\nargs.state.foe[:‸]",
+        )).complete(),
+      ),
+      ["hp"],
+    );
+  });
+  it("nothing where the receiver has no known keys", async () => {
+    for (const at of ["h = {}\nh[:‸]", "foo[:‸]", "args.outputs[:‸]"]) {
+      assertEquals((await tick(at)).complete().labels, [], at);
+    }
+  });
+  it("a list that holds a symbol is not a key", async () => {
+    for (const at of ["x = [:hp‸]", "puts [:hp‸]", "h ? [:hp‸] : 1"]) {
+      assertEquals(keys((await tick(H + at)).complete()), [], at);
+    }
+  });
+});
+
 describe("common code: keywords", () => {
   const rows = (menu: { items: Item[] }) =>
     menu.items.filter((i) => i.kind === Kind.Keyword).map((i) => i.label);
@@ -603,12 +655,6 @@ describe("common code: diagnostics", () => {
 });
 
 describe("common code: empty where Ruby has an answer", () => {
-  const missing: Record<string, [string, string[]]> = {
-    "hash keys in `h[:`": ["h = { hp: 1 }\nh[:‸]", ["hp"]],
-  };
-  for (const [name, [body, labels]] of Object.entries(missing)) {
-    gap(name, async () => offers(await tick(body), ...labels));
-  }
   gap("`attr_accessor` and `include` in a class body", async () =>
     offers(
       await file("class Boss\n  ‸\nend\n"),
