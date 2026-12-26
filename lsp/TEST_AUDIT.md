@@ -418,6 +418,10 @@ Each has behaviour tests in `completion.behavior.test.ts` or
   in the engine; on `attr_dr` and the other macros, the engine's docs. A
   description is still missing. In the samples 425 more of the 10,103 calls the
   sweep asked about have a hover, and the 117 diagnostics are the same.
+- `attr :hp` was read as a reader, so `hp=` was missing. In DragonRuby `attr` is
+  `attr_accessor`, for every name it is given (`attr :x, :y`), in a class, a
+  module and `class << self`; each was run in the 7.25 engine. Ruby 1.8's
+  `attr :hp, true` raises a `TypeError` there, so it has no rule of its own.
 
 ## Still open
 
@@ -431,8 +435,6 @@ Each has behaviour tests in `completion.behavior.test.ts` or
 - What built-in methods do is not described (5 `KNOWN GAP`s: `Array#select`,
   `String#upcase`, `Hash#fetch`, `nil?`, `puts`). The engine ships no text for
   them, and standard Ruby's docs are not to be used.
-- `attr :hp` is read as a reader. In DragonRuby it is `attr_accessor`, so `hp=`
-  is missing from the index.
 - `private` is not read. mruby ignores it, so those methods stay offered.
 
 ## Suggested next steps

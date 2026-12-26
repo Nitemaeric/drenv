@@ -555,9 +555,9 @@ export class Workspace {
         }
       }
 
-      // attr_reader :x, :y and friends define methods too. `attr :name, true`
-      // is a reader and a writer; bare `attr` and `attr :name, false` are
-      // readers. Writers are `name=`, matching `@!attribute [w]`.
+      // attr_reader :x, :y and friends define methods too. In DragonRuby
+      // `attr` is `attr_accessor`, not Ruby's reader. Writers are `name=`,
+      // matching `@!attribute [w]`.
       if (
         node.type === "call" && !node.childForFieldName("receiver") &&
         mode !== "skip" &&
@@ -572,8 +572,6 @@ export class Workspace {
           args.push(argsNode!.namedChild(i)!);
         }
         const symbols = args.filter((arg) => arg.type === "simple_symbol");
-        const attrWriter = which === "attr" && args.length === 2 &&
-          args[0]?.type === "simple_symbol" && args[1]?.type === "true";
         const addAttr = (methodName: string, arg: Node) => {
           addDef(methodName, {
             uri,
@@ -597,8 +595,7 @@ export class Workspace {
         for (const arg of symbols) {
           const attrName = arg.text.slice(1);
           const reader = which !== "attr_writer";
-          const writer = which === "attr_writer" || which === "attr_accessor" ||
-            attrWriter;
+          const writer = which !== "attr_reader";
           if (reader) addAttr(attrName, arg);
           if (writer) addAttr(`${attrName}=`, arg);
         }

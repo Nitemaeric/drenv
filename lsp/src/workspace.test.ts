@@ -1757,8 +1757,7 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
       [
         "class Hero",
         "  attr :hp",
-        "  attr :mp, false",
-        "  attr :name, true",
+        "  attr :mp, :name",
         "  attr_reader :lvl",
         "  attr_writer :atk",
         "  attr_accessor :spd",
@@ -1770,12 +1769,12 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
       assertEquals(ws.defs.get(name)![0].kind, "method");
       assertEquals(ws.defs.get(name)![0].container, "Hero");
     }
-    assertEquals(ws.defs.get("hp="), undefined);
-    assertEquals(ws.defs.get("mp="), undefined);
     assertEquals(ws.defs.get("lvl="), undefined);
     assertEquals(ws.defs.get("atk"), undefined);
-    for (const name of ["name=", "atk=", "spd="]) {
-      const def = ws.defs.get(name)![0];
+    // `attr` is `attr_accessor` in DragonRuby, for every name it is given.
+    for (const name of ["hp=", "mp=", "name=", "atk=", "spd="]) {
+      const def = ws.defs.get(name)?.[0];
+      assert(def, name);
       assertEquals(def.name, name);
       assertEquals(def.container, "Hero");
       assertEquals(def.rubyParams, [{

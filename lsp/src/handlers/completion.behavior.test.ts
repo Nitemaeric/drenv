@@ -1026,6 +1026,26 @@ describe("completion on class and module receivers", () => {
     assertEquals(s.complete().top(1), ["update"]);
   });
 
+  it("offers a reader and a writer for each name `attr` is given", async () => {
+    const s = await given(`
+      class Enemy
+        attr :hp
+        attr :x, :y
+        attr_reader :id
+      end
+
+      def tick args
+        enemy = Enemy.new
+        enemy.‸
+      end
+    `);
+    const menu = s.complete();
+    for (const name of ["hp", "hp=", "x", "x=", "y", "y=", "id"]) {
+      assert(menu.has(name), name);
+    }
+    assertFalse(menu.has("id="));
+  });
+
   it("offers only what a bare call can reach from inside a method", async () => {
     const s = await given(`
       class Player
