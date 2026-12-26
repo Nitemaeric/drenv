@@ -40,6 +40,17 @@ const ATTR_DR_READERS: Record<string, string> = {
   audio: "args.audio",
   events: "args.events",
   cvars: "args.cvars",
+  temp_state: "args.temp_state",
+  pixel_arrays: "args.pixel_arrays",
+};
+
+/** What else AttrDR defines (`docs/oss/dragon/attr_dr.rb`), and where it
+ * delegates to. */
+const ATTR_DR_METHODS: Record<string, string> = {
+  tick_count: "Kernel.tick_count",
+  global_tick_count: "Kernel.global_tick_count",
+  new_entity: "args.state.new_entity",
+  new_entity_strict: "args.state.new_entity_strict",
 };
 
 // The engine's globals (`docs/oss/dragon/runtime.rb` and `args.rb`).
@@ -124,6 +135,18 @@ const attrGtkReader = (
   const ns = ctx.resolver.enclosingNamespace(node);
   if (!ns || ctx.resolver.nearestMethod(ns, name)) return null;
   return hasAttrGtk(ctx, ns) ? chain : null;
+};
+
+/** The methods `attr_gtk` / `attr_dr` gives code at `node`, by name, with what
+ * each one reads. Empty where `self` is not an instance of such a class. */
+export const attrGtkMethods = (
+  ctx: Project,
+  node: Node,
+): [name: string, reads: string][] => {
+  if (selfKind(node) !== "instance") return [];
+  return hasAttrGtk(ctx, ctx.resolver.enclosingNamespace(node))
+    ? Object.entries({ ...ATTR_DR_READERS, ...ATTR_DR_METHODS })
+    : [];
 };
 
 /** The dotted path `receiver` is, from the engine's roots, whether or not the

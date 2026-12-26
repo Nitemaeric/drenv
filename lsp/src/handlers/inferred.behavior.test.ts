@@ -197,3 +197,43 @@ describe("args.state: the class of a field", () => {
     );
   });
 });
+
+describe("attr_gtk and attr_dr: the readers by bare name", () => {
+  const boss = (body: string, head = "attr_gtk", def = "go") =>
+    file(`class Boss\n  ${head}\n  def ${def}\n    ${body}\n  end\nend\n`);
+
+  it("lists them, documented, wherever the class gets them", async () => {
+    for (const head of ["attr_gtk", "attr_dr", "include AttrDR"]) {
+      const s = await boss("‸", head);
+      lists(s, "args", "state", "outputs", "inputs", "gtk", "keyboard");
+      lists(s, "grid", "geometry", "layout", "audio", "events", "tick_count");
+    }
+    const outputs = (await boss("outp‸")).complete().item("outputs");
+    assertEquals(outputs?.detail, "args.outputs");
+    const inherited = await file(
+      "class Base\n  attr_dr\nend\nclass Boss < Base\n  def go\n    sta‸\n  end\nend\n",
+    );
+    lists(inherited, "state");
+  });
+
+  it("not where they do not reach", async () => {
+    for (
+      const s of [
+        await boss("sta‸", "attr_reader :hp"),
+        await boss("sta‸", "attr_gtk", "self.go"),
+        await file("class Boss\n  attr_gtk\nend\nsta‸\n"),
+        await tick("sta‸"),
+      ]
+    ) assert(!s.complete().has("state"), s.text);
+  });
+
+  it("the class's own method and a local come once, as the project's", async () => {
+    const own = (await boss(
+      "sta‸\n  end\n  # Its own.\n  def state",
+    )).complete();
+    assertEquals(own.all("state").length, 1);
+    assertEquals(own.item("state")?.documentation?.value, "Its own.");
+    const local = (await boss("state = 1\n    sta‸")).complete();
+    assertEquals(local.all("state").map((i) => i.kind), [Kind.Variable]);
+  });
+});

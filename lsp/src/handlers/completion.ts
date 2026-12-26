@@ -6,6 +6,7 @@ import {
   selfKind,
   unwrapParens,
 } from "../resolve.ts";
+import { attrGtkMethods } from "../chain.ts";
 import type { Node, Tree } from "../ruby.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
@@ -317,6 +318,16 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       items.push(...methodCompletions(ctx, ns, true) as { label: string }[]);
     }
   }
+  // `outputs`, `state`, … in a class with `attr_gtk`.
+  const known = new Set(items.map((i) => i.label));
+  const readers = (node ? attrGtkMethods(ctx, node) : [])
+    .filter(([name]) => !known.has(name))
+    .map(([label, reads]) => ({
+      label,
+      kind: 2, // Method
+      detail: reads,
+      documentation: { kind: "markdown", value: engineDoc(ctx, reads) },
+    }));
   const modules: unknown[] = [];
   for (const mod of ["Geometry", "Easing"]) {
     if (engine.api.has(mod)) modules.push({ label: mod, kind: 9 }); // Module
@@ -336,12 +347,20 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       : list;
   return ranked([
     { origin: "user", items: meant(items) },
-    { origin: "provided", items: modules },
+    { origin: "provided", items: [...readers, ...modules] },
     {
       origin: "mruby",
       items: meant(mrubyItems(KERNEL_FUNCTIONS, "Kernel", 3)), // Function
     },
   ], typed);
+};
+
+/** The docs of `args.outputs`, the member of `args`. */
+const engineDoc = (ctx: Ctx, path: string): string => {
+  const at = path.lastIndexOf(".");
+  return ctx.engine.api.get(path.slice(0, at))?.find((e) =>
+    e.label === path.slice(at + 1)
+  )?.doc ?? `DragonRuby \`${path}\``;
 };
 
 const KEYWORDS: ReadonlySet<string> = new Set(

@@ -139,7 +139,7 @@ Each of these offers only what every object answers, or lacks the row:
   `ps[0].`.
 - **Engine**: `GTK.` and `DR.` (the docs' recommended form; `args.gtk.` works),
   `args.inputs.keyboard.key_down` (only in a table in `inputs.md`),
-  `args.outputs.sprites.`, `Kernel.tick_count`, bare `outputs` under `attr_gtk`.
+  `args.outputs.sprites.`, `Kernel.tick_count`.
 - **Locals and ivars from an expression**: arithmetic, `map`, a ternary, a
   `[Player, nil]` return.
 - **Core**: ranges, symbols, `Math.`, `'a b'.split.`, `rescue => err` (neither
@@ -353,6 +353,9 @@ Each has behaviour tests in `completion.behavior.test.ts` or
   writes agree on: `nil` counts only alone, `+=` keeps the class, and one write
   of unknown class leaves the field untyped. `$state`, `$outputs` and the other
   globals `runtime.rb` sets are the same chains.
+
+- `outputs`, `state` and the other `AttrDR` methods worked before a dot but were
+  not listed as bare names in a class with `attr_gtk`. They are, documented.
 
 ## Still open
 

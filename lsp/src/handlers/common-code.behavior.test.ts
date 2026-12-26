@@ -564,16 +564,6 @@ describe("common code: empty where Ruby has an answer", () => {
     );
     offers(await file("def go outputs\n  outputs.‸\nend\n"), "sprites");
   });
-  gap("`state` bare under attr_dr", async () =>
-    offers(
-      await file("class Boss\n  attr_dr\n  def go\n    sta‸\n  end\nend\n"),
-      "state",
-    ));
-  gap("`outputs` bare under attr_gtk", async () =>
-    offers(
-      await file("class Boss\n  attr_gtk\n  def go\n    outp‸\n  end\nend\n"),
-      "outputs",
-    ));
   gap("a `module_function` method on its module", async () =>
     offers(
       await file(
