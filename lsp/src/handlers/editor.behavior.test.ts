@@ -1,0 +1,169 @@
+// Hover, signature help, go-to-definition, references and diagnostics on the
+// same line of code a user is looking at: they must agree with completion
+// about what the receiver is. Cursor is `‸` (see ../testing/scenario.ts).
+import { describe, it } from "@std/testing/bdd";
+import { assert, assertEquals } from "@std/assert";
+
+import { ENGINE_VERSION, given, knownGap } from "../testing/scenario.ts";
+
+const GIZMO = `
+  class Gizmo
+    # Spins the gizmo.
+    # @param speed [Integer] turns per tick
+    def spin speed, direction = 1
+    end
+  end
+
+  class Widget
+    # Spins the widget.
+    def spin
+    end
+  end
+`;
+
+// A top-level `tick` holding its state in an ivar: the usual shape of a small
+// DragonRuby game's main.rb.
+const tick = (body: string) => ({
+  "app/gizmo.rb": GIZMO,
+  "app/main.rb": `def tick args\n  @gizmo ||= Gizmo.new\n  ${body}\nend\n`,
+});
+
+describe("one receiver, every feature", () => {
+  const places: Record<string, (call: string) => string> = {
+    "at the top of the method": (call) => call,
+    "inside an `if`": (call) => `if @gizmo.nil?\n    ${call}\n  end`,
+    "inside a block": (call) =>
+      `args.state.items.each do |item|\n    ${call}\n  end`,
+    "inside an `if` not closed yet": (call) =>
+      `if args.state.ready\n    ${call}`,
+  };
+  for (const [name, wrap] of Object.entries(places)) {
+    it(`knows \`@gizmo\` is a Gizmo ${name}`, async () => {
+      const hovering = await given(tick(wrap("@gizmo.sp‸in(3, 1)")));
+      const hover = hovering.hover();
+      assert(hover?.includes("Gizmo#spin"), String(hover));
+      assert(hover?.includes("turns per tick"), String(hover));
+      assert(!hover?.includes("Widget"), "not the other class's spin");
+      assertEquals(hovering.definition(), ["app/gizmo.rb:4"]);
+      assertEquals(hovering.complete().top(1), ["spin"]);
+
+      const calling = await given(tick(wrap("@gizmo.spin(3, ‸)")));
+      const help = calling.signature();
+      assert(help?.label.includes("spin(speed"), String(help?.label));
+      assertEquals(help?.parameter, "direction = 1");
+    });
+  }
+
+  it("lists both classes for a receiver it cannot type, without choosing", async () => {
+    const s = await given({
+      "app/gizmo.rb": GIZMO,
+      "app/main.rb": `
+        def draw thing
+          thing.sp‸in
+        end
+      `,
+    });
+    assertEquals(s.definition().sort(), ["app/gizmo.rb:10", "app/gizmo.rb:4"]);
+    const hover = s.hover() ?? "";
+    assert(hover.includes("Gizmo") && hover.includes("Widget"), hover);
+  });
+
+  it("finds a method's uses across files from its definition", async () => {
+    const s = await given({
+      "app/gizmo.rb": `
+        class Gizmo
+          def sp‸in_up
+          end
+        end
+      `,
+      "app/main.rb": `
+        def tick args
+          @gizmo ||= Gizmo.new
+          @gizmo.spin_up if @gizmo.respond_to?(:spin_up)
+        end
+      `,
+    });
+    assert(s.references().includes("app/main.rb:3"), s.references().join());
+  });
+});
+
+describe("engine calls as the user reads them", () => {
+  it("shows the signature while the arguments are typed", async () => {
+    const s = await given(`
+      def tick args
+        Geometry.distance(‸
+      end
+    `);
+    assertEquals(
+      s.signature()?.label,
+      "Geometry.distance(point_one, point_two)",
+    );
+    assertEquals(s.signature()?.parameter, "point_one");
+    s.type("a, ");
+    assertEquals(s.signature()?.parameter, "point_two");
+  });
+
+  it("warns about a wrong argument count and an unknown method, naming the engine", async () => {
+    const s = await given(`
+      def tick args
+        Geometry.distance(1)
+        Geometry.teleport(1)
+        ‸
+      end
+    `);
+    const messages = s.diagnostics();
+    assertEquals(messages.length, 2, messages.join("; "));
+    assert(messages[0].includes("expects 2"), messages[0]);
+    assert(messages[0].includes("got 1"), messages[0]);
+    assert(messages[1].includes("`teleport` is not a method on Geometry"));
+    assert(messages[1].includes(`DragonRuby ${ENGINE_VERSION}`), messages[1]);
+  });
+
+  it("does not warn about a finished engine call, or a dot with no name yet", async () => {
+    const s = await given(`
+      def tick args
+        Geometry.distance({ x: 1, y: 2 }, { x: 3, y: 4 })
+        ‸
+      end
+    `);
+    assertEquals(s.diagnostics(), []);
+    s.type("Geometry.");
+    assertEquals(s.diagnostics().filter((m) => m.includes("Geometry")), []);
+    s.type("distance");
+    assertEquals(s.diagnostics().filter((m) => m.includes("not a method")), []);
+  });
+
+  // Each key of `Geometry.distance` publishes "`d` is not a method on
+  // Geometry", "`di` is not…" until the name is complete: a warning that
+  // flickers under the word being typed.
+  it(
+    "KNOWN GAP: does not call the start of an engine method's name unknown",
+    knownGap(async () => {
+      const s = await given(`
+        def tick args
+          Geometry.‸
+        end
+      `);
+      s.type("dist", (s, line) => {
+        const unknown = s.diagnostics().filter((m) =>
+          m.includes("not a method")
+        );
+        assertEquals(unknown, [], line);
+      });
+    }),
+  );
+
+  it("says nothing about engine calls with no engine installed", async () => {
+    const s = await given(
+      `
+      def tick args
+        Geometry.teleport(1)
+        ‸
+      end
+    `,
+      { engine: false },
+    );
+    assertEquals(s.diagnostics(), []);
+    assertEquals(s.signature(), null);
+  });
+});

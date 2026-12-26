@@ -1,0 +1,1185 @@
+// Completion as a user meets it: given this Ruby and a cursor (`‸`), when the
+// editor asks for completions, then this is the menu. Nothing here asserts on
+// the server's internal lists; `knownGap` marks what the server gets wrong
+// today (see lsp/TEST_AUDIT.md).
+import { describe, it } from "@std/testing/bdd";
+import { assert, assertEquals, assertFalse } from "@std/assert";
+
+import {
+  given,
+  Kind,
+  knownGap,
+  type Menu,
+  type Scenario,
+} from "../testing/scenario.ts";
+
+// DragonRuby's stock `app/repl.rb`: the function a user was offered after
+// `if @gizmo.nil?`.
+const REPL = `
+  xrepl do
+    def function_with_nil_default_with_local a = nil
+      a
+    end
+  end
+`;
+const GIZMO = `
+  class Gizmo
+    def spin
+    end
+  end
+`;
+const UNRELATED = "function_with_nil_default_with_local";
+
+/** Kernel's receiverless functions: meant bare, never after a dot. */
+const KERNEL_BARE = [
+  "puts",
+  "print",
+  "p",
+  "raise",
+  "format",
+  "sprintf",
+  "loop",
+  "rand",
+  "sleep",
+  "exit",
+];
+
+const noDuplicates = (menu: Menu, where: string) => {
+  const twice = menu.labels.filter((l, i) => menu.labels.indexOf(l) !== i);
+  assertEquals(twice, [], `duplicate rows at ${where}`);
+};
+
+/** After a dot the menu is about the receiver: never a plain function, a
+ * local, a class name or a Kernel function. */
+const onlyMembers = (menu: Menu, where: string) => {
+  assertEquals(
+    menu.items.filter((i) => i.kind !== Kind.Method && i.kind !== Kind.Field)
+      .map((i) => i.label),
+    [],
+    `non-members at ${where}`,
+  );
+  assertFalse(menu.has(UNRELATED), where);
+  noDuplicates(menu, where);
+};
+
+describe("report: an unrelated function offered at `if @gizmo.nil?`", () => {
+  // Where the ivar gets its value, and where the user then types the line.
+  const projects: Record<string, string> = {
+    "assigned in initialize, typed in another method": `
+      class Game
+        def initialize
+          @gizmo = Gizmo.new
+        end
+
+        def tick args
+          ‸
+        end
+      end
+    `,
+    "assigned with ||= in a top-level tick": `
+      def tick args
+        @gizmo ||= Gizmo.new
+        ‸
+      end
+    `,
+    "typed inside a block": `
+      def tick args
+        @gizmo = Gizmo.new
+        args.state.items.each do |item|
+          ‸
+        end
+      end
+    `,
+    "typed above the code that assigns it": `
+      class Game
+        def tick args
+          ‸
+            @gizmo = Gizmo.new
+          end
+          @gizmo.spin
+        end
+      end
+    `,
+    "typed as the last line of the file": `
+      class Game
+        def setup
+          @gizmo = Gizmo.new
+        end
+
+        def tick args
+          ‸`,
+  };
+
+  for (const [name, main] of Object.entries(projects)) {
+    it(`offers the gizmo's methods at every key: ${name}`, async () => {
+      const s = await given({
+        "app/repl.rb": REPL,
+        "app/gizmo.rb": GIZMO,
+        "app/main.rb": main,
+      });
+      const seen: string[] = [];
+      s.type("if @gizmo.nil?", (s, line) => {
+        if (!line.includes(".")) return;
+        seen.push(line.trim());
+        const menu = s.complete();
+        onlyMembers(menu, line);
+        assert(menu.has("spin"), `the gizmo's own method at ${line}`);
+        assert(menu.has("nil?"), `nil? at ${line}`);
+      });
+      assertEquals(seen.length, 5, "`.`, `.n`, `.ni`, `.nil`, `.nil?`");
+      // Once `nil` is typed, an editor filtering by that word leads with it.
+      assertEquals(s.complete().filtered("nil")[0], "nil?");
+    });
+  }
+
+  it("leads with `nil?` from the first letter when the ivar is nil", async () => {
+    const s = await given({
+      "app/repl.rb": REPL,
+      "app/main.rb": `
+        class Game
+          def initialize
+            @gizmo = nil
+          end
+
+          def tick args
+            if @gizmo.‸
+          end
+        end
+      `,
+    });
+    s.type("nil?", (s, line) => {
+      const menu = s.complete();
+      assertEquals(menu.top(1), ["nil?"], line);
+      onlyMembers(menu, line);
+    });
+  });
+
+  it("keeps completing in the body of the `if` before its `end` is typed", async () => {
+    for (
+      const main of [
+        `
+        def tick args
+          @gizmo = Gizmo.new
+          ‸
+        end
+
+        def render args
+        end
+      `,
+        `
+        class Game
+          def tick args
+            @gizmo = Gizmo.new
+            ‸
+          end
+
+          def render args
+          end
+        end
+      `,
+      ]
+    ) {
+      const s = await given({ "app/gizmo.rb": GIZMO, "app/main.rb": main });
+      s.type("if @gizmo.nil?\n  @gizmo.");
+      assertEquals(s.complete().top(2), ["spin", "nil?"], s.text);
+      s.type("sp");
+      assertEquals(s.complete().top(1), ["spin"], s.text);
+    }
+  });
+
+  it("types a top-level ivar inside `if`, `unless`, a block and braces", async () => {
+    // Fixed with these tests: the ivar's type was read from the nearest
+    // `if` body or block only, so it was lost one level down.
+    for (
+      const body of [
+        "if @gizmo.nil?\n    @gizmo.‸\n  end",
+        "unless @gizmo.nil?\n    @gizmo.‸\n  end",
+        "args.state.items.each do |item|\n    @gizmo.‸\n  end",
+        "3.times { @gizmo.‸ }",
+        "if true\n    3.times do\n      @gizmo.‸\n    end\n  end",
+      ]
+    ) {
+      const s = await given({
+        "app/gizmo.rb": GIZMO,
+        "app/main.rb": `def tick args\n  @gizmo = Gizmo.new\n  ${body}\nend\n`,
+      });
+      assertEquals(s.complete().top(2), ["spin", "nil?"], body);
+    }
+  });
+
+  it("does not type a top-level ivar that two methods assign differently", async () => {
+    const s = await given(`
+      def setup
+        @thing = []
+      end
+
+      def tick args
+        @thing = {}
+        @thing.‸
+      end
+    `);
+    // One object, two classes: no certain answer, so no Array-only or
+    // Hash-only method is promised.
+    const menu = s.complete();
+    assertFalse(menu.has("each_slice"));
+    assertFalse(menu.has("each_pair"));
+  });
+
+  // The likely cause of the report. The server answers nothing for a receiver
+  // it cannot type; an editor then falls back to its own word list (VS Code's
+  // word-based suggestions, Zed's and nvim-cmp's buffer words), where `nil`
+  // matches `function_with_nil_default_with_local`. Every Ruby object answers
+  // `nil?`, so the server has a certain answer to give instead.
+  const untyped: Record<string, string> = {
+    "an ivar nothing assigns": `
+      class Game
+        def tick args
+          if @gizmo.nil‸
+        end
+      end
+    `,
+    "a method parameter": `
+      def render gizmo
+        return if gizmo.nil‸
+      end
+    `,
+    "a block parameter": `
+      def tick args
+        args.state.gizmos.each do |gizmo|
+          next if gizmo.nil‸
+        end
+      end
+    `,
+    "args.state.player": `
+      def tick args
+        return if args.state.player.nil‸
+      end
+    `,
+    "the result of an undocumented call": `
+      def tick args
+        gizmo = find_gizmo
+        return if gizmo.nil‸
+      end
+    `,
+    "a chained call on a typed receiver": `
+      def tick args
+        gizmos = []
+        return if gizmos.first.nil‸
+      end
+    `,
+  };
+  for (const [name, main] of Object.entries(untyped)) {
+    it(
+      `KNOWN GAP: offers \`nil?\` on a receiver of unknown type: ${name}`,
+      knownGap(async () => {
+        const s = await given({ "app/repl.rb": REPL, "app/main.rb": main });
+        const menu = s.complete();
+        assertEquals(menu.top(1), ["nil?"]);
+        onlyMembers(menu, name);
+      }),
+    );
+  }
+
+  it("answers an unknown receiver with nothing rather than unrelated names", async () => {
+    // What holds today, and must keep holding whatever fills the gap above.
+    for (const [name, main] of Object.entries(untyped)) {
+      const s = await given({ "app/repl.rb": REPL, "app/main.rb": main });
+      onlyMembers(s.complete(), name);
+    }
+  });
+
+  // The other way to meet that function on this line: the menu while `if`
+  // itself is typed. `i` then `f` are a subsequence of `functIon…deFault`, and
+  // the project's fuzzy matches rank first.
+  it(
+    "KNOWN GAP: typing the keyword `if` does not lead with a fuzzy-matched function",
+    knownGap(async () => {
+      const s = await given({
+        "app/repl.rb": REPL,
+        "app/main.rb": `
+          class Game
+            def tick args
+              if‸
+            end
+          end
+        `,
+      });
+      assert(s.complete().top(1)[0] !== UNRELATED);
+    }),
+  );
+
+  it("offers the project's names again once the predicate is finished", async () => {
+    const s = await given({
+      "app/repl.rb": REPL,
+      "app/gizmo.rb": GIZMO,
+      "app/main.rb": `
+        class Game
+          def tick args
+            @gizmo = Gizmo.new
+            if @gizmo.nil? ‸
+          end
+        end
+      `,
+    });
+    // A new expression starts: the bare list, where the function is a fair
+    // candidate, in the project's group and never above an exact local.
+    const menu = s.complete();
+    assert(menu.has(UNRELATED));
+    assert(menu.has("args"));
+    assert(menu.ranks(UNRELATED, "puts"));
+  });
+});
+
+describe("completion while typing a method name", () => {
+  const source = `
+    class Gizmo
+      def spin
+      end
+
+      def spin_up
+      end
+
+      def respin
+      end
+    end
+
+    def tick args
+      gizmo = Gizmo.new
+      gizmo.‸
+    end
+  `;
+
+  it("narrows to the best match key by key, and widens again on backspace", async () => {
+    const s = await given(source);
+    assertEquals(s.complete().top(3), ["spin", "spin_up", "respin"]);
+    s.type("spi", (s, line) => {
+      assertEquals(s.complete().top(3), ["spin", "spin_up", "respin"], line);
+    });
+    s.type("n_");
+    assertEquals(s.complete().top(1), ["spin_up"]);
+    s.backspace(1);
+    assertEquals(s.complete().top(2), ["spin", "spin_up"]);
+    s.backspace(4);
+    assertEquals(s.typed.trim(), "gizmo.");
+    assertEquals(s.complete().top(3), ["spin", "spin_up", "respin"]);
+  });
+
+  it("keeps the same menu when the cursor is moved back into a finished name", async () => {
+    const s = await given(`
+      class Gizmo
+        def spin
+        end
+      end
+
+      def tick args
+        gizmo = Gizmo.new
+        gizmo.sp‸in
+      end
+    `);
+    assertEquals(s.complete().top(1), ["spin"]);
+    onlyMembers(s.complete(), "mid-word");
+  });
+
+  it("ranks the exact predicate first on core receivers", async () => {
+    const cases: [string, string, string][] = [
+      ['name = "bob"', "name.nil?", "nil?"],
+      ['name = "bob"', "name.nil", "nil?"],
+      ['name = "bob"', "name.is_a", "is_a?"],
+      ['name = "bob"', "name.respond", "respond_to?"],
+      ["items = []", "items.is_a?", "is_a?"],
+      ["items = []", "items.empty", "empty?"],
+      ["count = 3", "count.zero", "zero?"],
+      ["count = 3", "count.kind_of", "kind_of?"],
+      ["table = {}", "table.key", "key?"],
+    ];
+    for (const [setup, typed, first] of cases) {
+      const s = await given(`
+        def tick args
+          ${setup}
+          if ${typed}‸
+        end
+      `);
+      assertEquals(s.complete().top(1), [first], typed);
+    }
+  });
+
+  it("lists a core class's own methods before every object's", async () => {
+    const s = await given(`
+      def tick args
+        items = []
+        items.‸
+      end
+    `);
+    const menu = s.complete();
+    assert(menu.ranks("each", "nil?"));
+    assert(menu.ranks("reject_nil", "nil?"), "DragonRuby's Array extension");
+    assert(menu.ranks("map", "instance_variables"));
+    onlyMembers(menu, "items.");
+  });
+
+  it("offers a hash's keys first, then Hash's methods", async () => {
+    const s = await given(`
+      def tick args
+        player = { hp: 3, name: "bob" }
+        player.‸
+      end
+    `);
+    assertEquals(s.complete().top(2), ["hp", "name"]);
+    assert(s.complete().ranks("name", "keys"));
+    s.type("n");
+    assertEquals(s.complete().top(1), ["name"]);
+    assert(s.complete().ranks("name", "nil?"));
+  });
+
+  it("follows the nearest assignment above the cursor", async () => {
+    const s = await given(`
+      def tick args
+        value = "text"
+        value.‸
+        value = 3
+      end
+    `);
+    assert(s.complete().has("upcase"));
+    assertFalse(s.complete().has("times"));
+  });
+
+  it("never repeats a row, whatever the receiver", async () => {
+    const lines = [
+      "items = []\n  items.‸",
+      "table = {}\n  table.‸",
+      'name = "x"\n  name.‸',
+      "count = 1\n  count.‸",
+      "nothing = nil\n  nothing.‸",
+      "gizmo = Gizmo.new\n  gizmo.‸",
+      "Gizmo.‸",
+      "Geometry.‸",
+      "args.‸",
+      "args.outputs.‸",
+      "‸",
+    ];
+    for (const line of lines) {
+      const s = await given({
+        "app/gizmo.rb": GIZMO,
+        "app/main.rb": `def tick args\n  ${line}\nend\n`,
+      });
+      const menu = s.complete();
+      assert(!menu.isEmpty, line);
+      noDuplicates(menu, line);
+    }
+  });
+});
+
+describe("completion: the project's definitions shadow built-ins", () => {
+  it("shows the project's `nil?` and `to_s` once, as the project's", async () => {
+    const s = await given(`
+      class Player
+        # True when the player has left.
+        def nil?
+          false
+        end
+
+        def to_s
+          "player"
+        end
+      end
+
+      def tick args
+        player = Player.new
+        player.‸
+      end
+    `);
+    const menu = s.complete();
+    assertEquals(menu.top(2), ["nil?", "to_s"]);
+    for (const name of ["nil?", "to_s"]) {
+      assertEquals(menu.all(name).length, 1, name);
+      assertFalse(menu.mruby.includes(name), `${name} is the project's`);
+    }
+    assert(
+      menu.item("nil?")?.documentation?.value.includes("has left"),
+      "the project's doc comment, not mruby's",
+    );
+    assert(menu.ranks("to_s", "is_a?"));
+  });
+
+  it("shows a class's own `new` and `name` once, above Class's", async () => {
+    const s = await given(`
+      class Player
+        def self.new(*args)
+        end
+
+        def self.name
+        end
+      end
+
+      def tick args
+        Player.‸
+      end
+    `);
+    const menu = s.complete();
+    assertEquals(menu.top(2), ["new", "name"]);
+    assertEquals(menu.all("new").length, 1);
+    assertEquals(menu.all("name").length, 1);
+    assertFalse(menu.mruby.includes("new"));
+  });
+
+  it("keeps the project's `format` over Kernel's on a bare name", async () => {
+    const s = await given(`
+      # Formats a score.
+      def format score
+      end
+
+      def tick args
+        form‸
+      end
+    `);
+    const menu = s.complete();
+    assertEquals(menu.top(1), ["format"]);
+    assertEquals(menu.all("format").length, 1);
+    assertEquals(menu.item("format")?.kind, Kind.Function);
+    assert(menu.item("format")?.documentation?.value.includes("score"));
+  });
+
+  it("offers a local named `p` once, as the local", async () => {
+    const s = await given(`
+      def tick args
+        p = 1
+        p‸
+      end
+    `);
+    const menu = s.complete();
+    assertEquals(menu.top(1), ["p"]);
+    assertEquals(menu.all("p").length, 1);
+    assertEquals(menu.item("p")?.kind, Kind.Variable);
+  });
+
+  it("puts a project method an engine module also has above the engine's", async () => {
+    const s = await given(`
+      module Geometry
+        # The project's own helper.
+        def self.nearest point
+        end
+      end
+
+      def tick args
+        Geometry.‸
+      end
+    `);
+    const menu = s.complete();
+    assertEquals(menu.top(1), ["nearest"]);
+    assert(menu.ranks("nearest", "distance"));
+    assert(menu.ranks("distance", "constants"));
+  });
+
+  it("does not offer a top-level function after `Geometry.` because it shares a name", async () => {
+    const s = await given(`
+      def distance_to_goal a
+      end
+
+      def tick args
+        Geometry.dis‸
+      end
+    `);
+    const menu = s.complete();
+    assertEquals(menu.top(1), ["distance"]);
+    assertFalse(menu.has("distance_to_goal"));
+  });
+});
+
+describe("completion: Kernel functions belong to bare names only", () => {
+  it("offers `puts` for a bare `pu`, after the project's names", async () => {
+    const s = await given(`
+      def pull_lever
+      end
+
+      def tick args
+        pulse = 1
+        pu‸
+      end
+    `);
+    const menu = s.complete();
+    assertEquals(menu.top(2).sort(), ["pull_lever", "pulse"]);
+    assert(menu.ranks("pulse", "puts"));
+    assert(menu.ranks("pull_lever", "puts"));
+    // Among what the project did not write, the match leads.
+    assertEquals(menu.mruby[0], "puts");
+    assert(menu.ranks("puts", "raise"));
+  });
+
+  it("ranks every project name above every Kernel function", async () => {
+    const s = await given(`
+      class Zebra
+      end
+
+      def tick args
+        ra‸
+      end
+    `);
+    const menu = s.complete();
+    assert(menu.ranks("Zebra", "raise"), "even a name that does not match");
+    assert(menu.ranks("args", "raise"));
+    assertEquals(menu.mruby.slice(0, 2).sort(), ["raise", "rand"]);
+  });
+
+  const receivers: Record<string, string> = {
+    "an Array local": "items = []\n  items.‸",
+    "a String literal": '"text".‸',
+    "a number": "count = 3\n  count.‸",
+    "nil": "nothing = nil\n  nothing.‸",
+    "a project object": "gizmo = Gizmo.new\n  gizmo.‸",
+    "a project class": "Gizmo.‸",
+    "an engine module": "Geometry.‸",
+    "args": "args.‸",
+    "args.outputs": "args.outputs.‸",
+    "self": "self.‸",
+  };
+  for (const [name, line] of Object.entries(receivers)) {
+    it(`offers no Kernel function after a dot on ${name}`, async () => {
+      const s = await given({
+        "app/gizmo.rb": GIZMO,
+        "app/main.rb":
+          `class Game\n  def run\n  end\n\n  def tick args\n  ${line}\n  end\nend\n`,
+      });
+      const before = s.complete();
+      assert(!before.isEmpty, name);
+      // Also while one of their names is being typed.
+      for (const word of ["", "p", "pu", "puts", "ra", "raise", "fo"]) {
+        s.type(word);
+        const menu = s.complete();
+        for (const fn of KERNEL_BARE) {
+          assertFalse(menu.has(fn), `${fn} @${word}`);
+        }
+        onlyMembers(menu, `${name} + ${word}`);
+        s.backspace(word.length);
+      }
+    });
+  }
+
+  it("still offers every object's own methods after that dot", async () => {
+    const s = await given(`
+      def tick args
+        count = 3
+        count.‸
+      end
+    `);
+    const menu = s.complete();
+    for (const name of ["nil?", "is_a?", "respond_to?", "freeze", "tap"]) {
+      assert(menu.has(name), name);
+    }
+  });
+
+  it("offers nothing inside a string", async () => {
+    const s = await given(`
+      def tick args
+        message = "pu‸"
+      end
+    `);
+    assert(s.complete().isEmpty);
+  });
+
+  it("offers code completions inside a string's interpolation", async () => {
+    const s = await given(`
+      def tick args
+        items = []
+        puts "count: #{items.‸}"
+      end
+    `);
+    assert(s.complete().has("length"));
+  });
+
+  it(
+    "KNOWN GAP: offers nothing while a comment is typed",
+    knownGap(async () => {
+      const s = await given(`
+        def tick args
+          # pu‸
+        end
+      `);
+      assert(s.complete().isEmpty, "a comment is not code");
+    }),
+  );
+
+  it("offers nothing in the middle of a comment", async () => {
+    const s = await given(`
+      def tick args
+        # pu‸ts the score
+      end
+    `);
+    assert(s.complete().isEmpty);
+  });
+});
+
+describe("completion on engine receivers", () => {
+  it("lists what `args.` holds first, then what every object answers", async () => {
+    const s = await given(`
+      def tick args
+        args.‸
+      end
+    `);
+    const menu = s.complete();
+    assertEquals(menu.top(3).sort(), ["inputs", "outputs", "state"]);
+    assert(menu.ranks("state", "nil?"));
+    assertFalse(menu.has("new"), "args is an object, not a class");
+    s.type("out");
+    assertEquals(s.complete().top(1), ["outputs"]);
+  });
+
+  const spellings: Record<string, string> = {
+    "args.outputs.": `
+      def tick args
+        args.outputs.‸
+      end
+    `,
+    "$args.outputs.": `
+      def render
+        $args.outputs.‸
+      end
+    `,
+    "outputs. under attr_gtk": `
+      class Game
+        attr_gtk
+
+        def tick
+          outputs.‸
+        end
+      end
+    `,
+    "a dot on the next line": `
+      def tick args
+        args.outputs
+          .‸
+      end
+    `,
+    "inside an unclosed call": `
+      def tick args
+        draw(args.outputs.‸
+      end
+    `,
+    "as the last characters of the file": `
+      def tick args
+        args.outputs.‸`,
+    "above a line that uses it": `
+      def tick args
+        args.outputs.‸
+        args.outputs.labels << { x: 1, y: 2, text: "hi" }
+      end
+    `,
+  };
+  for (const [name, source] of Object.entries(spellings)) {
+    it(`lists the outputs for ${name}`, async () => {
+      const s = await given(source);
+      const menu = s.complete();
+      assertEquals(menu.top(3), ["solids", "sprites", "labels"]);
+      assert(menu.ranks("labels", "nil?"));
+      onlyMembers(menu, name);
+      s.type("spr");
+      assertEquals(s.complete().top(1), ["sprites"], name);
+      s.type("ites");
+      assertEquals(s.complete().top(1), ["sprites"], name);
+    });
+  }
+
+  it("ranks an object method's exact name above engine members that do not match", async () => {
+    const s = await given(`
+      def tick args
+        return if args.outputs.nil‸
+      end
+    `);
+    assertEquals(s.complete().top(1), ["nil?"]);
+  });
+
+  it("reaches nested engine receivers", async () => {
+    const s = await given(`
+      def tick args
+        args.inputs.mouse.cl‸
+      end
+    `);
+    assertEquals(s.complete().top(1), ["click"]);
+  });
+
+  it("gives an engine module its functions, then a module's methods", async () => {
+    const s = await given(`
+      def tick args
+        Geometry.‸
+      end
+    `);
+    const menu = s.complete();
+    assertEquals(menu.top(2), ["distance", "intersect_rect?"]);
+    assertEquals(
+      menu.item("distance")?.detail,
+      "distance(point_one, point_two)",
+    );
+    assert(menu.has("constants"));
+    assert(menu.has("nil?"));
+    assertFalse(menu.has("new"), "a module cannot be instantiated");
+    s.type("inter");
+    assertEquals(s.complete().top(1), ["intersect_rect?"]);
+  });
+
+  it("offers the engine module's name on a bare prefix", async () => {
+    const s = await given(`
+      def tick args
+        Geo‸
+      end
+    `);
+    assertEquals(s.complete().item("Geometry")?.kind, Kind.Module);
+    assert(s.complete().ranks("Geometry", "puts"), "the match leads");
+  });
+
+  it("stays quiet, not wrong, with no engine installed", async () => {
+    const s = await given(
+      `
+      def tick args
+        items = []
+        args.outputs.‸
+      end
+    `,
+      { engine: false },
+    );
+    onlyMembers(s.complete(), "args.outputs. without an engine");
+    // Core classes need no engine.
+    s.backspace("args.outputs.".length).type("items.");
+    assert(s.complete().has("each"));
+    assert(s.complete().has("nil?"));
+  });
+
+  it(
+    "KNOWN GAP: follows a local that holds an engine receiver",
+    knownGap(async () => {
+      const s = await given(`
+        def tick args
+          outputs = args.outputs
+          outputs.‸
+        end
+      `);
+      assertEquals(s.complete().top(3), ["solids", "sprites", "labels"]);
+    }),
+  );
+});
+
+describe("completion on class and module receivers", () => {
+  const project = `
+    module Game
+      MAX_PLAYERS = 4
+
+      class Player
+        def self.build
+        end
+
+        def hp
+        end
+      end
+    end
+
+    module Tools
+      def self.hammer
+      end
+
+      def saw
+      end
+    end
+  `;
+  const at = (line: string): Promise<Scenario> =>
+    given({
+      "app/game.rb": project,
+      "app/main.rb": `def tick args\n  ${line}\nend\n`,
+    });
+
+  it("gives a class its class methods, then Class's, never instance methods", async () => {
+    const s = await at("Game::Player.‸");
+    const menu = s.complete();
+    assertEquals(menu.top(2), ["build", "new"]);
+    for (const name of ["allocate", "superclass", "name", "ancestors"]) {
+      assert(menu.has(name), name);
+    }
+    assert(menu.has("nil?"), "a class is an object too");
+    assertFalse(menu.has("hp"), "an instance method");
+    assertFalse(menu.has("module_function"), "a module's, not a class's");
+    onlyMembers(menu, "Game::Player.");
+  });
+
+  it("leads with `new` as it is typed", async () => {
+    const s = await at("Game::Player.‸");
+    s.type("ne", (s, line) => {
+      // The class's own `build` stays first; an editor filters it away.
+      assertEquals(s.complete().filtered(line.split(".").pop()!)[0], "new");
+    });
+    s.type("w");
+    assertEquals(s.complete().filtered("new")[0], "new");
+  });
+
+  it("gives the new object the class's instance methods", async () => {
+    const s = await at("Game::Player.new.‸");
+    const menu = s.complete();
+    assertEquals(menu.top(1), ["hp"]);
+    assertFalse(menu.has("build"), "a class method");
+    assertFalse(menu.has("new"));
+    assertFalse(menu.has("superclass"));
+  });
+
+  it("gives a module its module functions and no `new`", async () => {
+    const s = await at("Tools.‸");
+    const menu = s.complete();
+    assertEquals(menu.top(1), ["hammer"]);
+    assert(menu.has("module_function"));
+    assert(menu.has("constants"));
+    assertFalse(menu.has("new"));
+    assertFalse(menu.has("superclass"));
+    assertFalse(menu.has("saw"), "an instance method of the module");
+  });
+
+  it("offers the project's classes inside `is_a?(…)`", async () => {
+    for (const line of ["if thing.is_a?(Ga‸)", "if thing.is_a? Ga‸"]) {
+      const s = await at(line);
+      assertEquals(s.complete().top(1), ["Game"], line);
+      assert(s.complete().ranks("Tools", "puts"), line);
+    }
+  });
+
+  it("completes the receiver again after `is_a?(…) &&`, `||` and a ternary", async () => {
+    for (
+      const line of [
+        "if player.is_a?(Game::Player) && player.‸",
+        "return if player.nil? || player.‸",
+        "hp = player.nil? ? 0 : player.‸",
+        "return unless player.respond_to?(:hp) and player.‸",
+        "puts(!player.‸)",
+      ]
+    ) {
+      const s = await at(`player = Game::Player.new\n  ${line}`);
+      assertEquals(s.complete().top(2), ["hp", "nil?"], line);
+      onlyMembers(s.complete(), line);
+    }
+  });
+
+  it("offers inherited and mixed-in methods, nearest first by match", async () => {
+    const s = await given(`
+      module Movable
+        def move_to x, y
+        end
+      end
+
+      class Actor
+        def update
+        end
+      end
+
+      class Enemy < Actor
+        include Movable
+        attr_accessor :hp
+
+        def attack
+        end
+      end
+
+      def tick args
+        enemy = Enemy.new
+        enemy.‸
+      end
+    `);
+    const menu = s.complete();
+    for (const name of ["attack", "hp", "hp=", "move_to", "update"]) {
+      assert(menu.ranks(name, "nil?"), name);
+    }
+    s.type("up");
+    assertEquals(s.complete().top(1), ["update"]);
+  });
+
+  it("offers only what a bare call can reach from inside a method", async () => {
+    const s = await given(`
+      class Player
+        def hp
+        end
+
+        def tick
+          h‸
+        end
+      end
+
+      class Enemy
+        def hide
+        end
+      end
+
+      def helper
+      end
+    `);
+    const menu = s.complete();
+    assert(menu.has("hp"), "a method on self");
+    assert(menu.has("helper"), "a top-level function");
+    assertFalse(menu.has("hide"), "another class's method");
+  });
+
+  it(
+    "KNOWN GAP: does not offer the private `initialize` after `.new.`",
+    knownGap(async () => {
+      const s = await given(`
+        class Player
+          def initialize name
+          end
+
+          def hp
+          end
+        end
+
+        def tick args
+          Player.new("bob").‸
+        end
+      `);
+      assertFalse(s.complete().has("initialize"));
+    }),
+  );
+
+  it(
+    "KNOWN GAP: offers a class's own class methods on the last line of its body",
+    knownGap(async () => {
+      const s = await given(`
+        class Player
+          def self.register kind
+          end
+
+          reg‸
+        end
+      `);
+      assertEquals(s.complete().top(1), ["register"]);
+    }),
+  );
+
+  it("offers a class's own class methods in the middle of its body", async () => {
+    const s = await given(`
+      class Player
+        def self.register kind
+        end
+
+        reg‸
+
+        def hp
+        end
+      end
+    `);
+    assertEquals(s.complete().top(1), ["register"]);
+  });
+
+  it(
+    "KNOWN GAP: offers only a namespace's constants after `Game::`",
+    knownGap(async () => {
+      const s = await at("Game::‸");
+      const menu = s.complete();
+      assertEquals(menu.labels.sort(), ["MAX_PLAYERS", "Player"]);
+    }),
+  );
+
+  it(
+    "KNOWN GAP: gives a core class `new` after `String.`",
+    knownGap(async () => {
+      const s = await at("String.‸");
+      assert(s.complete().has("new"));
+    }),
+  );
+});
+
+describe("completion in code that does not parse yet", () => {
+  const PLAYER = `
+    class Player
+      def hp
+      end
+    end
+  `;
+  const broken: Record<string, string> = {
+    "the method's `end` is missing": `
+      class Game
+        def tick
+          player = Player.new
+          player.‸
+
+        def render
+        end
+      end
+    `,
+    "a string above is unclosed": `
+      def tick args
+        player = Player.new
+        title = "oops
+        player.‸
+      end
+    `,
+    "a later method has an open parameter list": `
+      def tick args
+        player = Player.new
+        player.‸
+        draw player
+      end
+
+      def broken(
+    `,
+    "an earlier method ends in a dangling dot": `
+      def helper thing
+        thing.
+
+      def tick args
+        player = Player.new
+        player.‸
+      end
+    `,
+    "the dot is inside an unclosed array": `
+      def tick args
+        player = Player.new
+        stats = [player.‸
+      end
+    `,
+    "the dot is in an `if` with no `end`": `
+      def tick args
+        player = Player.new
+        if player.‸
+      end
+    `,
+    "the file ends at the dot": `
+      def tick args
+        player = Player.new
+        player.‸`,
+  };
+  for (const [name, main] of Object.entries(broken)) {
+    it(`still completes the receiver when ${name}`, async () => {
+      const s = await given({ "app/player.rb": PLAYER, "app/main.rb": main });
+      assertEquals(s.complete().top(2), ["hp", "nil?"]);
+      onlyMembers(s.complete(), name);
+      s.type("h");
+      assertEquals(s.complete().top(1), ["hp"]);
+    });
+  }
+
+  it("answers a cursor beyond the text it holds without failing", async () => {
+    // A completion request can outrun the edit it follows.
+    const s = await given({
+      "app/repl.rb": REPL,
+      "app/main.rb": `
+        class Game
+          def tick args
+            if @gizmo‸
+          end
+        end
+      `,
+    });
+    s.at({ line: s.pos.line, character: s.pos.character + 5 });
+    assertFalse(s.complete().has(UNRELATED));
+    s.at({ line: 999, character: 0 });
+    s.complete();
+  });
+
+  it("recovers when a half-typed line is deleted again", async () => {
+    const s = await given({
+      "app/player.rb": PLAYER,
+      "app/main.rb": `
+        def tick args
+          player = Player.new
+          ‸
+        end
+      `,
+    });
+    s.type("if player.");
+    assertEquals(s.complete().top(1), ["hp"]);
+    s.backspace("if player.".length);
+    assert(s.complete().has("player"), "the bare list, with the local");
+    s.type("player.h");
+    assertEquals(s.complete().top(1), ["hp"]);
+  });
+});
