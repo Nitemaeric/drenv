@@ -7,7 +7,7 @@ import {
   unwrapParens,
 } from "../resolve.ts";
 import type { Node, Tree } from "../ruby.ts";
-import type { Pos } from "../types.ts";
+import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
 import {
   engineChain,
@@ -120,7 +120,10 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     ], typed);
   }
 
-  const cls = engine.literalClass(prefix);
+  // The `}` of `map { … }.` and `->(x) { … }.` ends a block, not a hash.
+  const cls = recv?.type === "call" || recv?.type === "lambda"
+    ? null
+    : engine.literalClass(prefix);
   if (cls) {
     return ranked([
       { origin: "provided", items: completeCore(cls) },
@@ -238,9 +241,10 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // Class methods, the eigenclass, and the class body call singleton methods.
   // Instance methods keep the instance list. `class << other` reaches neither.
   const kind = node ? selfKind(node) : "instance";
-  const selfChain = node && kind === "instance"
-    ? new Set(resolver.ancestors(resolver.enclosingNamespace(node)))
-    : new Set<string>();
+  const selfAncestors = node && kind === "instance"
+    ? resolver.ancestors(resolver.enclosingNamespace(node))
+    : [];
+  const selfChain = new Set(selfAncestors);
 
   const items: { label: string; [k: string]: unknown }[] = resolver
     .localsInScope(uri, pos).map((
@@ -263,11 +267,16 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       );
     if (!isConst && !isValue && !reachableMethod) continue;
 
-    const docs = [...new Set(locs.map((l) => l.doc).filter(Boolean))];
-    const documented = locs.find((l) => l.doc);
+    // Only what the name means here: another class's `hp`, or a `Door` in
+    // another namespace, does not document this one.
+    const meant = isConst || isValue
+      ? constantsMeant(ctx, name, locs, node ?? null)
+      : reachableMethods(locs, selfAncestors);
+    const docs = [...new Set(meant.map((l) => l.doc).filter(Boolean))];
+    const documented = meant.find((l) => l.doc);
     items.push({
       label: name,
-      kind: isConst || isValue ? constantKind(locs) : 3, // Function
+      kind: isConst || isValue ? constantKind(meant) : 3, // Function
       ...(docs.length === 1
         ? {
           documentation: {
@@ -320,6 +329,39 @@ const KEYWORDS: ReadonlySet<string> = new Set(
 
 const byLabel = (a: { label: string }, b: { label: string }): number =>
   a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
+
+/** The defs of a method called bare: those of the nearest class in
+ * `ancestors` that documents it (an undocumented override inherits its
+ * parent's comment), else the top-level ones. */
+const reachableMethods = (locs: Def[], ancestors: string[]): Def[] => {
+  const methods = locs.filter((l) => l.kind === "method" && !l.singleton);
+  const owned = ancestors
+    .map((ns) => methods.filter((l) => l.container === ns))
+    .filter((own) => own.length > 0);
+  return owned.find((own) => own.some((l) => l.doc)) ?? owned[0] ??
+    methods.filter((l) => !l.container);
+};
+
+/** The defs of a constant written bare at `node`: those Ruby's lookup finds,
+ * else every one of that name. */
+const constantsMeant = (
+  ctx: Ctx,
+  name: string,
+  locs: Def[],
+  node: Node | null,
+): Def[] => {
+  const constants = locs.filter((l) => l.kind && l.kind !== "method");
+  if (new Set(constants.map((l) => l.container ?? "")).size < 2) {
+    return constants;
+  }
+  const found = ctx.resolver.resolveConst(
+    name,
+    node ? ctx.resolver.lexicalScopes(node) : "",
+  );
+  return found
+    ? constants.filter((l) => (l.container ?? "") === (found.container ?? ""))
+    : constants;
+};
 
 /** The CompletionItemKind of a name the project defines as a constant: Class
  * (also when opened as both), Module or Constant. */

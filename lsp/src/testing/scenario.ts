@@ -161,6 +161,11 @@ const ENGINE_FILES: Record<string, string> = {
   end
 
   class << self
+    def rect_props r
+      rect_props_ffi r
+    end
+
+    alias_method :rect, :rect_props
     alias_method :gap_between, :distance
   end
 end
@@ -267,7 +272,11 @@ Given two rectangles, returns whether they intersect.
 `,
   "docs/api/runtime.md": `# Runtime (\`DR\`)
 
-## Class Methods
+## Top Level Functions
+
+### \`boot\`
+
+This function will be called once when your game boots.
 
 ### \`reset\`
 

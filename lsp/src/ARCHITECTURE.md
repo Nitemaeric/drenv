@@ -207,6 +207,12 @@ of its line by the added closer; LSP clients clamp that.
 on the text it stands for (`syntax error: missing \`)\`` on the code of that
 line) instead of one error across the file.
 
+One valid form is rewritten before all this, and is not a repair: the grammar
+has no rule for `def id = raise "x"`. When the plain tree has an error,
+`parenthesizeEndless` parses the body of each endless method by itself and, when
+it is a whole call without parentheses, puts them in (`raise("x")`, the `(` over
+the space). That text is used only if it has fewer errors.
+
 Two kinds of text parse without error and are still repaired. A line-ending `.`
 / `&.` / `::` before `else` / `elsif` / `ensure` / `rescue` / `when` (`k.else`
 is a call) is blanked when the tree still has no error. And a line-ending dot or

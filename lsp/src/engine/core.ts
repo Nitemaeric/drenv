@@ -318,6 +318,29 @@ export const MODULE_ANSWERS: ReadonlySet<string> = new Set([
   ...OBJECT_METHODS,
 ]);
 
+/** Methods of the engine's modules that are in neither its Ruby source nor its
+ * docs, so the index cannot derive them: diagnostics must not call them
+ * unknown. From `Geometry.methods` and `Easing.methods` of the running
+ * DragonRuby 7.25 engine, less what the index has; `Easing` has none. */
+export const NATIVE_MODULE_METHODS: ReadonlyMap<string, ReadonlySet<string>> =
+  new Map([
+    [
+      "Geometry",
+      new Set([
+        "create_quadtree",
+        "find_all_intersect_rect_quadtree",
+        "find_intersect_rect_quadtree",
+        "quad_tree_bounding_box",
+        "quad_tree_create",
+        "quad_tree_insert_rect",
+        "quadtree_bounding_box",
+        "quadtree_create",
+        "quadtree_insert_rect",
+        "rect_props_ffi",
+      ]),
+    ],
+  ]);
+
 // mruby's own classes and modules, for `String.` and `Kernel.`. Probed in the
 // running DragonRuby 7.25 engine: each constant exists, `.class` is as listed,
 // and `new` is answered except where `no-new` says mruby undefines it

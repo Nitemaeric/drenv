@@ -92,9 +92,10 @@ six project shapes and over the wire. Two ways a user still met it, both fixed:
 A later pass over everyday Ruby and DragonRuby code: does the menu list what the
 receiver answers, and do completion and hover show its documentation? About 200
 cursor positions were asked over stdio against the real 7.25-pro docs, then
-written as `src/handlers/common-code.behavior.test.ts`. Nothing was fixed. The
-65 `KNOWN GAP` tests there are open. The server has no `completionItem/resolve`:
-a row's documentation is what it is sent with.
+written as `src/handlers/common-code.behavior.test.ts`. The wrong answers have
+since been fixed; the 53 `KNOWN GAP` tests there, all of something missing, are
+open. The server has no `completionItem/resolve`: a row's documentation is what
+it is sent with.
 
 **As expected**, completion and docs: YARD and plain comments on project methods
 (the same markdown in the menu, hover and signature help), inherited, mixed-in,
@@ -105,13 +106,18 @@ parameters by bare name.
 
 ### Wrong answers
 
-| Scenario                                 | Shown                                                                                                                          |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `[1].map { … }.`, `5.times { … }.`       | Hash's methods. `literalClass` reads a brace block as a hash literal. `do … end` and `(&:to_s)` chains are untyped instead.    |
-| Hover on `h[:x]`, `h.x`, `{ x: 1 }`      | `Entity#x` of an unrelated project class: the match by name also runs for a symbol, a hash key and a receiver typed as a Hash. |
-| Hover on a word in a string or a comment | The docs of any project method with that name.                                                                                 |
-| Bare `hp` where the class has its own    | The menu row carries the docs of another class's `hp`; an undocumented own method borrows them.                                |
-| `args.gtk.reset`                         | The docs of the `reset` callback. `runtime.md` has two headings of that name and the first wins.                               |
+All fixed after v0.23.2; the tests are in the same file, unmarked.
+
+| Scenario                                 | Was shown                                     | Now                                                                                                                                                                                             |
+| ---------------------------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `[1].map { … }.`, `5.times { … }.`       | Hash's methods                                | What every object answers, for any brace block and `->(x) { … }.`. The result's own class is still missing.                                                                                     |
+| Hover on `h[:x]`, `h.x`, `{ x: 1 }`      | `Entity#x` of an unrelated project class      | Nothing. A symbol or label hovers only where it defines a method (`attr_reader :x`) or names one (`send(:x)`, `&:x`). A core receiver has only its own methods and what the project adds to it. |
+| Hover on a word in a string or a comment | The docs of any project method with that name | Nothing, `#{…}` and a class in a YARD type (`[Weapon]`) aside.                                                                                                                                  |
+| Bare `hp` where the class has its own    | The docs of another class's `hp`              | Its own comment, else the one it inherits. A class name follows Ruby's lookup too.                                                                                                              |
+| `args.gtk.reset`                         | The docs of the `reset` callback              | The method's. The callbacks (`boot`, `did_reset`, …) and class macros of `runtime.md` are no longer listed on `args.gtk.`.                                                                      |
+
+Hover with the cursor just past a word now answers for that word: at the end of
+`@x` it used to show a method `x`.
 
 ### Documentation missing
 
@@ -169,7 +175,7 @@ were asked again over stdio: all equal. No handler threw; completion took 0.3 ms
 | Listed method is described                | 7,622 of 9,388; 848 placeholder, 741 none, 177 cut off          |
 | Hover on a called method shows anything   | 9,188 of 30,475 (30%)                                           |
 | Signature help inside written parentheses | 156 of 3,346; bare calls of project methods 0 of 604            |
-| Error or warning severity                 | 19 in 10 files, all false                                       |
+| Error or warning severity                 | 19 in 10 files, all false; 0 since the fixes                    |
 | Information or hint                       | 117: 85 Array primitives, 17 recursion, 12 bulk append, 3 other |
 
 What the 21,087 missed dots are called on:
@@ -187,11 +193,15 @@ What the 21,087 missed dots are called on:
 | `list[0].`                                                      | 633    |
 | Other                                                           | 727    |
 
-- **False positives.** Checked by running the calls in the 7.25 engine:
-  `Geometry.rect` (11, native, in no doc) and `Geometry.angle_vector` (1, an
-  `alias_method`) are reported as not methods; `Geometry.distance(*points)` and
-  `Geometry.angle(*points)` as given 0 arguments; `def id = raise "…"` as a
-  syntax error (5, one file).
+- **False positives.** All fixed, each checked by running the calls in the 7.25
+  engine, and the sweep repeated: none left, and the 117 informations and hints
+  are unchanged. `Geometry.rect` (11) and `Geometry.angle_vector` (1) are
+  `alias_method`s, now indexed with the original's parameters; ten native
+  methods in no doc or source are listed in `engine/core.ts`.
+  `Geometry.distance(*points)` is reported only when it already has too many
+  arguments (`...` and `**opts` too). `def id = raise "…"` (5, one file) is
+  parsed as `raise("…")`, so the method is indexed; the grammar has no rule for
+  it.
 - **Advice on code that is fine.** `Array` primitives are the documented slower
   form, so those 85 are right but frequent. Recursion is flagged on `heapify`
   and on `rect.map { |r| to_world_space camera, r }`, which are shallow.
@@ -200,9 +210,10 @@ What the 21,087 missed dots are called on:
   GLSL-like helpers (`vec4`) are most of the rest.
 - **`outputs.` with no `attr_dr`.** 721 are an `attr_accessor :outputs` or a
   parameter of that name.
-- **Hover by name alone.** It shows a project method on 885 hash keys (`x:`,
-  `y:`), 210 symbols, 1,052 words in comments and 112 in strings, and on 859
-  calls whose receiver has no type.
+- **Hover by name alone.** It showed a project method on 885 hash keys (`x:`,
+  `y:`), 210 symbols, 1,052 words in comments and 112 in strings: fixed. It
+  still does on calls whose receiver has no type (859), on purpose: it says
+  which class the method is from, and lists them when there are several.
 
 ### To decide
 

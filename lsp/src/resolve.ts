@@ -76,7 +76,7 @@ const nodeClass = (n: Node): string | null =>
 
 /** The core classes a method of `cls` can be reopened on. An Integer and a
  * Float are both "Numeric" here. */
-const coreOwners = (cls: string): string[] =>
+export const coreOwners = (cls: string): string[] =>
   cls === "Numeric"
     ? ["Integer", "Float", "Numeric", "Comparable"]
     : [cls, cls === "String" ? "Comparable" : "Enumerable"];

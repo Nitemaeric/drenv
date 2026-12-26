@@ -9,6 +9,7 @@ import {
   errorWeight,
   type Fix,
   lostHeader,
+  parenthesizeEndless,
   type Repair,
   repairSegment,
   segmentsOf,
@@ -224,13 +225,20 @@ export class Ruby {
    * lists the changes.
    *
    * Any other text is parsed once and kept, errors and all, except a
-   * line-ending dot: it is blanked when that removes an error, and before
+   * line-ending dot (and the grammar's own gap, `#endless`): it is blanked when that removes an error, and before
    * `else` / `when` / `rescue` and the like (`k.else` is a call) when the
    * result is no worse. */
   parseRepaired(text: string): Tree {
-    const plain = this.parse(text);
+    let plain = this.parse(text);
     try {
-      const weight = errorWeight(plain);
+      let weight = errorWeight(plain);
+      if (weight > 0) {
+        const whole = this.#endless(text, weight);
+        if (whole) {
+          plain.delete();
+          ({ text, tree: plain, weight } = whole);
+        }
+      }
       const open = endsInOpenHeredoc(plain);
       const dangling = this.#dangling(text, plain);
       // A tree with no error can still have taken the `def` below as the
@@ -258,6 +266,26 @@ export class Ruby {
       plain.delete();
       throw error;
     }
+  }
+
+  /** The text with the bodies of its endless methods parenthesized, when
+   * that parses with fewer errors. Not a repair: the code is valid. */
+  #endless(
+    text: string,
+    weight: number,
+  ): { text: string; tree: Tree; weight: number } | null {
+    let budget = 2 * text.length + 20_000;
+    const written = parenthesizeEndless(text, (piece) => {
+      if (piece.length > budget) return null;
+      budget -= piece.length;
+      return this.parse(piece);
+    });
+    if (written === null) return null;
+    const tree = this.parse(written);
+    const left = errorWeight(tree);
+    if (left < weight) return { text: written, tree, weight: left };
+    tree.delete();
+    return null;
   }
 
   /** Line-ending `.` / `&.` / `::` that the next code word cannot continue. */

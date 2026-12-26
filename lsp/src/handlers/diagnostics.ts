@@ -1,7 +1,7 @@
 import type { Node } from "../ruby.ts";
 import type { Param } from "../types.ts";
 import { nodeRange } from "../analyze.ts";
-import { MODULE_ANSWERS } from "../engine/core.ts";
+import { MODULE_ANSWERS, NATIVE_MODULE_METHODS } from "../engine/core.ts";
 import { enclosingMethod } from "../resolve.ts";
 import {
   arrayPrimitivesRule,
@@ -148,6 +148,10 @@ const literalSplatHash = (node: Node): Node | null => {
   return inner;
 };
 
+/** `*xs` and `...`: any number of arguments. */
+const isSplat = (node: Node): boolean =>
+  node.type === "splat_argument" || node.type === "forward_argument";
+
 export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return [];
@@ -225,7 +229,11 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
         ctx.engine.api.get(engineName);
       if (known && method && !known.some((e) => e.label === method.text)) {
         // `Geometry.constants`, `Geometry.respond_to?(:x)`: mruby's own.
-        if (!MODULE_ANSWERS.has(method.text) && !stillTyped(method)) {
+        if (
+          !MODULE_ANSWERS.has(method.text) &&
+          !NATIVE_MODULE_METHODS.get(engineName)?.has(method.text) &&
+          !stillTyped(method)
+        ) {
           out.push({
             range: nodeRange(method),
             severity: 2,
@@ -241,17 +249,20 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
         const entry = matches.find((e) => e.singleton) ?? matches[0];
         const argsNode = node.childForFieldName("arguments");
         // Paren-less `Geometry.dot` and `Geometry.dot { }` have no argument
-        // list. A block is not a positional. `*xs` is not one positional
-        // either; `**opts` stays a keyword forwarder and is not counted.
+        // list. A block is not a positional. `*xs` and `...` are any number
+        // of positionals; `**opts` is one where no keyword takes it.
         if (entry?.params) {
           const all: Node[] = [];
           let hashSplat = false;
+          // The call passes at least the arguments counted, perhaps more.
+          let open = false;
           for (let i = 0; i < (argsNode?.namedChildCount ?? 0); i++) {
             const child = argsNode!.namedChild(i)!;
             if (child.type === "block_argument") continue;
             // Keep the splat in the list so a hash after `*xs` is not treated
-            // as argument 1. Arity still ignores it.
-            if (child.type === "splat_argument") {
+            // as argument 1.
+            if (isSplat(child)) {
+              open = true;
               all.push(child);
               continue;
             }
@@ -359,7 +370,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
               positionalParams.slice(0, restAt >= 0 ? restAt : postAt),
             );
             const trailing = take(positionalParams.slice(postAt));
-            const splatAt = seq.findIndex((n) => n.type === "splat_argument");
+            const splatAt = seq.findIndex(isSplat);
             if (splatAt >= 0) {
               const head = seq.slice(0, splatAt);
               for (let i = 0; i < head.length && i < leading.length; i++) {
@@ -367,7 +378,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
               }
               return;
             }
-            const concrete = seq.filter((n) => n.type !== "splat_argument");
+            const concrete = seq;
             if (trailing.length === 0) {
               for (let i = 0; i < concrete.length && i < leading.length; i++) {
                 shapeCheck(concrete[i]!, leading[i]!, `argument ${i + 1}`);
@@ -407,7 +418,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             ).length;
             const hasRest = positionalParams.some((p) => p.kind === "rest");
             const max = hasRest ? Infinity : positionalParams.length;
-            if (count >= required && count <= max) return;
+            if ((open || count >= required) && count <= max) return;
             const expected = hasRest
               ? `at least ${required}`
               : required === positionalParams.length
@@ -418,7 +429,9 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
               severity: 2,
               source: "drenv",
               message: `${engineName}.${method.text} expects ${expected} ` +
-                `positional argument(s) — \`${entry.signature}\` — got ${count}`,
+                `positional argument(s) — \`${entry.signature}\` — got ${
+                  open ? "at least " : ""
+                }${count}`,
             });
           };
 
@@ -427,7 +440,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             // hash-literal values against the parameter's derived shape.
             const pairs = all.filter((c) => c.type === "pair");
             const positionalArgs = all.filter((c) =>
-              c.type !== "pair" && c.type !== "splat_argument"
+              c.type !== "pair" && !isSplat(c)
             );
             const given = new Set<string>();
             let dynamicKw = false;
@@ -485,7 +498,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
           } else {
             // Contiguous trailing pairs collapse into one options hash.
             // A splat is not one positional for the count.
-            const children = all.filter((c) => c.type !== "splat_argument");
+            const children = all.filter((c) => !isSplat(c));
             while (
               children.length > 1 &&
               children[children.length - 1].type === "pair" &&
@@ -494,6 +507,8 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
               children.pop();
             }
             checkPositionals(all);
+            // `rect(**opts)`: with no keyword to take it, it is the last hash.
+            if (hashSplat) open = true;
             arityError(children.length);
           }
         }

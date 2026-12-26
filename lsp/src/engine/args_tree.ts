@@ -28,6 +28,12 @@ const FILE_CHAIN_ROOTS: Record<string, string> = {
   "runtime.md": "args.gtk",
 };
 
+// Sections of those files whose headings are not methods of the chain:
+// `boot`, `tick`, `reset`, … are functions the game defines and the engine
+// calls, and `attr_dr` is written in a class body. (In DragonRuby 7.25
+// `DR.respond_to?(:boot)` is false.)
+const NOT_MEMBERS = new Set(["Top Level Functions", "Class Macros"]);
+
 const CHAIN_ANNOTATION = /\(`(args[^`]*)`\)/;
 
 // A heading whose only backtick is the chain itself: `` `args.inputs.touch` ``.
@@ -212,7 +218,10 @@ export async function buildArgsChains(
     const root = FILE_CHAIN_ROOTS[file];
     let current: string[] = root ? [root] : [];
     if (root) ensure(root);
+    let skipped = 0; // level of the `NOT_MEMBERS` heading we are under
     for (const h of parseHeadings(text)) {
+      if (skipped && h.level > skipped) continue;
+      skipped = root && NOT_MEMBERS.has(h.text) ? h.level : 0;
       const ann = h.text.match(CHAIN_ANNOTATION);
       if (ann) {
         const keys = expandChain(normalize(ann[1]));

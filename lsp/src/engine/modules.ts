@@ -2,7 +2,8 @@
 // (`docs/oss/dragon/*.rb`): every non-underscore `def` — whether `def foo` or
 // `def self.foo`, declared directly in the file's own module — becomes an entry
 // with classified params, a rendered signature, derived duck shapes, and the
-// contiguous `#` comment block above it as its doc. These are the only receivers
+// contiguous `#` comment block above it as its doc. `alias_method :new, :old`
+// and `alias new old` are entries too, with the parameters and doc of `old`. These are the only receivers
 // whose full method surface the engine owns — hence the sole validity receivers.
 
 import { join } from "@std/path";
@@ -34,6 +35,7 @@ export async function buildModule(
 
   const entries: ApiEntry[] = [];
   const moduleStack: string[] = [];
+  const aliases: { label: string; of: string; singleton: boolean }[] = [];
   // Both plain `def foo` (`method`) and `def self.foo` (`singleton_method`)
   // expose the method surface — easing.rb declares every method as
   // `def self.x`, so limiting to `method` would drop the module entirely.
@@ -75,6 +77,13 @@ export async function buildModule(
         });
       }
     }
+    const alias = aliasNames(node);
+    if (
+      alias && !alias.label.startsWith("_") &&
+      moduleStack[moduleStack.length - 1] === target
+    ) {
+      aliases.push({ ...alias, singleton: eigen });
+    }
     for (let i = 0; i < node.namedChildCount; i++) {
       visit(node.namedChild(i)!, eigen);
     }
@@ -87,5 +96,40 @@ export async function buildModule(
     tree.delete();
   }
 
+  // After the walk, in source order: an alias can name an earlier alias.
+  for (const { label, of, singleton } of aliases) {
+    if (entries.some((e) => e.label === label)) continue;
+    const originals = entries.filter((e) => e.label === of);
+    const original = originals.find((e) => !!e.singleton === singleton) ??
+      originals[0];
+    entries.push({
+      label,
+      doc: original?.doc || `Alias of \`${of}\`.`,
+      ...(original?.params
+        ? {
+          params: original.params,
+          signature: renderSignature(label, original.params),
+        }
+        : {}),
+      ...(singleton ? { singleton: true } : {}),
+    });
+  }
+
   return entries;
 }
+
+/** The names in `alias_method :label, :of` or `alias label of`. */
+const aliasNames = (node: Node): { label: string; of: string } | null => {
+  let names: (Node | null)[] = [];
+  if (node.type === "alias") {
+    names = [node.childForFieldName("name"), node.childForFieldName("alias")];
+  } else if (
+    node.type === "call" && !node.childForFieldName("receiver") &&
+    node.childForFieldName("method")?.text === "alias_method"
+  ) {
+    names = node.childForFieldName("arguments")?.namedChildren ?? [];
+    if (names.some((n) => n?.type !== "simple_symbol")) return null;
+  }
+  const [label, of] = names.map((n) => n?.text.replace(/^:/, ""));
+  return label && of ? { label, of } : null;
+};

@@ -92,6 +92,10 @@ Show every method the engine or the project can actually reach.
       (`module Geometry; def self.distance`) hovers as the project's def and
       says it overrides the engine's, as definition and diagnostics already
       treat it. `shipped`
+- [x] A word in a string or comment, a hash key and a symbol are not calls: they
+      show no method that shares the name. `#{…}`, `send(:x)`, `&:x`,
+      `attr_reader :x` and a class in a YARD type still hover. A method on an
+      array, hash, string or number is never one of a project class. `shipped`
 - [x] Hover works in buffers that are not files (`untitled:`, `git:`): "defined
       in" names the buffer's path. `shipped`
 - [x] Leading comments rendered as markdown, with RDoc `+code+`. `shipped`

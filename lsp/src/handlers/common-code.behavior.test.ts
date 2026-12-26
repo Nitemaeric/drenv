@@ -1,6 +1,6 @@
 // Everyday Ruby and DragonRuby: does the menu list what the receiver answers,
 // and do completion and hover show its documentation? The working half is
-// plain tests. What is wrong or missing is a KNOWN GAP, one claim each, listed
+// plain tests. What is missing is a KNOWN GAP, one claim each, listed
 // in lsp/TEST_AUDIT.md under "Common code: completion and documentation".
 import { describe, it } from "@std/testing/bdd";
 import {
@@ -220,38 +220,148 @@ describe("common code: what is documented", () => {
   });
 });
 
-describe("common code: wrong answers", () => {
-  gap("`[1].map { |x| x }.` is not a Hash", async () => {
+describe("common code: no answer rather than a wrong one", () => {
+  it("`[1].map { |x| x }.` is not a Hash", async () => {
     assertFalse(
       (await tick("[1].map { |x| x }.‸")).complete().has("each_pair"),
     );
   });
-  gap("`h[:x]` hovers nothing of an unrelated class's `x`", async () => {
+  it("no brace block is a Hash, whatever the call", async () => {
+    for (
+      const body of [
+        "5.times { |i| i }.‸",
+        "[1].map { |x| x }.sel‸",
+        "z = [3].select { |x| x }.‸",
+        "loop { break }.‸",
+        "->(x) { x }.‸",
+        "[1].each_slice(2) { |x| x }&.‸",
+      ]
+    ) {
+      const menu = (await tick(body)).complete();
+      assertFalse(menu.has("each_pair"), body);
+      assert(menu.has("nil?"), body);
+    }
+  });
+  it("a hash literal still is one", async () => {
+    for (
+      const body of ["{ a: 1 }.‸", "z = { a: 1 }.‸", "return { a: 1 }.‸"]
+    ) assert((await tick(body)).complete().has("each_pair"), body);
+  });
+  it("`h[:x]` hovers nothing of an unrelated class's `x`", async () => {
     assertFalse(
       (await tick("h = { x: 1 }\nh[:‸x]")).hover()?.includes("Entity#x"),
     );
   });
-  gap("`h.x` on a hash is not `Entity#x`", async () => {
+  it("`h.x` on a hash is not `Entity#x`", async () => {
     assertFalse(
       (await tick("h = { x: 1 }\nh.‸x")).hover()?.includes("Entity#x"),
     );
   });
-  gap("the key in `{ x: 1 }` is not `Entity#x`", async () => {
+  it("the key in `{ x: 1 }` is not `Entity#x`", async () => {
     assertFalse((await tick("h = { ‸x: 1 }")).hover()?.includes("Entity#x"));
   });
-  gap("a word in a string is not a method", async () => {
+  it("a word in a string is not a method", async () => {
     assertEquals((await tick("puts 'the equ‸ip'")).hover(), null);
   });
-  gap("a word in a comment is not a method", async () => {
+  it("a word in a comment is not a method", async () => {
     assertEquals((await tick("# the equ‸ip")).hover(), null);
   });
-  gap("a bare name is not documented by another class's method", async () => {
+  it("nor with the cursor just past the word", async () => {
+    for (
+      const body of [
+        "h = { x‸: 1 }",
+        "h = { x: 1 }\nh[:x‸]",
+        "h = { x: 1 }\nh.x‸",
+        "puts 'the equip‸'",
+      ]
+    ) assertEquals((await tick(body)).hover(), null, body);
+  });
+  it("no other text, symbol or label is a method", async () => {
+    for (
+      const body of [
+        'puts "the equ‸ip"',
+        "z = <<~T\n  the equ‸ip\nT",
+        "z = %w[equ‸ip]",
+        "z = %i[equ‸ip]",
+        "z = /equ‸ip/",
+        "z = :equ‸ip",
+        'z = :"equ‸ip"',
+        "z = { :equ‸ip => 1 }",
+        "z = { 'equ‸ip' => 1 }",
+        "go(equ‸ip: 1)",
+        "z = 1 # equ‸ip",
+        "=begin\nequ‸ip\n=end",
+      ]
+    ) assertEquals((await tick(body)).hover(), null, body);
+  });
+  it("code in a string, and symbols that name a method, still hover", async () => {
+    for (
+      const body of [
+        'pl = Player.new 1\nputs "at #{pl.equ‸ip 1}"',
+        "pl = Player.new 1\npl.send :equ‸ip, 1",
+        "pl = Player.new 1\npl.respond_to?(:equ‸ip)",
+        "[Player.new(1)].each(&:equ‸ip)",
+      ]
+    ) assertStringIncludes((await tick(body)).hover() ?? "", "Player#equip");
+    const s = await file(
+      "class Boss\n  # Its rage.\n  attr_reader :ra‸ge\nend\n",
+    );
+    assertStringIncludes(s.hover() ?? "", "Its rage.");
+  });
+  it("a class in a YARD type still hovers", async () => {
+    const s = await file("# @param w [Wea‸pon] it\ndef go w\nend\n");
+    assertStringIncludes(s.hover() ?? "", "Weapon");
+  });
+  it("a method the project adds to Hash is that one", async () => {
+    const s = await given({
+      "app/game.rb": GAME,
+      "app/main.rb":
+        "class Hash\n  # Left edge.\n  def x\n  end\nend\nh = { a: 1 }\nh.‸x\n",
+    });
+    assertStringIncludes(s.hover() ?? "", "**Hash#x**");
+    assertStringIncludes(s.hover() ?? "", "Left edge.");
+  });
+  it("a local that starts as nil keeps its answer", async () => {
+    assertStringIncludes(
+      (await tick("pl = nil\npl.equ‸ip 1")).hover() ?? "",
+      "Player#equip",
+    );
+  });
+  it("a bare name is not documented by another class's method", async () => {
     const s = await file(
       "class Boss\n  attr_reader :hp\n  def go\n    h‸\n  end\nend\n",
     );
     assertEquals(doc(s.complete().item("hp")), "");
   });
-  gap("`args.gtk.reset` documents the call, not the callback", async () => {
+  it("a bare name has its own comment, or the one it inherits", async () => {
+    const own = await file(
+      "class Boss\n  # Its own.\n  attr_reader :hp\n  def go\n    h‸\n  end\nend\n",
+    );
+    assertEquals(doc(own.complete().item("hp")), "Its own.");
+    const kid = await file(
+      "class Boss < Entity\n  def rect\n  end\n  def go\n    rec‸\n  end\nend\n",
+    );
+    assertStringIncludes(
+      doc(kid.complete().item("rect")),
+      "The box used for collisions",
+    );
+  });
+  it("a bare class is the one Ruby finds, with its comment", async () => {
+    const s = await file(
+      "module Ui\n  # Swings a door.\n  class Door\n  end\nend\nmodule Game\n  class Door\n  end\n  def go\n    Doo‸\n  end\nend\n",
+    );
+    assertEquals(doc(s.complete().item("Door")), "");
+  });
+  it("functions the game defines are not methods of `args.gtk`", async () => {
+    const s = await given({
+      "app/main.rb": "def tick args\n  args.gtk.‸\nend\n",
+    });
+    const menu = s.complete();
+    assert(menu.has("write_file"));
+    assert(menu.has("reset"));
+    assertFalse(menu.has("boot"));
+  });
+  it("`args.gtk.reset` documents the call, not the callback", async () => {
     assertStringIncludes(
       (await tick("args.gtk.res‸et")).hover()!,
       "Resets DragonRuby's internal state.",
@@ -286,22 +396,96 @@ describe("common code: diagnostics", () => {
     `);
     assertEquals(s.diagnostics(), []);
   });
-  gap("a splat fills `Geometry.distance(*points)`", async () => {
+  it("a splat fills `Geometry.distance(*points)`", async () => {
     const s = await tick(
       "points = args.state.ends\nGeometry.distance(*points)‸",
     );
     assertEquals(s.diagnostics(), []);
   });
-  gap("a method the engine defines with alias_method exists", async () => {
+  it("splats and forwarding hide a count, but not one already too high", async () => {
+    for (
+      const call of [
+        "distance(1, *points)",
+        "distance(*points, 1)",
+        "distance(*points, *points)",
+        "distance(1, **points)",
+      ]
+    ) {
+      const s = await tick(`points = args.state.ends\nGeometry.${call}‸`);
+      assertEquals(s.diagnostics(), [], call);
+    }
+    const forwarded = await file(
+      "def far(...)\n  Geometry.distance(...)‸\nend\n",
+    );
+    assertEquals(forwarded.diagnostics(), []);
+    const many = await tick("Geometry.distance(1, 2, 3, *args.state.ends)‸");
+    assertEquals(many.diagnostics().length, 1);
+    assertStringIncludes(many.diagnostics()[0], "got at least 3");
+    const few = await tick("Geometry.distance(1)‸");
+    assertStringIncludes(few.diagnostics()[0], "got 1");
+  });
+  it("an alias is checked like the method it names", async () => {
+    const s = await tick("Geometry.gap_between(1)‸");
+    assertStringIncludes(s.diagnostics()[0], "gap_between");
+    assertStringIncludes(s.diagnostics()[0], "got 1");
+  });
+  it("a native method in no doc or source exists, a typo of it does not", async () => {
+    assertEquals(
+      (await tick("Geometry.quadtree_create []‸")).diagnostics(),
+      [],
+    );
+    assertEquals((await tick("Geometry.quadtree_creat [] ‸")).diagnostics(), [
+      "`quadtree_creat` is not a method on Geometry (DragonRuby 7.25)",
+    ]);
+  });
+  it("a method the engine defines with alias_method exists", async () => {
     assertEquals((await tick("Geometry.gap_between 1, 2‸")).diagnostics(), []);
   });
-  gap("`Geometry.rect`, native and undocumented, exists", async () => {
+  it("`Geometry.rect`, an undocumented alias, exists", async () => {
     const s = await tick("Geometry.rect(x: 1, y: 1, w: 1, h: 1)‸");
     assertEquals(s.diagnostics(), []);
   });
-  gap('`def id = raise "…"` is not a syntax error', async () => {
+  it('`def id = raise "…"` is not a syntax error', async () => {
     const s = await file('class Scene\n  def id = raise "no id"‸\nend\n');
     assertEquals(s.diagnostics(), []);
+  });
+  it("every endless method the engine runs is accepted", async () => {
+    for (
+      const def of [
+        "def id() = puts 'x' # why",
+        "def id(a, b = go(1)) = raise ArgumentError, 'x'",
+        "def self.id = raise 'x' if $dev",
+        "def id = 'a'.sub 'a', 'b'",
+        "def id = raise ArgumentError,\n    'x'",
+        "def id = puts format '%d', 1",
+        "def id? = raise 'x' rescue 5",
+      ]
+    ) {
+      const s = await file(
+        `class Scene\n  ${def}\n\n  # Goes.\n  def go\n  end‸\nend\nScene.new.go\n`,
+      );
+      assertEquals(s.diagnostics(), [], def);
+      const at = s.text.split("\n").findLastIndex((l) => l.includes(".go"));
+      s.at({ line: at, character: "Scene.new.g".length });
+      assertStringIncludes(s.hover() ?? "", "Goes.", def);
+    }
+  });
+  it("a broken endless method is still a syntax error", async () => {
+    for (
+      const def of [
+        'def id = raise "no id',
+        "def id = raise (",
+        "def id = raise 1 2",
+        "def id = raise 1 do |x| x end",
+        "def id = ",
+      ]
+    ) {
+      const s = await file(`class Scene\n  ${def}‸\nend\n`);
+      assert(s.diagnostics().length > 0, def);
+    }
+    // One good line does not hide an error elsewhere.
+    const s = await file('def id = raise "x"\ndef go\n  foo(1 2)‸\nend\n');
+    assert(s.diagnostics().length > 0);
   });
 });
 

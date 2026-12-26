@@ -1,8 +1,9 @@
 import { fromFileUrl } from "@std/path";
 
 import type { Resolver } from "../resolve.ts";
-import { constantPath, CORE_CLASSES } from "../resolve.ts";
+import { constantPath, CORE_CLASSES, coreOwners } from "../resolve.ts";
 import { splitParam } from "../yard.ts";
+import type { Node } from "../ruby.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
 import { definedInWorkspace, engineChain } from "./engine-receiver.ts";
@@ -59,8 +60,85 @@ const commentFor = (
   return undefined;
 };
 
-export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
+const TEXT = new Set([
+  "comment",
+  "string",
+  "string_array",
+  "symbol_array",
+  "heredoc_body",
+  "heredoc_beginning",
+  "regex",
+  "subshell",
+  "character",
+  "uninterpreted",
+]);
+
+const SYMBOL = new Set([
+  "simple_symbol",
+  "delimited_symbol",
+  "hash_key_symbol",
+]);
+
+/** Methods whose symbol argument is the name of a method. */
+const TAKES_METHOD_NAME = new Set(
+  ("send public_send __send__ method respond_to? instance_method " +
+    "method_defined? define_method alias_method remove_method undef_method " +
+    "module_function private public protected").split(" "),
+);
+
+/** What the word at `node` is, when it is not code: `text` (a comment, string
+ * or regex; `#{…}` in one is code), a `label` (`x:`, `:x`), a symbol that
+ * names a `method` (`send(:x)`, `&:x`), or a class in the brackets of a YARD
+ * tag (`type`). */
+const notCode = (
+  node: Node | null | undefined,
+  word: string,
+  before: string,
+): "text" | "label" | "method" | "type" | null => {
+  for (let n = node ?? null; n; n = n.parent) {
+    if (n.type === "interpolation") return null;
+    if (SYMBOL.has(n.type)) {
+      const parent = n.parent;
+      if (parent?.type === "block_argument") return "method";
+      const call = parent?.type === "argument_list" ? parent.parent : null;
+      return TAKES_METHOD_NAME.has(
+          call?.childForFieldName("method")?.text ?? "",
+        )
+        ? "method"
+        : "label";
+    }
+    if (TEXT.has(n.type)) {
+      return n.type === "comment" && /^[A-Z]/.test(word) &&
+          /@!?\w+[^[\]]*\[[^\]]*$/.test(before)
+        ? "type"
+        : "text";
+    }
+  }
+  return null;
+};
+
+/** The project's defs of `word` on a core class: reopened (`class Hash`), on
+ * a module it mixes in, or on every object. */
+const onCoreClass = (ctx: Ctx, cls: string, word: string): Def[] => {
+  for (const owner of [...coreOwners(cls), "Object", "Kernel"]) {
+    const own = ctx.resolver.nearestMethods(owner, word);
+    if (own.length > 0) return own;
+  }
+  return (ctx.ws.defs.get(word) ?? []).filter((d) =>
+    d.kind === "method" && !d.singleton && !d.container
+  );
+};
+
+export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
   const { ws, resolver, yard, engine } = ctx;
+  const line = (ws.fileText(uri) ?? "").split("\n")[at.line] ?? "";
+  // Just past a word is still on it: the `x` of `{ x: 1 }`, not the `:`.
+  const last = { line: at.line, character: at.character - 1 };
+  const pos = at.character > 0 && !/^[\w?!]/.test(line.slice(at.character)) &&
+      /[\w?!]/.test(line[last.character] ?? "") &&
+      resolver.wordAt(uri, at) === resolver.wordAt(uri, last)
+    ? last
+    : at;
   // Set when the project redefines the engine method under the cursor: the
   // project's def is shown, with this line under its title.
   let overrides = "";
@@ -96,6 +174,8 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
 
   const word = resolver.wordAt(uri, pos);
   if (!word) return null;
+  const role = notCode(nodeAt, word, line.slice(0, pos.character));
+  if (role === "text") return null;
 
   // Engine API doc? Only when the word under the cursor is the method of a
   // call whose receiver is an engine chain (`args.outputs`, `Geometry`), not
@@ -166,18 +246,27 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   if (recv) {
     // A constant is the class; anything typed is an instance.
     const cls = resolver.receiverClass(uri, recv)?.cls;
+    // The class is certain enough to rule every other class out. A `nil` is
+    // where a variable starts, and a union has other arms.
+    const only = cls && CORE_CLASSES.has(cls) && cls !== "NilClass" &&
+      (resolver.receiverType(uri, recv)?.classes?.length ?? 1) < 2;
     if (cls) {
       const doc = engine.methodDocs(cls)?.get(word);
       if (doc && CORE_CLASSES.has(cls)) {
         return md(`**${cls}#${word}** — DragonRuby ${engine.label}\n\n${doc}`);
       }
-      if (!CORE_CLASSES.has(cls)) {
+      if (only || !CORE_CLASSES.has(cls)) {
         // The same dispatch as definition: Ruby's method resolution order,
         // `extend` included for a constant receiver.
-        const nearest = resolver.callTargets(uri, recv, word);
+        const nearest = only
+          ? onCoreClass(ctx, cls, word)
+          : resolver.callTargets(uri, recv, word);
         // The receiver's whole chain is visible and none of it has `word`:
         // no same-named method elsewhere stands in.
-        if (nearest.length === 0 && knownMissing(ctx, uri, recv, word)) {
+        if (
+          nearest.length === 0 &&
+          (only || knownMissing(ctx, uri, recv, word))
+        ) {
           return null;
         }
         const names = [...new Set(nearest.map((f) => qualifiedName(f, word)))];
@@ -198,24 +287,28 @@ export const hover = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   // Workspace definition? Not one the call cannot reach (`Kid.helper` is not
   // the `def self.helper` of a module `Kid` extends).
   const found = ws.defs.get(word)?.filter((f) =>
-    !resolver.outOfReach(uri, nodeAt, f)
+    !resolver.outOfReach(uri, nodeAt, f) &&
+    (role !== "type" || f.kind !== "method")
   );
   if (found?.length) {
     const qualified = (f: Def) => qualifiedName(f, word);
 
     // Hovering the def itself pins down exactly which one it is.
-    const at = found.find((f) =>
+    const here = found.find((f) =>
       f.uri === uri && f.range.start.line === pos.line &&
       pos.character >= f.range.start.character &&
       pos.character <= f.range.end.character
     );
-    if (at) {
-      const doc = commentFor(ws, resolver, at);
+    if (here) {
+      const doc = commentFor(ws, resolver, here);
       return md(
-        `**${qualified(at)}** — defined in ${rel(at.uri)}` +
+        `**${qualified(here)}** — defined in ${rel(here.uri)}` +
           (doc ? `\n\n---\n\n${yard.render(doc.text, doc.container)}` : ""),
       );
     }
+
+    // `x:` and `:x` are only names, unless `attr_reader :x` defines it.
+    if (role === "label") return null;
 
     // `Game::Host` and the `Bar` of `class Foo::Bar` are the whole path.
     // A call in the path (`Game::(Host)::Player`) is not that constant.

@@ -449,23 +449,15 @@ describe("diagnostics — positional arity", () => {
     assert(!has(withArg, "got 2"), messages(withArg).join(" | "));
   });
 
-  it("does not count a splat as one positional", () => {
-    const only = run(engine, "Geometry.dot(*xs)\n");
+  it("reports a splat call only when it already has too many", () => {
+    for (const args of ["*xs", "a, *xs", "a, b, *xs"]) {
+      const diags = run(engine, `Geometry.dot(${args})\n`);
+      assertEquals(messages(diags), [], args);
+    }
+    const over = run(engine, "Geometry.dot(a, b, c, *xs)\n");
     assert(
-      has(only, "`dot(a, b)` — got 0"),
-      messages(only).join(" | "),
-    );
-    assert(!has(only, "got 1"), messages(only).join(" | "));
-    const one = run(engine, "Geometry.dot(a, *xs)\n");
-    assert(
-      has(one, "`dot(a, b)` — got 1"),
-      messages(one).join(" | "),
-    );
-    assert(!has(one, "got 2"), messages(one).join(" | "));
-    const enough = run(engine, "Geometry.dot(a, b, *xs)\n");
-    assert(
-      !has(enough, "positional argument(s)"),
-      messages(enough).join(" | "),
+      has(over, "`dot(a, b)` — got at least 3"),
+      messages(over).join(" | "),
     );
   });
 });

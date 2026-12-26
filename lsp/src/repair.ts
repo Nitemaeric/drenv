@@ -827,3 +827,74 @@ export const repairSegment = (
     throw error;
   }
 };
+
+/** `def id = ` and the start of its body. `def id=(v)` is a setter: the `=`
+ * of an endless method has space around it, or `)` before it. */
+const ENDLESS =
+  /\bdef[ \t]+(?:\w+\.)?\w+[?!]?(?:[ \t]*\((?:[^()\n]|\([^()\n]*\))*\)[ \t]*|[ \t]+)=[ \t]+(?=[^\s=])/g;
+/** Lines the body of an endless method is looked for on. */
+const MAX_BODY_LINES = 10;
+
+/** The arguments of the paren-less call this statement starts with. */
+const bareArguments = (statement: Node): Node | null => {
+  for (
+    let n: Node | null = statement;
+    n && n.startIndex === statement.startIndex;
+    n = n.namedChild(0)
+  ) {
+    if (n.type !== "call") continue;
+    // Ruby has no `def id = go 1 do … end`.
+    if (n.childForFieldName("block")) return null;
+    const args = n.childForFieldName("arguments");
+    if (args) return args.text.startsWith("(") ? null : args;
+  }
+  return null;
+};
+
+/** `def id = raise "x"` is valid Ruby that the grammar has no rule for: the
+ * body of an endless method may be a call without parentheses. Writes them in
+ * (`def id = raise("x")`): `(` over the space before the arguments, and `)`
+ * over the one after or at the end of the line, so nothing moves. A body that
+ * is not a whole statement by itself is left as it is. Null when there is
+ * none to write. */
+export const parenthesizeEndless = (
+  text: string,
+  parse: BudgetParse,
+): string | null => {
+  let out = text;
+  let added = 0;
+  for (const match of text.matchAll(ENDLESS)) {
+    const from = match.index + match[0].length;
+    let to = from;
+    for (let line = 0; line < MAX_BODY_LINES && to < text.length; line++) {
+      const nl = text.indexOf("\n", line === 0 ? to : to + 1);
+      to = nl === -1 ? text.length : nl;
+      const tree = parse(text.slice(from, to));
+      if (!tree) return out === text ? null : out;
+      let args: { start: number; end: number } | null = null;
+      try {
+        const root = tree.rootNode;
+        if (root.hasError) continue; // it goes on on the next line
+        const [body, ...rest] = root.namedChildren.filter((n) =>
+          n?.type !== "comment"
+        );
+        const bare = body && rest.length === 0 ? bareArguments(body) : null;
+        if (bare) args = { start: bare.startIndex, end: bare.endIndex };
+      } finally {
+        tree.delete();
+      }
+      if (!args) break;
+      const open = from + args.start - 1;
+      const close = from + args.end;
+      if (!/[ \t]/.test(text[open])) break;
+      const over = /[ \t]/.test(text[close] ?? "");
+      if (!over && !/^(?:\r?\n|$)/.test(text.slice(close, close + 2))) break;
+      out = out.slice(0, open + added) + "(" +
+        out.slice(open + 1 + added, close + added) + ")" +
+        out.slice(close + added + (over ? 1 : 0));
+      if (!over) added++;
+      break;
+    }
+  }
+  return out === text ? null : out;
+};

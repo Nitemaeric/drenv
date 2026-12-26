@@ -167,3 +167,47 @@ end`,
     assertEquals(await buildModule(ruby, dir, "nope.rb"), []);
   });
 });
+
+describe("buildModule aliases", () => {
+  it("indexes `alias_method` and `alias` with the original's parameters", async () => {
+    await writeFixture(
+      "geometry.rb",
+      `module Math
+  class << self
+    alias_method :elsewhere, :sqrt
+  end
+end
+module GTK
+  module Geometry
+    def center a, b, c
+    end
+    class << self
+      alias_method :middle, :center
+      # The middle.
+      def center rect
+      end
+      alias mid center
+      alias_method :_hidden, :center
+      alias_method :native, :center_ffi
+    end
+  end
+end`,
+    );
+    const entries = await buildModule(ruby, dir, "geometry.rb");
+    const middle = entries.find((e) => e.label === "middle");
+    assertEquals(middle?.signature, "middle(rect)");
+    assertEquals(middle?.doc, "The middle.");
+    assertEquals(middle?.singleton, true);
+    assertEquals(
+      entries.find((e) => e.label === "mid")?.signature,
+      "mid(rect)",
+    );
+    // An alias of something not in the source has no known parameters.
+    const native = entries.find((e) => e.label === "native");
+    assert(native);
+    assertEquals(native.params, undefined);
+    const labels = entries.map((e) => e.label);
+    assert(!labels.includes("_hidden"));
+    assert(!labels.includes("elsewhere"));
+  });
+});

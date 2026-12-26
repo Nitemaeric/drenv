@@ -497,7 +497,7 @@ describe("EngineIndex cache", () => {
       rebuilt.api.get("Geometry")?.some((e) => e.label === "intersect_rect?"),
     );
     const after = JSON.parse(await Deno.readTextFile(path));
-    assertEquals(after.schemaVersion, 3);
+    assertEquals(after.schemaVersion, 4);
 
     await Deno.remove(dir, { recursive: true });
     await Deno.remove(cacheDir, { recursive: true });
