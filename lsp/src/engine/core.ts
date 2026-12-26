@@ -309,3 +309,67 @@ export const CLASS_METHODS: readonly string[] = [
   "superclass",
 ];
 export const MODULE_ONLY_METHODS: readonly string[] = ["module_function"];
+
+// mruby's own classes and modules, for `String.` and `Kernel.`. Probed in the
+// running DragonRuby 7.25 engine: each constant exists, `.class` is as listed,
+// and `new` is answered except where `no-new` says mruby undefines it
+// (`Integer.new` raises). `Regexp`, `Set`, `Rational` and `Complex` do not
+// exist there.
+export const CORE_CONSTANTS: ReadonlyMap<
+  string,
+  "class" | "no-new" | "module"
+> = new Map([
+  ...[
+    "Object",
+    "BasicObject",
+    "Module",
+    "Class",
+    "Enumerator",
+    "String",
+    "Array",
+    "Hash",
+    "Numeric",
+    "Proc",
+    "Range",
+    "Struct",
+    "Time",
+    "Random",
+    "Fiber",
+    "IO",
+    "File",
+    "Exception",
+    "StandardError",
+    "RuntimeError",
+    "ArgumentError",
+    "NameError",
+    "NoMethodError",
+    "TypeError",
+    "ZeroDivisionError",
+    "RangeError",
+    "IndexError",
+    "KeyError",
+    "FrozenError",
+    "StopIteration",
+    "NotImplementedError",
+    "ScriptError",
+    "SyntaxError",
+    "LocalJumpError",
+    "FloatDomainError",
+    "FiberError",
+    "IOError",
+    "EOFError",
+    "RegexpError",
+  ].map((name) => [name, "class"] as const),
+  ...[
+    "Integer",
+    "Float",
+    "Symbol",
+    "NilClass",
+    "TrueClass",
+    "FalseClass",
+    "Method",
+    "UnboundMethod",
+  ].map((name) => [name, "no-new"] as const),
+  ...["Kernel", "Comparable", "Enumerable", "Math", "GC", "ObjectSpace"]
+    .map((name) => [name, "module"] as const),
+]);

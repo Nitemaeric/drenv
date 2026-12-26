@@ -1351,15 +1351,28 @@ export class Resolver implements ConstResolver {
     return rhs && rhs.type in LITERAL_CLASS ? rhs : null;
   }
 
-  // Rule 1 (literal) + rule 2 (`Klass.new`): the nearest preceding assignment
-  // of this local in the scope that binds it. `+=` / `||=` / `&&=` and
-  // `a, b =` count. An unnamed `@type` does not cover a mass assignment.
-  #typeLocal(uri: string, receiver: Node): TypeGuess | null {
-    const name = receiver.text;
-    const scope = localScope(receiver, name);
-    if (!scope) return null;
-    const blocked = isBlockNode(scope) || scope.type === "lambda";
+  /** The value the local `receiver` holds: the right side of its nearest
+   * preceding plain assignment. Null for a parameter, `||=`, `a, b =`, or an
+   * assignment a YARD `@type` already types. */
+  localValue(uri: string, receiver: Node): Node | null {
+    const scope = localScope(receiver, receiver.text);
+    const write = scope && this.#localWrites(scope, receiver).nearest;
+    // `x = x.foo` reads the `x` before it, not itself.
+    if (write?.type !== "assignment" || write.endIndex > receiver.startIndex) {
+      return null;
+    }
+    if (write.childForFieldName("left")?.type !== "identifier") return null;
+    if (this.#ws.typeTag(uri, write.startPosition.row)) return null;
+    return unwrapParens(write.childForFieldName("right"));
+  }
 
+  /** The nearest assignment of the local before `receiver` in `scope`, and
+   * whether the scope assigns it anywhere. */
+  #localWrites(
+    scope: Node,
+    receiver: Node,
+  ): { nearest: Node | null; any: boolean } {
+    const name = receiver.text;
     let best: Node | null = null;
     let anyWrite = false;
     const scan = (n: Node) => {
@@ -1378,7 +1391,21 @@ export class Resolver implements ConstResolver {
       for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
     scan(scope);
-    const assignment = best as Node | null;
+    return { nearest: best, any: anyWrite };
+  }
+
+  // Rule 1 (literal) + rule 2 (`Klass.new`): the nearest preceding assignment
+  // of this local in the scope that binds it. `+=` / `||=` / `&&=` and
+  // `a, b =` count. An unnamed `@type` does not cover a mass assignment.
+  #typeLocal(uri: string, receiver: Node): TypeGuess | null {
+    const name = receiver.text;
+    const scope = localScope(receiver, name);
+    if (!scope) return null;
+    const blocked = isBlockNode(scope) || scope.type === "lambda";
+    const { nearest: assignment, any: anyWrite } = this.#localWrites(
+      scope,
+      receiver,
+    );
     if (assignment) {
       const tag = this.#ws.typeTag(uri, assignment.startPosition.row);
       const listed = assignment.childForFieldName("left")?.type ===

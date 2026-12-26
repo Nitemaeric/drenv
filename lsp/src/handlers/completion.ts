@@ -9,9 +9,14 @@ import {
 import type { Node, Tree } from "../ruby.ts";
 import type { Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
-import { engineChain, ownStatement } from "./engine-receiver.ts";
+import {
+  engineChain,
+  engineConstant,
+  ownStatement,
+} from "./engine-receiver.ts";
 import {
   CLASS_METHODS,
+  CORE_CONSTANTS,
   KERNEL_FUNCTIONS,
   MODULE_METHODS,
   MODULE_ONLY_METHODS,
@@ -28,6 +33,15 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   });
   // Comments and string bodies are not code. `#{enemies.}` is.
   if (here && inLiteralOrComment(here)) return [];
+  // A comment ends where its line does, so a cursor still typing it is just
+  // past the node.
+  if (
+    pos.character > 0 &&
+    ws.fileTree(uri)?.rootNode.descendantForPosition({
+        row: pos.line,
+        column: pos.character - 1,
+      })?.type === "comment"
+  ) return [];
 
   const completeCore = (cls: string): unknown[] => {
     const docs = engine.methodDocs(cls);
@@ -62,14 +76,23 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     }));
   }
 
+  // The name typed so far, after the dot or bare. It ranks the list.
+  const typed = prefix.match(/[\p{L}\p{N}_?!]*$/u)![0];
+
+  // `Game::`: what is inside the namespace, never the bare list. `::Player`
+  // has nothing before it and stays a bare constant.
+  if (/\S::[\p{L}\p{N}_?!]*$/u.test(prefix)) {
+    const left = receiverNode(ctx, uri, pos, prefix, AFTER_SCOPE);
+    const scope = left && expressionOf(left);
+    if (scope?.isNamed) return scopeCompletions(ctx, scope, typed);
+  }
+
   // Engine receiver (`args.outputs.`, `$args.`, `@args.inputs.`, `Geometry.`,
   // `attr_gtk`'s `outputs.`): the same test hover uses, on the receiver node.
   const rawRecv = receiverNode(ctx, uri, pos, prefix);
   const recv = rawRecv && ownStatement(expressionOf(rawRecv));
-  const chain = recv ? engineChain(ctx, uri, recv) : null;
+  const chain = recv ? engineChain(ctx, uri, recv, true) : null;
   const entries = chain ? engine.api.get(chain) : undefined;
-  // The method name typed so far, after the dot or bare. It ranks the list.
-  const typed = prefix.match(/[\p{L}\p{N}_?!]*$/u)![0];
   if (chain && entries) {
     const items: unknown[] = entries.map((e) => ({
       label: e.label,
@@ -91,7 +114,8 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     return ranked([
       { origin: "provided", items },
       { origin: "user", items: reopened },
-      ...(isModule ? [moduleGroup("module")] : []),
+      // `Array` is here for its documented class methods. It is a class.
+      ...(isModule ? [constantGroup(ctx, chain) ?? moduleGroup("module")] : []),
       objectGroup(),
     ], typed);
   }
@@ -126,9 +150,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         const provided: unknown[] = [];
         for (const cls of guess.classes) {
           const core = CORE_CLASSES.has(cls);
-          const part = core
-            ? completeCore(cls)
-            : methodCompletions(ctx, cls, false);
+          const part = core ? completeCore(cls) : instanceCompletions(ctx, cls);
           for (const item of part as { label: string }[]) {
             if (seen.has(item.label)) continue;
             seen.add(item.label);
@@ -148,7 +170,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
           objectGroup(),
         ], typed);
       }
-      const own = methodCompletions(ctx, guess.class, false);
+      const own = instanceCompletions(ctx, guess.class);
       // A workspace class with no methods (`class Foo; end`) is still an
       // object: `Foo.new.` answers every object's methods.
       if (
@@ -166,12 +188,13 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     if (recv.type === "self") {
       const kind = selfKind(recv);
       const ns = kind === "skip" ? null : resolver.enclosingNamespace(recv);
-      if (!ns) return [];
+      // The top-level object, or an object this file does not name.
+      if (!ns) return ranked([objectGroup()], typed);
       const own = methodCompletions(ctx, ns, kind === "singleton");
       return ranked([
         { origin: "user", items: own },
         ...(kind === "singleton"
-          ? [moduleGroup(namespaceKind(ctx, ns) ?? "class")]
+          ? [constantGroup(ctx, ns) ?? moduleGroup("class")]
           : []),
         objectGroup(),
       ], typed);
@@ -183,19 +206,24 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       const q = path
         ? resolver.resolveConstName(path, resolver.lexicalScopes(recv))
         : null;
-      if (!q) return [];
+      if (!q) {
+        // mruby's own `String`, `Object`, `Kernel`, or a constant nothing
+        // here defines, which is at least an object.
+        const core = constantGroup(ctx, (path ?? "").replace(/^::/, ""));
+        return ranked([...(core ? [core] : []), objectGroup()], typed);
+      }
       // Its own singleton methods, then what every class (or module) and
       // every object answers.
       return ranked([
         { origin: "user", items: methodCompletions(ctx, q, true) },
-        moduleGroup(namespaceKind(ctx, q) ?? "class"),
+        constantGroup(ctx, q) ?? moduleGroup("class"),
         objectGroup(),
       ], typed);
     }
-    // A member access on a receiver we can't type gets no completions — never
-    // the bare-identifier list below (every class/method name), which is
-    // meaningless after a dot.
-    return [];
+    // A receiver we can't type is still an object, and answers what every
+    // object does. Never the bare-identifier list below (every class/method
+    // name), which is meaningless after a dot.
+    return ranked([objectGroup()], typed);
   }
 
   // After a dot with nothing before it (a blank line ends the statement).
@@ -205,7 +233,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // locals in scope, methods on `self` (the enclosing class chain) or defined
   // at top level, and constants. NOT every method name in the workspace: a
   // bare call can't reach an unrelated class's method.
-  const node = here;
+  const node = here && bodyNode(here, pos);
   // Class methods, the eigenclass, and the class body call singleton methods.
   // Instance methods keep the instance list. `class << other` reaches neither.
   const kind = node ? selfKind(node) : "instance";
@@ -238,7 +266,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     const documented = locs.find((l) => l.doc);
     items.push({
       label: name,
-      kind: isConst ? 7 : isValue ? 21 : 3, // Class : Constant : Function
+      kind: isConst || isValue ? constantKind(locs) : 3, // Function
       ...(docs.length === 1
         ? {
           documentation: {
@@ -263,13 +291,112 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // The project's names in label order within a match tier, as a client
   // without sortText would show them; then the engine's modules; then the
   // Kernel functions (`raise`, `puts`, …).
-  items.sort((a, b) => a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
+  items.sort(byLabel);
+  // A finished keyword (`if`) is not the start of a call, so a function that
+  // only holds its letters somewhere (`functIon_…_deFault`) is noise that
+  // would lead the menu. Names it starts (`iffy`) stay.
+  const meant = (list: unknown[]) =>
+    KEYWORDS.has(typed)
+      ? (list as { label: string; kind: number }[]).filter((i) =>
+        !((i.kind === 2 || i.kind === 3) && matchTier(i.label, typed) === 2)
+      )
+      : list;
   return ranked([
-    { origin: "user", items },
+    { origin: "user", items: meant(items) },
     { origin: "provided", items: modules },
     {
       origin: "mruby",
-      items: mrubyItems(KERNEL_FUNCTIONS, "Kernel", 3), // Function
+      items: meant(mrubyItems(KERNEL_FUNCTIONS, "Kernel", 3)), // Function
+    },
+  ], typed);
+};
+
+const KEYWORDS: ReadonlySet<string> = new Set(
+  ("alias and begin break case class def do else elsif end ensure false for " +
+    "if in module next nil not or redo rescue retry return self super then " +
+    "true undef unless until when while yield").split(" "),
+);
+
+const byLabel = (a: { label: string }, b: { label: string }): number =>
+  a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
+
+/** The CompletionItemKind of a name the project defines as a constant: Class
+ * (also when opened as both), Module or Constant. */
+const constantKind = (locs: { kind?: string }[]): number =>
+  locs.some((l) => l.kind === "class")
+    ? 7
+    : locs.some((l) => l.kind === "module")
+    ? 9
+    : 21;
+
+/** The node whose parents are the scopes around the cursor. On the last line
+ * of a class or module body the cursor is past the body, on the `class` node
+ * itself, whose parents are the scopes outside it: its `end` stands in. */
+const bodyNode = (here: Node, pos: Pos): Node => {
+  if (here.type !== "class" && here.type !== "module") return here;
+  const header = here.childForFieldName("superclass") ??
+    here.childForFieldName("name");
+  return header && pos.line > header.endPosition.row
+    ? here.lastChild ?? here
+    : here;
+};
+
+/** `Game::`: the constants of the namespace and its ancestors, then its class
+ * methods, which `::` also calls. Empty for a scope nothing here defines. */
+const scopeCompletions = (
+  ctx: Ctx,
+  scope: Node,
+  typed: string,
+): unknown[] => {
+  const { ws, resolver, yard, engine } = ctx;
+  const path = constantPath(scope);
+  const q = path
+    ? resolver.resolveConstName(path, resolver.lexicalScopes(scope))
+    : null;
+  const constants: { label: string; [k: string]: unknown }[] = [];
+  if (q) {
+    // `Object`'s constants are not reachable through `::`.
+    const owners = resolver.ancestors(q).filter((a) =>
+      a !== "Object" || a === q
+    );
+    for (const [name, locs] of ws.defs) {
+      const own = owners.map((owner) =>
+        locs.filter((l) =>
+          l.kind && l.kind !== "method" && (l.container ?? "") === owner
+        )
+      ).find((l) => l.length > 0);
+      if (!own) continue;
+      const documented = own.find((l) => l.doc);
+      constants.push({
+        label: name,
+        kind: constantKind(own),
+        ...(documented
+          ? {
+            documentation: {
+              kind: "markdown",
+              value: yard.render(documented.doc!, documented.container ?? ""),
+            },
+          }
+          : {}),
+      });
+    }
+    constants.sort(byLabel);
+  }
+  const name = engineConstant(scope);
+  const entries = name ? engine.api.get(name) ?? [] : [];
+  return ranked([
+    {
+      origin: "user",
+      items: [...constants, ...(q ? methodCompletions(ctx, q, true) : [])],
+    },
+    {
+      origin: "provided",
+      items: entries.map((e) => ({
+        label: e.label,
+        kind: 2, // Method
+        detail: e.signature,
+        documentation: { kind: "markdown", value: e.doc },
+      })),
     },
   ], typed);
 };
@@ -302,10 +429,14 @@ const objectGroup = (): Group => ({
 
 /** What a class (`new`, `superclass`, …) or a module answers, beyond every
  * object's methods. */
-const moduleGroup = (kind: "class" | "module"): Group => ({
+const moduleGroup = (kind: "class" | "no-new" | "module"): Group => ({
   origin: "mruby",
   items: [
-    ...(kind === "class" ? mrubyItems(CLASS_METHODS, "Class", 2) : []),
+    ...(kind === "module" ? [] : mrubyItems(
+      CLASS_METHODS.filter((m) => kind === "class" || m !== "new"),
+      "Class",
+      2,
+    )),
     ...mrubyItems(MODULE_METHODS, "Module", 2),
     ...(kind === "module" ? mrubyItems(MODULE_ONLY_METHODS, "Module", 2) : []),
   ],
@@ -326,6 +457,14 @@ const namespaceKind = (
   );
   if (opens.length === 0) return null;
   return opens.some((l) => l.kind === "class") ? "class" : "module";
+};
+
+/** `moduleGroup` for the constant `qualified`: a class or module the project
+ * defines, or mruby's own. A project that reopens `Integer` does not give it
+ * a `new`. Null when it is neither. */
+const constantGroup = (ctx: Ctx, qualified: string): Group | null => {
+  const kind = CORE_CONSTANTS.get(qualified) ?? namespaceKind(ctx, qualified);
+  return kind ? moduleGroup(kind) : null;
 };
 
 /** How well `label` matches the name typed so far: 0 exact (`nil` or `nil?`
@@ -404,6 +543,9 @@ const bindsToDot = (child: Node, parent: Node): boolean => {
 /** A completion dot and the part of the method name typed after it. */
 const AFTER_DOT = /(?:&\.|\.)\s*[\p{L}\p{N}_?!]*$/u;
 
+/** The same for `Game::Pl`. */
+const AFTER_SCOPE = /::[\p{L}\p{N}_?!]*$/u;
+
 /** Anonymous tokens an expression can end with. */
 const CLOSER = /^(?:[)\]}"'`/]|end)$/;
 
@@ -436,17 +578,19 @@ const receiverTail = (
   return { node, row: line, column: end };
 };
 
-// The receiver expression immediately before the completion dot. Returns the
+// The receiver expression immediately before the completion dot (or the `::`,
+// with `after` set to `AFTER_SCOPE`). Returns the
 // full call node for a chained receiver (`camera.ui`), else the identifier/ivar.
 const receiverNode = (
   ctx: Ctx,
   uri: string,
   pos: Pos,
   prefix: string,
+  after = AFTER_DOT,
 ): Node | null => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return null;
-  const dot = prefix.match(AFTER_DOT);
+  const dot = prefix.match(after);
   if (!dot) return null;
   const dotCol = pos.character - dot[0].length;
   if (dotCol < 0) return null;
@@ -518,6 +662,13 @@ const inLiteralOrComment = (node: Node): boolean => {
   }
   return false;
 };
+
+/** What `obj.` can call on an instance of a workspace class. `initialize` is
+ * private: `new` calls it. */
+const instanceCompletions = (ctx: Ctx, qualified: string): unknown[] =>
+  methodCompletions(ctx, qualified, false).filter((i) =>
+    (i as { label: string }).label !== "initialize"
+  );
 
 // Instance (`singleton` false) or class methods of a workspace class, nearest
 // ancestor first, including `include` / `extend`. `methodsOf` yields the same

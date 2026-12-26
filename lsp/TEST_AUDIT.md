@@ -23,48 +23,52 @@ behaviour is covered, and what does a user do that no test does.
   over the wire once.
 
 Added in this pass: a shared scenario helper, 3 behaviour test files (see
-[What was added](#what-was-added)), one fix, and 14 marked known gaps.
+[What was added](#what-was-added)), one fix, and 14 marked known gaps. All of
+them have since been fixed.
 
 ## Findings, by priority
 
 `KNOWN GAP` tests state what the user should see and pass while the server still
 gets it wrong (`knownGap()` in `src/testing/scenario.ts`); they fail when the
-behaviour is fixed, so the marker has to be removed with the fix.
+behaviour is fixed, so the marker has to be removed with the fix. None is left.
+"Before" is what v0.23.0 did.
 
 ### P1: wrong or empty answers in common code
 
-| # | Scenario                                                                                                                                                                  | Today                                                                                                                                        | Status                                                                                      |
-| - | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 1 | `@gizmo                                                                                                                                                                   |                                                                                                                                              | = Gizmo.new`in a top-level`def tick`, then`@gizmo.`inside an`if`,`unless`,`do … end`or`{ }` |
-| 2 | `.nil?` / `.is_a?` on a receiver of unknown type: an ivar nothing assigns, a method or block parameter, `args.state.player`, an undocumented call's result, `items.first` | Empty reply. Every object answers `nil?`, `is_a?`, `respond_to?`.                                                                            | KNOWN GAP ×6                                                                                |
-| 3 | Typing a comment (`# pu‸` at the end of the line)                                                                                                                         | The whole bare list is offered. Only a cursor in the _middle_ of a comment is quiet, which is what the existing test checks.                 | KNOWN GAP                                                                                   |
-| 4 | Class-method call on the last line of a class body (`register …` after `def self.register`)                                                                               | The class's own class methods are missing; the cursor resolves to the `class` node and its namespace reads as the outer one. Works mid-body. | KNOWN GAP                                                                                   |
+| # | Scenario                                                                                                                                                                  | Before                                                                                                                                       | Status |
+| - | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------ |
+| 1 | `@gizmo` assigned in a top-level `def tick`, then `@gizmo.` inside an `if`, `unless`, `do … end` or `{ }`                                                                 | Empty: the type was read from the nearest block only.                                                                                        | Fixed  |
+| 2 | `.nil?` / `.is_a?` on a receiver of unknown type: an ivar nothing assigns, a method or block parameter, `args.state.player`, an undocumented call's result, `items.first` | Empty reply. Every object answers `nil?`, `is_a?`, `respond_to?`.                                                                            | Fixed  |
+| 3 | Typing a comment (`# pu‸` at the end of the line)                                                                                                                         | The whole bare list is offered. Only a cursor in the _middle_ of a comment is quiet, which is what the existing test checks.                 | Fixed  |
+| 4 | Class-method call on the last line of a class body (`register …` after `def self.register`)                                                                               | The class's own class methods are missing; the cursor resolves to the `class` node and its namespace reads as the outer one. Works mid-body. | Fixed  |
 
 **The `if @gizmo.nil?` report.** The server never offers
 `function_with_nil_default_with_local` after a dot; that now holds key by key in
-six project shapes and over the wire. Two ways a user still meets it:
+six project shapes and over the wire. Two ways a user still met it, both fixed:
 
-- Gap 2. For an untyped `@gizmo` the server answers `[]`. Editors then fall back
-  to their own word lists (VS Code word-based suggestions, Zed and nvim-cmp
+- Gap 2. For an untyped `@gizmo` the server answered `[]`. Editors then fall
+  back to their own word lists (VS Code word-based suggestions, Zed and nvim-cmp
   buffer words), and `nil` fuzzy-matches `function_with_nil_default_with_local`.
   Bug 1 made this far more likely: an ivar assigned in a top-level `tick` was
   untyped inside any `if` or block. This is the most probable cause; it cannot
   be confirmed without the user's editor and file.
 - Typing the keyword `if` itself. `i`,`f` is a subsequence of
   `functIon…deFault`, and the project's fuzzy matches rank first, so the top row
-  for a bare `if` is that function (KNOWN GAP). The server offers no keywords
-  and ranks fuzzy matches on two letters.
+  for a bare `if` was that function. Once the typed word is a whole keyword,
+  functions that only match it fuzzily are left out. A client that keeps
+  filtering the list it got for `i` can still show it: the server sends no
+  `isIncomplete`.
 
 ### P2: wrong rows in the menu
 
-| #  | Scenario                                               | Today                                                                                              | Status     |
-| -- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------- | ---------- |
-| 5  | `Player.new("bob").`                                   | Offers the private `initialize` (and methods under `private`).                                     | KNOWN GAP  |
-| 6  | `Game::`                                               | The full bare list (locals, `puts`, …), not the namespace's constants. An existing test pins this. | KNOWN GAP  |
-| 7  | `outputs = args.outputs` then `outputs.`               | Empty: a local holding an engine receiver is not followed.                                         | KNOWN GAP  |
-| 8  | `String.`, `Object.`, `Kernel.`                        | Empty: a core class constant gets no `new`.                                                        | KNOWN GAP  |
-| 9  | `Geometry.d`, `Geometry.di`, … while typing `distance` | "`d` is not a method on Geometry" is published at each key.                                        | KNOWN GAP  |
-| 10 | A project `module` on a bare name                      | Sent with the Class kind (icon), not Module.                                                       | Not tested |
+| #  | Scenario                                               | Before                                                                                             | Status |
+| -- | ------------------------------------------------------ | -------------------------------------------------------------------------------------------------- | ------ |
+| 5  | `Player.new("bob").`                                   | Offers the private `initialize`.                                                                   | Fixed  |
+| 6  | `Game::`                                               | The full bare list (locals, `puts`, …), not the namespace's constants. An existing test pins this. | Fixed  |
+| 7  | `outputs = args.outputs` then `outputs.`               | Empty: a local holding an engine receiver is not followed.                                         | Fixed  |
+| 8  | `String.`, `Object.`, `Kernel.`                        | Empty: a core class constant gets no `new`.                                                        | Fixed  |
+| 9  | `Geometry.d`, `Geometry.di`, … while typing `distance` | "`d` is not a method on Geometry" is published at each key.                                        | Fixed  |
+| 10 | A project `module` on a bare name                      | Sent with the Class kind (icon), not Module.                                                       | Fixed  |
 
 ### P3: not covered, lower risk
 
@@ -163,12 +167,18 @@ buffers seen from other buffers, diagnostics clearing: all added.
 - `server.behavior.test.ts`: one editing session over stdio, and a non-project
   folder.
 
+## Still open
+
+- Hover and signature help do not follow `outputs = args.outputs`; completion
+  does. A hover test pins it.
+- `Geometry.constants` and other Module methods complete but are reported as
+  "not a method on Geometry".
+- `MAX = 3` then `MAX.` offers Class's methods (`new`): the index does not say
+  what a value constant holds.
+- `private` is not read. mruby ignores it, so those methods stay offered.
+
 ## Suggested next steps
 
-1. Decide gap 2: answer an untyped receiver with Object's methods (changes the
-   pinned "returns nothing for … an untypeable receiver" test).
-2. Fix gaps 3 and 4 (both are the cursor at the end of a node resolving to its
-   parent).
-3. Move new completion cases to `given(…)`; keep the old suites as they are.
-4. Run `client-test.ts` in CI, or retire it in favour of
+1. Move new completion cases to `given(…)`; keep the old suites as they are.
+2. Run `client-test.ts` in CI, or retire it in favour of
    `server.behavior.test.ts`.

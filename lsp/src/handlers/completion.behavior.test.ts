@@ -1,17 +1,10 @@
 // Completion as a user meets it: given this Ruby and a cursor (`‸`), when the
 // editor asks for completions, then this is the menu. Nothing here asserts on
-// the server's internal lists; `knownGap` marks what the server gets wrong
-// today (see lsp/TEST_AUDIT.md).
+// the server's internal lists.
 import { describe, it } from "@std/testing/bdd";
 import { assert, assertEquals, assertFalse } from "@std/assert";
 
-import {
-  given,
-  Kind,
-  knownGap,
-  type Menu,
-  type Scenario,
-} from "../testing/scenario.ts";
+import { given, Kind, type Menu, type Scenario } from "../testing/scenario.ts";
 
 // DragonRuby's stock `app/repl.rb`: the function a user was offered after
 // `if @gizmo.nil?`.
@@ -225,8 +218,8 @@ describe("report: an unrelated function offered at `if @gizmo.nil?`", () => {
     assertFalse(menu.has("each_pair"));
   });
 
-  // The likely cause of the report. The server answers nothing for a receiver
-  // it cannot type; an editor then falls back to its own word list (VS Code's
+  // The likely cause of the report. The server answered nothing for a receiver
+  // it cannot type; an editor then fell back to its own word list (VS Code's
   // word-based suggestions, Zed's and nvim-cmp's buffer words), where `nil`
   // matches `function_with_nil_default_with_local`. Every Ruby object answers
   // `nil?`, so the server has a certain answer to give instead.
@@ -270,30 +263,24 @@ describe("report: an unrelated function offered at `if @gizmo.nil?`", () => {
   };
   for (const [name, main] of Object.entries(untyped)) {
     it(
-      `KNOWN GAP: offers \`nil?\` on a receiver of unknown type: ${name}`,
-      knownGap(async () => {
+      `offers \`nil?\` on a receiver of unknown type: ${name}`,
+      async () => {
         const s = await given({ "app/repl.rb": REPL, "app/main.rb": main });
         const menu = s.complete();
         assertEquals(menu.top(1), ["nil?"]);
         onlyMembers(menu, name);
-      }),
+        assert(menu.has("respond_to?"), name);
+        for (const fn of KERNEL_BARE) assertFalse(menu.has(fn), fn);
+      },
     );
   }
-
-  it("answers an unknown receiver with nothing rather than unrelated names", async () => {
-    // What holds today, and must keep holding whatever fills the gap above.
-    for (const [name, main] of Object.entries(untyped)) {
-      const s = await given({ "app/repl.rb": REPL, "app/main.rb": main });
-      onlyMembers(s.complete(), name);
-    }
-  });
 
   // The other way to meet that function on this line: the menu while `if`
   // itself is typed. `i` then `f` are a subsequence of `functIon…deFault`, and
   // the project's fuzzy matches rank first.
   it(
-    "KNOWN GAP: typing the keyword `if` does not lead with a fuzzy-matched function",
-    knownGap(async () => {
+    "typing the keyword `if` does not lead with a fuzzy-matched function",
+    async () => {
       const s = await given({
         "app/repl.rb": REPL,
         "app/main.rb": `
@@ -305,8 +292,27 @@ describe("report: an unrelated function offered at `if @gizmo.nil?`", () => {
         `,
       });
       assert(s.complete().top(1)[0] !== UNRELATED);
-    }),
+      assertFalse(s.complete().filtered("if").includes(UNRELATED));
+    },
   );
+
+  it("keeps a function a keyword starts, and fuzzy matches of other words", async () => {
+    const s = await given(`
+      def iffy
+      end
+
+      def swift
+      end
+
+      def tick args
+        ‸
+      end
+    `);
+    s.type("if");
+    assertEquals(s.complete().filtered("if"), ["iffy"]);
+    s.type("f").backspace(3).type("wif");
+    assertEquals(s.complete().filtered("wif"), ["swift"]);
+  });
 
   it("offers the project's names again once the predicate is finished", async () => {
     const s = await given({
@@ -687,16 +693,27 @@ describe("completion: Kernel functions belong to bare names only", () => {
   });
 
   it(
-    "KNOWN GAP: offers nothing while a comment is typed",
-    knownGap(async () => {
+    "offers nothing while a comment is typed",
+    async () => {
       const s = await given(`
         def tick args
           # pu‸
         end
       `);
       assert(s.complete().isEmpty, "a comment is not code");
-    }),
+    },
   );
+
+  it("offers nothing in a comment after code, and code again below it", async () => {
+    const s = await given(`
+      def tick args
+        x = 1 ‸
+      end
+    `);
+    s.type("# pu", (s, line) => assert(s.complete().isEmpty, line));
+    s.type("\n  pu");
+    assert(s.complete().has("puts"));
+  });
 
   it("offers nothing in the middle of a comment", async () => {
     const s = await given(`
@@ -843,8 +860,8 @@ describe("completion on engine receivers", () => {
   });
 
   it(
-    "KNOWN GAP: follows a local that holds an engine receiver",
-    knownGap(async () => {
+    "follows a local that holds an engine receiver",
+    async () => {
       const s = await given(`
         def tick args
           outputs = args.outputs
@@ -852,8 +869,33 @@ describe("completion on engine receivers", () => {
         end
       `);
       assertEquals(s.complete().top(3), ["solids", "sprites", "labels"]);
-    }),
+    },
   );
+});
+
+describe("completion through a local alias of an engine receiver", () => {
+  const menuAt = async (body: string) =>
+    (await given(`def tick args\n${body}‸\nend\n`)).complete();
+
+  it("follows aliases of aliases and keeps the chain", async () => {
+    const menu = await menuAt("  i = args.inputs\n  j = i\n  j.mouse.");
+    assertEquals(menu.top(1), ["click"]);
+  });
+
+  it("reads the nearest assignment, not an older one", async () => {
+    const menu = await menuAt("  o = args.outputs\n  o = []\n  o.");
+    assertFalse(menu.has("solids"));
+    assert(menu.has("each"));
+  });
+
+  it("does not follow a block parameter or a local assigned from itself", async () => {
+    for (
+      const body of [
+        "  o = args.outputs\n  [1].each { |o| o.",
+        "  o = o\n  o.",
+      ]
+    ) assertFalse((await menuAt(body)).has("solids"), body);
+  });
 });
 
 describe("completion on class and module receivers", () => {
@@ -1010,8 +1052,8 @@ describe("completion on class and module receivers", () => {
   });
 
   it(
-    "KNOWN GAP: does not offer the private `initialize` after `.new.`",
-    knownGap(async () => {
+    "does not offer the private `initialize` after `.new.`",
+    async () => {
       const s = await given(`
         class Player
           def initialize name
@@ -1026,12 +1068,12 @@ describe("completion on class and module receivers", () => {
         end
       `);
       assertFalse(s.complete().has("initialize"));
-    }),
+    },
   );
 
   it(
-    "KNOWN GAP: offers a class's own class methods on the last line of its body",
-    knownGap(async () => {
+    "offers a class's own class methods on the last line of its body",
+    async () => {
       const s = await given(`
         class Player
           def self.register kind
@@ -1041,7 +1083,7 @@ describe("completion on class and module receivers", () => {
         end
       `);
       assertEquals(s.complete().top(1), ["register"]);
-    }),
+    },
   );
 
   it("offers a class's own class methods in the middle of its body", async () => {
@@ -1060,21 +1102,77 @@ describe("completion on class and module receivers", () => {
   });
 
   it(
-    "KNOWN GAP: offers only a namespace's constants after `Game::`",
-    knownGap(async () => {
+    "offers only a namespace's constants after `Game::`",
+    async () => {
       const s = await at("Game::‸");
       const menu = s.complete();
       assertEquals(menu.labels.sort(), ["MAX_PLAYERS", "Player"]);
-    }),
+    },
   );
 
   it(
-    "KNOWN GAP: gives a core class `new` after `String.`",
-    knownGap(async () => {
+    "gives a core class `new` after `String.`",
+    async () => {
       const s = await at("String.‸");
       assert(s.complete().has("new"));
-    }),
+    },
   );
+
+  it("gives mruby's own classes Class's methods, and `new` where it exists", async () => {
+    for (const name of ["Object", "String", "::String", "Array"]) {
+      const menu = (await at(`${name}.‸`)).complete();
+      for (const m of ["new", "superclass", "constants", "nil?"]) {
+        assert(menu.has(m), `${name}.${m}`);
+      }
+      assertFalse(menu.has("module_function"), name);
+      onlyMembers(menu, name);
+    }
+    // mruby undefines `new` on these.
+    const integer = (await at("Integer.‸")).complete();
+    assertFalse(integer.has("new"));
+    assert(integer.has("superclass"));
+  });
+
+  it("gives `Kernel.` Module's methods and no `new`", async () => {
+    const menu = (await at("Kernel.‸")).complete();
+    assert(menu.has("module_function"));
+    assert(menu.has("nil?"));
+    assertFalse(menu.has("new"));
+  });
+
+  it("offers a project module as a Module, a class as a Class", async () => {
+    const s = await at("‸");
+    assertEquals(s.complete().item("Tools")?.kind, Kind.Module);
+    assertEquals(s.complete().item("Player")?.kind, Kind.Class);
+    const inside = (await at("Game::‸")).complete();
+    assertEquals(inside.item("Player")?.kind, Kind.Class);
+    assertEquals(inside.item("MAX_PLAYERS")?.kind, Kind.Constant);
+  });
+
+  it("offers class methods after `::`, nothing for an unknown scope", async () => {
+    assertEquals((await at("Tools::‸")).complete().labels, ["hammer"]);
+    assertEquals((await at("Game::Player::‸")).complete().labels, ["build"]);
+    assertEquals((await at("Nope::‸")).complete().labels, []);
+    assertEquals((await at("puts(Game::Pl‸)")).complete().top(1), ["Player"]);
+    assert((await at("::Ga‸")).complete().has("Game"), "a bare constant");
+  });
+
+  it("offers inherited constants after `::`", async () => {
+    const s = await given(`
+      class Actor
+        SPEED = 3
+      end
+
+      class Enemy < Actor
+        HP = 1
+      end
+
+      def tick args
+        Enemy::‸
+      end
+    `);
+    assertEquals(s.complete().labels, ["HP", "SPEED"]);
+  });
 });
 
 describe("completion in code that does not parse yet", () => {

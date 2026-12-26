@@ -10,6 +10,7 @@ import { YardRenderer } from "../yard.ts";
 import { EngineIndex } from "../engine.ts";
 import type { Ctx } from "./ctx.ts";
 import { completion } from "./completion.ts";
+import { OBJECT_METHODS } from "../engine/core.ts";
 
 const GEOMETRY_RB = `module Geometry
   # Returns the distance between two points.
@@ -609,13 +610,16 @@ describe("completion", () => {
     );
   });
 
-  it("returns nothing for a member access on an untypeable receiver", () => {
+  it("offers only every object's methods on an untypeable receiver", () => {
     const u = "file:///test/untyped.rb";
-    // `mystery` is a bare method call — no known type — so `.` completes to
-    // nothing rather than dumping every workspace definition.
+    // `mystery` is a bare method call — no known type — so `.` completes what
+    // every object answers rather than dumping every workspace definition.
     const src = "def go\n  mystery.\nend\n";
     ctx.ws.indexFile(u, src);
-    assertEquals(completion(ctx, u, afterDot(src, "mystery")), []);
+    assertEquals(
+      allLabelsOf(completion(ctx, u, afterDot(src, "mystery"))),
+      [...OBJECT_METHODS],
+    );
   });
 
   // Discord report: `if @gizmo.nil?` popped up `function_with_nil_default_
@@ -1496,17 +1500,16 @@ describe("completion — a dot on the last line of a method", () => {
   const cases: [string, string, string[]][] = [
     ["class: self.", KID("self."), ["a", "initialize", "run"]],
     ["class: Kid.", KID("Kid."), ["make"]],
-    ["class: @k.", KID("@k."), ["a", "initialize", "run"]],
-    ["class: k.", KID("k."), ["a", "initialize", "run"]],
-    ["class: k&.", KID("k&."), ["a", "initialize", "run"]],
-    ["class: y = k.", KID("y = k."), ["a", "initialize", "run"]],
-    ["class: puts k.", KID("puts k."), ["a", "initialize", "run"]],
+    ["class: @k.", KID("@k."), ["a", "run"]],
+    ["class: k.", KID("k."), ["a", "run"]],
+    ["class: k&.", KID("k&."), ["a", "run"]],
+    ["class: y = k.", KID("y = k."), ["a", "run"]],
+    ["class: puts k.", KID("puts k."), ["a", "run"]],
     ["class: y = Kid.new(1).", KID("y = Kid.new(1)."), [
       "a",
-      "initialize",
       "run",
     ]],
-    ["class: y = (k).", KID("y = (k)."), ["a", "initialize", "run"]],
+    ["class: y = (k).", KID("y = (k)."), ["a", "run"]],
     ["nested: Enemy.new local", NESTED("p = Enemy.new; p."), ["atk", "hp"]],
     ["nested: lexical Player", NESTED("p = Player.new; p."), ["draw"]],
     ["nested: Game::Player", NESTED("p = Game::Player.new; p."), ["hp"]],
@@ -1529,10 +1532,8 @@ describe("completion — a dot on the last line of a method", () => {
     });
   }
 
-  it("keeps the bare list of the enclosing class after `Kid::`", () => {
-    const labels = labelsAt(KID("Kid::"));
-    assert(labels.includes("Kid"));
-    assert(labels.includes("a"));
+  it("completes class methods, not the bare list, after `Kid::`", () => {
+    assertEquals(labelsAt(KID("Kid::")), ["make"]);
   });
 
   it("completes a dot before `else`, `}` and a trailing comment", () => {
@@ -1808,8 +1809,11 @@ describe("completion — every object's methods", () => {
         assert(!allLabelsOf(items).includes("helper_function"), text);
       }
     }
-    // An untyped receiver still gets nothing.
-    assertEquals(at("", "@mystery.nil"), []);
+    // An untyped receiver gets every object's methods and no more.
+    assertEquals(
+      allLabelsOf(at("", "@mystery.nil")).sort(),
+      [...OBJECT_METHODS].sort(),
+    );
   });
 
   it("never offers a Kernel function after a dot", () => {

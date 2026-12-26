@@ -125,12 +125,14 @@ const attrGtkReader = (
  * Roots: `args`, `$args`, `@args`, `self.args`, `$gtk` (`args.gtk`), any
  * `x.args` (`$gtk.args`, `game.args`), `Geometry` / `::Geometry`, and in a
  * class with `attr_gtk` the bare readers (`outputs`, `inputs`, `gtk`, …).
- * Each further link is a bare name with no arguments or block. A local
- * (`outputs = args.outputs`), a user method, or `my_outputs` is not. */
+ * Each further link is a bare name with no arguments or block. A user method
+ * or `my_outputs` is not. Nor is a local (`outputs = args.outputs`), unless
+ * `followLocals`: completion then reads the chain it was assigned. */
 export const engineChain = (
   ctx: Ctx,
   uri: string,
   receiver: Node | null | undefined,
+  followLocals = false,
 ): string | null => {
   const path = (node: Node): string | null => {
     const bare = unwrapParens(node) ?? node;
@@ -146,10 +148,14 @@ export const engineChain = (
           : null;
       case "instance_variable":
         return bare.text === "@args" ? "args" : null;
-      case "identifier":
-        return bare.text === "args"
-          ? "args"
-          : attrGtkReader(ctx, uri, bare, bare.text);
+      case "identifier": {
+        if (bare.text === "args") return "args";
+        const reader = attrGtkReader(ctx, uri, bare, bare.text);
+        if (reader || !followLocals) return reader;
+        // Ends: each value is written before the local that reads it.
+        const value = ctx.resolver.localValue(uri, bare);
+        return value ? path(value) : null;
+      }
       case "call": {
         if (
           bare.childForFieldName("arguments") ||

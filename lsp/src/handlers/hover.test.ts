@@ -336,7 +336,8 @@ describe("hover — engine api", () => {
     }
     assertEquals(offers("ca"), ["solids"]);
     assertEquals(offers("ce"), ["solids"]);
-    assertEquals(offers("cn2"), []);
+    // Completion follows the local to its engine value; hover does not.
+    assertEquals(offers("cn2"), ["solids"]);
     const sig = signatureHelp(ctx, uri("g.rb"), {
       line: marks.sig.line,
       character: marks.sig.character + "notify(".length,

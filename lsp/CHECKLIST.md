@@ -36,6 +36,12 @@ Show every method the engine or the project can actually reach.
 - [x] One hop from a local or `@`/`@@` variable: literal RHS, `Klass.new`, or a
       unique `@return`. `shipped`
 - [x] Superclass and `include`d instance methods on a typed instance. `shipped`
+- [x] A receiver of unknown type completes what every object answers (`nil?`,
+      `is_a?`), and nothing else. `shipped`
+- [x] `String.`, `Object.`, `Kernel.` complete Class's or Module's methods.
+      `shipped`
+- [x] `Game::` completes the namespace's constants and class methods, not the
+      bare list. `shipped`
 - [x] Bare completion is locals, constants, and methods reachable on `self`.
       `shipped`
 - [x] `@` and `@@` names from the enclosing class chain. `shipped`
@@ -75,7 +81,8 @@ Show every method the engine or the project can actually reach.
 - [x] Hover, completion and signature help share one engine-receiver test:
       `$args.`, `@args.`, `self.args.`, `$gtk.`, `$gtk.args.` and, in a class
       with `attr_gtk`, the bare `outputs.` / `inputs.` / `keyboard.` / `gtk.`. A
-      local alias (`outputs = args.outputs; outputs.`) gets neither. `shipped`
+      local alias (`outputs = args.outputs; outputs.`) completes; hover and
+      signature help do not follow it. `shipped`
 - [x] A method the project redefines on an engine module
       (`module Geometry; def self.distance`) hovers as the project's def and
       says it overrides the engine's, as definition and diagnostics already
@@ -186,7 +193,8 @@ Warn only where the server owns the whole surface.
       does not stop later ones. `shipped`
 - [x] Unknown method, arity, keywords, and duck shapes for `Geometry` and
       `Easing` only. A method the project defines on either module is never
-      warned, and completes after `Geometry.`. `shipped`
+      warned, and completes after `Geometry.`. Nor is a name still being typed,
+      until the next edit elsewhere or a save. `shipped`
 - [x] Performance hints from the engine guide, at Information. `shipped`
 - [x] `drenv.toml` keys and unknown keys. `shipped`
 - [ ] Core classes (`Array`, `String`, …) never get those warnings. They have

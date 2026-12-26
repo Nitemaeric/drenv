@@ -515,9 +515,9 @@ perf hints are all version-independent and keep firing with an empty engine.
   AttrDR readers (`outputs`, `inputs`, `keyboard`, `gtk`, …) unless a local or
   the class's own method shadows them. Every further link is a bare name with no
   arguments or block, and the result must be an `engine.api` key. A local alias
-  (`outputs = args.outputs`) is not followed: the one-hop local typing types
-  literals and `Klass.new`, not engine chains. `engineConstant` is the cheap
-  constant-only part diagnostics uses.
+  (`outputs = args.outputs`) is followed only with `followLocals`, which
+  completion passes and hover and signature help do not. `engineConstant` is the
+  cheap constant-only part diagnostics uses.
 - `completion.ts`: `completion(ctx, uri, pos): unknown[]` — engine chains via
   `engineChain` on the receiver node (a constant chain such as `Geometry.` also
   lists the singleton methods the workspace index holds for that name),
@@ -528,7 +528,9 @@ perf hints are all version-independent and keep firing with an empty engine.
   operator around it is never taken. Space may come between the receiver and the
   dot, and a dot that starts its line continues the line above (past comment
   lines, not a blank one); space only follows what ends an expression, and a dot
-  with no receiver completes nothing.
+  with no receiver completes nothing. A receiver that does not type completes
+  `OBJECT_METHODS` only; `Game::` completes constants and class methods; mruby's
+  own constants (`CORE_CONSTANTS`) complete Class's or Module's methods.
 - `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api (only when the word
   is the method of a call whose receiver `engineChain` accepts, unless the
   project redefines that method on the engine module: then the project's def,
