@@ -303,7 +303,8 @@ describe("Workspace.indexFile with a dangling dot", () => {
       "end",
       "",
     ]);
-    const enemy = ws.defs.get("Game::Enemy")![0];
+    const enemy = ws.defs.get("Enemy")![0];
+    assertEquals(enemy.container, "Game");
     assertEquals(enemy.kind, "class");
     assertEquals(enemy.superclass, "Game::Player");
     assertEquals(ws.defs.get("run")![0].container, "Game::Enemy");
@@ -1694,8 +1695,8 @@ describe("Workspace.indexFile mixins, attrs, and names", () => {
     assertEquals(ws.defs.get("Bar")![0].container, "Foo");
     assertEquals(ws.defs.get("Mod")![0].container, undefined);
     assertEquals(ws.defs.get("Mod")![0].kind, "module");
-    assertEquals(ws.defs.get("A::B")![0].container, undefined);
-    assertEquals(ws.defs.get("Foo::Baz")![0].container, "Game");
+    assertEquals(ws.defs.get("B")![0].container, "A");
+    assertEquals(ws.defs.get("Baz")![0].container, "Game::Foo");
     assertEquals(ws.defs.get("::Foo"), undefined);
   });
 

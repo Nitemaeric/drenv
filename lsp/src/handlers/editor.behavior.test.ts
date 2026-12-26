@@ -176,6 +176,89 @@ describe("an alias of an engine receiver, every feature", () => {
   });
 });
 
+describe("a namespace opened as `Game::Tools`, every feature", () => {
+  const files = (line: string) => ({
+    "app/game.rb": `
+      module Game
+      end
+
+      # Things to hit with.
+      module Game::Tools
+        # Hits it.
+        # @param force [Integer]
+        def self.hammer force
+        end
+      end
+
+      # It bites.
+      class Game::Enemy
+        def bite
+        end
+      end
+
+      class Tools
+      end
+    `,
+    "app/main.rb": `def tick args\n  ${line}\nend\n`,
+  });
+
+  it("names it in full and shows its comment on hover", async () => {
+    const tools = (await given(files("Game::To‸ols.hammer(1)"))).hover();
+    assert(tools?.includes("**Game::Tools**"), String(tools));
+    assert(tools?.includes("Things to hit with."), String(tools));
+    const enemy = (await given(files("Game::En‸emy.new"))).hover();
+    assert(enemy?.includes("**Game::Enemy**"), String(enemy));
+    assert(enemy?.includes("It bites."), String(enemy));
+  });
+
+  it("names it in full on hover where it is opened", async () => {
+    const s = await given(`
+      module Game
+      end
+
+      # Things to hit with.
+      module Game::To‸ols
+      end
+
+      class Tools
+      end
+    `);
+    const hover = s.hover();
+    assert(hover?.includes("**Game::Tools**"), String(hover));
+    assert(hover?.includes("Things to hit with."), String(hover));
+    assertEquals(s.definition(), ["app/main.rb:5"]);
+  });
+
+  it("agrees with completion on its methods", async () => {
+    const s = await given(files("Game::Tools.ham‸mer(1)"));
+    assert(s.hover()?.includes("Game::Tools.hammer"), String(s.hover()));
+    assertEquals(s.definition(), ["app/game.rb:8"]);
+    const help = (await given(files("Game::Tools.hammer(‸)"))).signature();
+    assert(help?.label.includes("hammer(force"), String(help?.label));
+    const path = await given(files("Game::To‸ols.hammer(1)"));
+    assertEquals(path.definition(), ["app/game.rb:5"]);
+  });
+
+  it("does not answer for a method it does not have", async () => {
+    // `bite` is Enemy's. Nothing named that is reachable on the module.
+    const s = await given(files("Game::Tools.bi‸te"));
+    assertEquals(s.hover(), null);
+    assertEquals(s.definition(), []);
+  });
+
+  it("publishes nothing for it, right or half typed", async () => {
+    for (
+      const line of [
+        "Game::Tools.hammer(1)‸",
+        "Game::Tools.constants‸",
+        "Game::Enemy.new.bite‸",
+      ]
+    ) {
+      assertEquals((await given(files(line))).diagnostics(), [], line);
+    }
+  });
+});
+
 describe("engine calls as the user reads them", () => {
   it("accepts every method completion offers on an engine module", async () => {
     const s = await given(`

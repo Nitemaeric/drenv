@@ -398,22 +398,27 @@ export class Workspace {
         const superclass = node.type === "class"
           ? superclassPath(node) ?? undefined
           : undefined;
-        const def: Def = {
-          uri,
-          range: nodeRange(name),
-          kind: node.type as Def["kind"],
-          container: absolute ? undefined : container || undefined,
-          doc: docAbove(node.startPosition.row),
-          superclass,
-          ...(superclass ? { superclassCref: cref } : {}),
-          cref,
-        };
-        addDef(written, def);
         const inner = absolute
           ? written
           : container
           ? `${container}::${written}`
           : written;
+        // `module Game::Tools` is `Tools` in `Game`, like the nested form.
+        const at = inner.lastIndexOf("::");
+        const own = name.type === "scope_resolution"
+          ? name.childForFieldName("name") ?? name
+          : name;
+        const def: Def = {
+          uri,
+          range: nodeRange(own),
+          kind: node.type as Def["kind"],
+          container: at < 0 ? undefined : inner.slice(0, at),
+          doc: docAbove(node.startPosition.row),
+          superclass,
+          ...(superclass ? { superclassCref: cref } : {}),
+          cref,
+        };
+        addDef(at < 0 ? inner : inner.slice(at + 2), def);
         for (let i = 0; i < node.namedChildCount; i++) {
           visit(node.namedChild(i)!, inner, def, "instance", [inner, ...cref]);
         }

@@ -1279,6 +1279,148 @@ describe("completion on a constant that holds a value", () => {
   });
 });
 
+describe("completion on a namespace opened as `Game::Tools`", () => {
+  const at = (line: string, extra = "") =>
+    given({
+      "app/game.rb": `
+        module Game
+          LIMIT = 3
+        end
+
+        module Game::Tools
+          SIZE = 2
+
+          def self.hammer
+          end
+
+          def saw
+          end
+        end
+
+        class Game::Enemy
+          def self.spawn
+          end
+
+          def bite
+          end
+        end
+
+        module Game::Tools::Deep
+          def self.dig
+          end
+        end
+
+        module Outer
+          module Inner
+          end
+
+          module Inner::Kit
+            def self.open
+            end
+          end
+
+          class Inner::Box
+          end
+        end
+        ${extra}
+      `,
+      "app/main.rb": `def tick args\n  ${line}\nend\n`,
+    });
+
+  it("completes the module as a module, however deep or aliased", async () => {
+    const lines: Record<string, string> = {
+      "Game::Tools.‸": "hammer",
+      "::Game::Tools.‸": "hammer",
+      "Game::Tools::Deep.‸": "dig",
+      "Outer::Inner::Kit.‸": "open",
+      "Kit.‸": "hammer",
+    };
+    for (const [line, own] of Object.entries(lines)) {
+      const menu = (await at(line, "Kit = Game::Tools")).complete();
+      assertEquals(menu.top(1), [own], line);
+      assert(menu.has("module_function"), line);
+      assert(menu.has("constants"), line);
+      for (const name of ["new", "allocate", "superclass", "saw"]) {
+        assertFalse(menu.has(name), `${line} ${name}`);
+      }
+      onlyMembers(menu, line);
+    }
+  });
+
+  it("completes `self.` in its class methods as a module", async () => {
+    const s = await given(`
+      module Game
+      end
+
+      module Game::Tools
+        def self.hammer
+          self.‸
+        end
+      end
+    `);
+    const menu = s.complete();
+    assert(menu.has("module_function"));
+    assertFalse(menu.has("new"));
+  });
+
+  it("completes the class as a class, with and without a body", async () => {
+    const menu = (await at("Game::Enemy.‸")).complete();
+    assertEquals(menu.top(2), ["spawn", "new"]);
+    assert(menu.has("superclass"));
+    assertFalse(menu.has("module_function"));
+    assertFalse(menu.has("bite"));
+    const box = (await at("Outer::Inner::Box.‸")).complete();
+    assertEquals(box.top(1), ["new"]);
+    const made = (await at("Game::Enemy.new.‸")).complete();
+    assertEquals(made.top(1), ["bite"]);
+  });
+
+  it("lists both after `Game::`, by their own name and kind", async () => {
+    const menu = (await at("Game::‸")).complete();
+    assertEquals(menu.labels.sort(), ["Enemy", "LIMIT", "Tools"]);
+    assertEquals(menu.item("Tools")?.kind, Kind.Module);
+    assertEquals(menu.item("Enemy")?.kind, Kind.Class);
+    assertEquals((await at("Game::Tools::‸")).complete().labels.sort(), [
+      "Deep",
+      "SIZE",
+      "hammer",
+    ]);
+  });
+
+  it("offers them bare as it does any nested class or module", async () => {
+    const menu = (await at("‸")).complete();
+    assertEquals(menu.item("Tools")?.kind, Kind.Module);
+    assertEquals(menu.item("Enemy")?.kind, Kind.Class);
+    assertEquals(menu.labels.filter((l) => l.includes("::")), []);
+    noDuplicates(menu, "a bare name");
+  });
+
+  it("knows `attr_gtk` in a compact class", async () => {
+    const s = await given(`
+      module Game
+      end
+
+      class Game::Scene
+        attr_gtk
+
+        def render
+          outputs.‸
+        end
+      end
+    `);
+    assert(s.complete().has("sprites"));
+  });
+
+  it("reads both spellings of one module as one module", async () => {
+    const menu = (await at(
+      "Game::Tools.‸",
+      "module Game\n module Tools\n def self.wrench\n end\n end\n end",
+    )).complete();
+    assertEquals(menu.top(2).sort(), ["hammer", "wrench"]);
+    assertFalse(menu.has("new"));
+  });
+});
+
 describe("completion in code that does not parse yet", () => {
   const PLAYER = `
     class Player
