@@ -77,6 +77,13 @@ Show every method the engine or the project can actually reach.
       ternary branch. `shipped`
 - [x] Space before the dot (`pl .`) and a leading-dot line continuing a chain
       complete like `pl.`. `shipped`
+- [x] Keywords, where code can start and not where a name is given; those the
+      engine cannot run (`defined?`) are left out. `shipped`
+- [x] What a class or module body calls (`attr_accessor`, `include`, `attr_dr`),
+      and a hash's symbol keys in `h[:`. `shipped`
+- [x] `module_function :name` methods on their module. `shipped`
+- [x] A class's own methods first, then each ancestor's; a project method's row
+      shows its parameters and `@return`. `shipped`
 - [ ] `require` path completion. `out` — DragonRuby has no gem load path.
       Vendored libraries are indexed as source.
 - [ ] Ruby keyword snippets. `out` — the editor owns snippets. ruby-lsp and
@@ -101,6 +108,9 @@ Show every method the engine or the project can actually reach.
       show no method that shares the name. `#{…}`, `send(:x)`, `&:x`,
       `attr_reader :x` and a class in a YARD type still hover. A method on an
       array, hash, string or number is never one of a project class. `shipped`
+- [x] A local or an ivar shows its type, where completion is certain of it. A
+      built-in method shows its class and what it returns. `shipped`
+- [ ] Descriptions of mruby's built-in methods. `gap` — the engine ships none.
 - [x] Hover works in buffers that are not files (`untitled:`, `git:`): "defined
       in" names the buffer's path. `shipped`
 - [x] Leading comments rendered as markdown, with RDoc `+code+`. `shipped`

@@ -543,14 +543,18 @@ perf hints are all version-independent and keep firing with an empty engine.
   lines, not a blank one); space only follows what ends an expression, and a dot
   with no receiver completes nothing. A receiver that does not type completes
   `OBJECT_METHODS` only; `Game::` completes constants and class methods; mruby's
-  own constants (`CORE_CONSTANTS`) complete Class's or Module's methods.
+  own constants (`CORE_CONSTANTS`) complete Class's or Module's methods. `h[:`
+  completes the hash's keys. A bare name also gets `KEYWORDS`, and in a class or
+  module body `BODY_METHODS` and `CLASS_MACROS`, unless a name is being given
+  there (`NAMING`).
 - `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api (only when the word
   is the method of a call whose receiver `engineChain` accepts, unless the
   project redefines that method on the engine module: then the project's def,
   with an "Overrides DragonRuby's …" line, as definition and diagnostics do);
   instance/class variables (attr-doc borrowing); locals (`@param` doc
   extraction); def-site pinning; context candidates; reopened-namespace
-  collapse; ambiguous list. Order matters — preserve the spike's branch order.
+  collapse; ambiguous list; mruby's own methods (`builtin`), last. Order matters
+  — preserve the spike's branch order.
 - `navigation.ts`: `definition(ctx, uri, pos)`, `references(ctx, uri, pos)` —
   local narrowing (method-scoped references), receiver narrowing through
   `callTargets` (the same dispatch as hover), context narrowing, plain
@@ -699,9 +703,9 @@ recovers `runtime`, `recording` etc. from the accessors, and `gtk` — which is
 aliases; none have a dedicated md file). `args.cvars` and `args.pixel_arrays`
 appear as `args.` members but expose **no** static sub-members — their contents
 are runtime/user-defined (P5). Chain members are properties: no
-`signature`/`params`; `doc` is the first prose paragraph under the member's
-heading (until the next heading or code fence), else a generic
-`DragonRuby`args.CHAIN.member`` fallback.
+`signature`/`params`; `doc` is the first prose under the member's heading
+(`firstProse`: past a lead-in and its list, until the next heading or code
+fence), else a generic `DragonRuby`args.CHAIN.member`` fallback.
 
 **Class surfaces (`engine/surface.ts`).** The docs leave members out
 (`keyboard.key_down` is only in a table), so each chain whose object is an

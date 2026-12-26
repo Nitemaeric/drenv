@@ -92,9 +92,10 @@ A later pass over everyday Ruby and DragonRuby code: does the menu list what the
 receiver answers, and do completion and hover show its documentation? About 200
 cursor positions were asked over stdio against the real 7.25-pro docs, then
 written as `src/handlers/common-code.behavior.test.ts`. The wrong answers have
-since been fixed; the 11 `KNOWN GAP` tests there, all of something missing, are
-open. The server has no `completionItem/resolve`: a row's documentation is what
-it is sent with.
+since been fixed; 6 `KNOWN GAP` tests are left there, all of something missing:
+5 want a description this project has no source for, and `outputs.` by name
+alone is not typed on purpose (see [Still open](#still-open)). The server has no
+`completionItem/resolve`: a row's documentation is what it is sent with.
 
 **As expected**, completion and docs: YARD and plain comments on project methods
 (the same markdown in the menu, hover and signature help), inherited, mixed-in,
@@ -120,8 +121,9 @@ Hover with the cursor just past a word now answers for that word: at the end of
 
 ### Documentation missing
 
-- Built-in methods have a placeholder (`` mruby `Array#select` ``), and hover on
-  them shows nothing. Rows with a real description, 7.25-pro: Array 8 of 117,
+- Built-in methods have a placeholder (`` mruby `Array#select` ``). Hover names
+  the class and, where the verified tables have it, what the call returns, but
+  not what it does. Rows with a real description, 7.25-pro: Array 8 of 117,
   number 42 of 145, Hash (121), String (109), Range (58) and Symbol (16) none.
   The 41 methods every object answers and the Kernel functions have none. All
   that the engine's docs and source say is used: it ships patches to mruby, not
@@ -411,6 +413,11 @@ Each has behaviour tests in `completion.behavior.test.ts` or
 - Hover on a local or an ivar gives its type where that is certain, by the rules
   completion uses (`Type: Player`, `Array<Player>`, `args.outputs`). A local
   being assigned shows what it is given; a tagged parameter, its tag.
+- Hover on a built-in method showed nothing. It says whose it is and what the
+  call returns (`Array#select — mruby`, `Returns Array`), from the tables probed
+  in the engine; on `attr_dr` and the other macros, the engine's docs. A
+  description is still missing. In the samples 425 more of the 10,103 calls the
+  sweep asked about have a hover, and the 117 diagnostics are the same.
 
 ## Still open
 
@@ -419,7 +426,13 @@ Each has behaviour tests in `completion.behavior.test.ts` or
   of a mixed list, a comparison, sides of `||` or `? :` that differ or are
   unknown, and an `if`, `case` or `begin` used as a value.
 - `outputs.` where `outputs` is an `attr_accessor` or an untagged parameter (721
-  in the samples) has no type: the name alone would be a guess.
+  in the samples) has no type: the name alone would be a guess. The `KNOWN GAP`
+  for it records that choice.
+- What built-in methods do is not described (5 `KNOWN GAP`s: `Array#select`,
+  `String#upcase`, `Hash#fetch`, `nil?`, `puts`). The engine ships no text for
+  them, and standard Ruby's docs are not to be used.
+- `attr :hp` is read as a reader. In DragonRuby it is `attr_accessor`, so `hp=`
+  is missing from the index.
 - `private` is not read. mruby ignores it, so those methods stay offered.
 
 ## Suggested next steps

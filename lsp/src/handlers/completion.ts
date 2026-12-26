@@ -33,7 +33,7 @@ import {
 } from "../engine/core.ts";
 
 export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
-  const { ws, resolver, yard, engine } = ctx;
+  const { ws, resolver, engine } = ctx;
   const line = (ws.fileText(uri) ?? "").split("\n")[pos.line] ?? "";
   const prefix = line.slice(0, pos.character);
   const here = ws.fileTree(uri)?.rootNode.descendantForPosition({

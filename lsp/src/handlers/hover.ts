@@ -1,13 +1,29 @@
 import { fromFileUrl } from "@std/path";
 
 import type { Resolver } from "../resolve.ts";
-import { constantPath, CORE_CLASSES, coreOwners } from "../resolve.ts";
+import {
+  constantPath,
+  CORE_CLASSES,
+  coreOwners,
+  selfKind,
+} from "../resolve.ts";
+import {
+  BODY_METHODS,
+  CORE_BASELINE,
+  KERNEL_FUNCTIONS,
+  MATH_FUNCTIONS,
+  OBJECT_METHODS,
+} from "../engine/core.ts";
 import { splitParam } from "../yard.ts";
 import type { Node } from "../ruby.ts";
 import type { Def, Pos } from "../types.ts";
 import { constructors } from "./constructor.ts";
 import type { Ctx } from "./ctx.ts";
-import { definedInWorkspace, engineChain } from "./engine-receiver.ts";
+import {
+  definedInWorkspace,
+  engineChain,
+  engineConstant,
+} from "./engine-receiver.ts";
 import { uniquePlaces } from "./navigation.ts";
 import { knownMissing } from "./reach.ts";
 
@@ -134,7 +150,7 @@ const onCoreClass = (ctx: Ctx, cls: string, word: string): Def[] => {
 /** The type line of a variable, where its class is certain: the value it has
  * at `node`, or is given there. Else "". */
 const typeLine = (ctx: Ctx, uri: string, node: Node): string => {
-  const { ws, resolver, yard } = ctx;
+  const { ws } = ctx;
   let value: Node | null = node;
   // An ivar has one class everywhere. A local being written has the new one.
   if (node.type === "identifier" && node.parent) {
@@ -148,7 +164,13 @@ const typeLine = (ctx: Ctx, uri: string, node: Node): string => {
   if (!value) return "";
   const chain = engineChain(ctx, uri, value);
   if (chain) return chain === node.text ? "" : `\n\nType: \`${chain}\``;
-  const guess = resolver.receiverType(uri, value);
+  const type = typeOf(ctx, uri, value);
+  return type && `\n\nType: ${type}`;
+};
+
+/** The class of `value`, as markdown, or "" where it is not certain. */
+const typeOf = (ctx: Ctx, uri: string, value: Node): string => {
+  const guess = ctx.resolver.receiverType(uri, value);
   const classes = guess?.classes ?? (guess?.class ? [guess.class] : []);
   // `nil` alone is where a variable starts.
   if (classes.length === 0 || classes.every((c) => c === "NilClass")) return "";
@@ -156,7 +178,7 @@ const typeLine = (ctx: Ctx, uri: string, node: Node): string => {
   const type = classes.map((cls) =>
     cls === "Array" && element ? `Array<${element}>` : WRITTEN[cls] ?? cls
   ).join(", ");
-  return `\n\nType: ${yard.renderType(type, "")}`;
+  return ctx.yard.renderType(type, "");
 };
 
 /** As a YARD type names them. */
@@ -164,6 +186,49 @@ const WRITTEN: Record<string, string> = {
   NilClass: "nil",
   TrueClass: "true",
   FalseClass: "false",
+};
+
+/** A method Ruby itself has, on `cls` (a core class), on any object, or called
+ * bare: whose it is, and what this call returns. What it does is in neither
+ * the engine's docs nor its source. Null when `word` is not one there. */
+const builtin = (
+  ctx: Ctx,
+  uri: string,
+  node: Node | null | undefined,
+  word: string,
+  cls?: string,
+): string | null => {
+  const call = node?.parent?.type === "call" &&
+      node.parent.childForFieldName("method")?.id === node.id
+    ? node.parent
+    : null;
+  const recv = call?.childForFieldName("receiver");
+  let name: string | undefined;
+  let from = "mruby";
+  if (recv) {
+    if (cls && ctx.engine.coreMethods(cls)?.includes(word)) {
+      name = `${cls}#${word}`;
+      if (!CORE_BASELINE[cls]?.includes(word)) {
+        from = `DragonRuby ${ctx.engine.label}`;
+      }
+    } else if (engineConstant(recv) === "Math") {
+      if (MATH_FUNCTIONS.includes(word)) name = `Math.${word}`;
+    } else if (OBJECT_METHODS.includes(word)) name = `Kernel#${word}`;
+  } else if (node?.type === "identifier" || node?.type === "constant") {
+    const inBody = selfKind(node) === "singleton";
+    const macro = inBody && ctx.engine.methodDocs("Module")?.get(word);
+    if (macro) {
+      return `**${word}** — DragonRuby ${ctx.engine.label}\n\n${macro}`;
+    }
+    if (inBody && BODY_METHODS.includes(word)) name = `Module#${word}`;
+    else if (KERNEL_FUNCTIONS.includes(word)) {
+      // `String` alone is the class; `String(1)` is the function.
+      if (call || node.type === "identifier") name = `Kernel#${word}`;
+    }
+  }
+  if (!name) return null;
+  const type = call ? typeOf(ctx, uri, call) : "";
+  return `**${name}** — ${from}` + (type && `\n\nReturns ${type}`);
 };
 
 export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
@@ -319,6 +384,10 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
         const nearest = only
           ? onCoreClass(ctx, cls, word)
           : resolver.callTargets(uri, recv, word);
+        const ruby = nearest.length === 0 &&
+          (only || knownMissing(ctx, uri, recv, word)) &&
+          builtin(ctx, uri, nodeAt, word, cls);
+        if (ruby) return md(ruby);
         // The receiver's whole chain is visible and none of it has `word`:
         // no same-named method elsewhere stands in.
         if (
@@ -459,7 +528,8 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
       }${more}`,
     );
   }
-  return null;
+  const ruby = role ? null : builtin(ctx, uri, nodeAt, word);
+  return ruby && md(ruby);
 };
 
 // `Class#method` for instance methods, `Class.method` for singletons (P3),

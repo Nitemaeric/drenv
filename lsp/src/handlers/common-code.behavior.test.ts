@@ -808,6 +808,7 @@ describe("common code: diagnostics", () => {
 });
 
 describe("common code: empty where Ruby has an answer", () => {
+  // On purpose: the name alone would be a guess. See "Still open" in the audit.
   gap("`outputs.` where it is an attr_accessor or a parameter", async () => {
     offers(
       await file(
@@ -820,6 +821,7 @@ describe("common code: empty where Ruby has an answer", () => {
 });
 
 describe("common code: documentation missing", () => {
+  // Open for want of a source: the engine describes none of these.
   // `mruby `Array#select`` names the method again. It says nothing about it.
   const says = (item: Item | undefined) => {
     assert(item, "the row is listed");
@@ -837,10 +839,59 @@ describe("common code: documentation missing", () => {
       `${name} has a description in the menu`,
       async () => says((await tick(body)).complete().item(label)),
     );
-    gap(`${name} hovers`, async () => {
-      assert((await tick(body)).hover());
-    });
   }
+  it("a built-in method hovers with its class and what it returns", async () => {
+    // Not what it does: neither the engine nor its docs say.
+    const cases: [string, string][] = [
+      [
+        "items = []\nitems.sel‸ect { |i| i }",
+        "**Array#select** — mruby\n\nReturns `Array`",
+      ],
+      [
+        "name = 'a'\nname.up‸case",
+        "**String#upcase** — mruby\n\nReturns `String`",
+      ],
+      ["h = {}\nh.fe‸tch :a", "**Hash#fetch** — mruby"],
+      ["pl = Player.new 1\npl.ni‸l?", "**Kernel#nil?** — mruby"],
+      ["whatever.ni‸l?", "**Kernel#nil?** — mruby"],
+      ["pu‸ts 1", "**Kernel#puts** — mruby"],
+      ["Inte‸ger('1')", "**Kernel#Integer** — mruby\n\nReturns `Numeric`"],
+      ["Math.sq‸rt 4", "**Math.sqrt** — mruby\n\nReturns `Numeric`"],
+    ];
+    for (const [body, text] of cases) {
+      assertEquals((await tick(body)).hover(), text, body);
+    }
+  });
+  it("a class macro hovers with the engine's words", async () => {
+    assertStringIncludes(
+      (await file("class Boss\n  attr_‸dr\nend\n")).hover() ?? "",
+      "adds DragonRuby's environment methods",
+    );
+    assertEquals(
+      (await file("class Boss\n  attr_acc‸essor :a\nend\n")).hover(),
+      "**Module#attr_accessor** — mruby",
+    );
+  });
+  it("the project's own method of that name is the one shown", async () => {
+    const own = await file("# Says it.\ndef puts x\nend\npu‸ts 1\n");
+    assertStringIncludes(own.hover() ?? "", "Says it.");
+    const s = await file(
+      "class Boss\n  # Never.\n  def nil?\n  end\nend\nBoss.new.ni‸l?\n",
+    );
+    assertStringIncludes(s.hover() ?? "", "Never.");
+  });
+  it("a name that is no built-in of that class hovers nothing", async () => {
+    for (
+      const body of [
+        "h = {}\nh.up‸case",
+        "Player.new(1).pu‸ts",
+        "pl = Player.new 1\npl.up‸case",
+        "go(pu‸ts: 1)",
+        "z = :pu‸ts",
+        "attr_acc‸essor",
+      ]
+    ) assertEquals((await tick(body)).hover(), null, body);
+  });
   it("engine prose does not stop at `Invocation variants:`", async () => {
     assertStringIncludes(
       (await tick("Geometry.inter‸sect_rect? 1, 2")).hover()!,
