@@ -2270,18 +2270,17 @@ describe("Resolver.receiverType — percent, symbol, command, heredoc", () => {
     ].join("\n");
     ws.indexFile(uri, src);
     const r = new Resolver(ws);
-    const expectLit = (method: string, cls: string) => {
-      assertEquals(r.receiverType(uri, receiverOf(ws, uri, method)), {
-        class: cls,
-        source: "literal",
-      });
+    const expectLit = (method: string, cls: string, element?: string) => {
+      const guess = r.receiverType(uri, receiverOf(ws, uri, method));
+      assertEquals(guess?.element?.class, element);
+      assertEquals([guess?.class, guess?.source], [cls, "literal"]);
       assertEquals(
         literalCoreClass(receiverOf(ws, uri, method.replace("local", "call"))),
         cls,
       );
     };
-    expectLit("wlocal", "Array");
-    expectLit("ilocal", "Array");
+    expectLit("wlocal", "Array", "String");
+    expectLit("ilocal", "Array", "Symbol");
     expectLit("rlocal", "Regexp");
     expectLit("slocal", "Symbol");
     expectLit("xlocal", "String");

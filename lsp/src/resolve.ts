@@ -1,15 +1,33 @@
 import {
+  ADDS_ELEMENTS,
+  ADDS_LISTS,
+  ARRAY_CLASS_YIELDS,
   coreReturn,
+  ELEMENT_AT,
+  ELEMENT_BY,
   ENGINE_VALUE_CLASS,
+  ENUMERATOR_YIELDS,
+  KEEPS_ELEMENTS,
+  LISTS,
+  MAPS_ELEMENTS,
+  NUMBER_YIELDS,
+  NUMBER_YIELDS_INDEXED,
   NUMERIC_CONSTANTS,
+  ONE_ELEMENT,
+  REPLACES_ELEMENTS,
   SAME_OBJECT,
   TO_STRING,
+  YIELDS_ELEMENT,
+  YIELDS_INDEXED,
+  YIELDS_PAIR,
+  YIELDS_SELF,
+  YIELDS_SLICE,
 } from "./engine/core.ts";
 import { chainPath, dotEndsLine } from "./chain.ts";
 import type { Node } from "./ruby.ts";
 import type { ConstResolver, Def, Pos } from "./types.ts";
 import type { Workspace } from "./workspace.ts";
-import { armPaths } from "./yard.ts";
+import { armPaths, typeArms } from "./yard.ts";
 
 export type LocalHit = {
   role: "parameter" | "block parameter" | "local variable";
@@ -28,6 +46,11 @@ export type TypeGuess = {
   classes?: string[];
   source: "literal" | "new" | "ivar" | "return" | "yard" | "computed" | "field";
   keys?: string[];
+  /** What a list holds. Undefined when nothing says (`[]`); null when it is
+   * not one known class. */
+  element?: TypeGuess | null;
+  /** What an Enumerator yields, when that is more than an element. */
+  yields?: (TypeGuess | null)[];
 };
 
 /** One assignment of a constant or a field. `value` is null when it cannot be
@@ -45,6 +68,13 @@ type FieldWrite = ConstantWrite & {
   /** `+` for `+=`: the value is what the field held, sent this operator. */
   operator?: string;
 };
+
+/** Something put in a list: `list << value`. `list` when `value` is itself a
+ * list of them (`concat`). */
+type Addition = { uri: string; value: Node | null; list?: boolean };
+
+/** Where a variable is written, and what is added to the list it holds. */
+type VariableWrites = { writes: FieldWrite[]; added: Addition[] };
 
 /** A field: where it is named, and what is stored in it. */
 type FieldPlace = { places: FieldWrite[]; writes: FieldWrite[] };
@@ -104,10 +134,49 @@ const EITHER_SIDE = new Set(["||", "&&", "or", "and"]);
 const sameGuess = (a: TypeGuess, b: TypeGuess): boolean =>
   (a.classes ?? [a.class]).join() === (b.classes ?? [b.class]).join();
 
-/** What decides a call's return class besides its name. */
-type CallShape = { args: number | null; block: boolean };
+const NUMBER: TypeGuess = { class: "Numeric", source: "computed" };
+const STRING: TypeGuess = { class: "String", source: "computed" };
 
-const callShape = (call: Node): CallShape => {
+/** What a list holds, given what two parts of it do. `nil` beside a class is
+ * that class: the element may be missing. */
+const mergeElements = (
+  a: TypeGuess | null | undefined,
+  b: TypeGuess | null | undefined,
+): TypeGuess | null | undefined => {
+  if (a === undefined) return b;
+  if (b === undefined) return a;
+  if (!a || !b) return null;
+  if (a.class === "NilClass") return b;
+  if (b.class === "NilClass") return a;
+  if (!sameGuess(a, b)) return null;
+  const keys = [...new Set([...a.keys ?? [], ...b.keys ?? []])];
+  return {
+    ...a,
+    ...(keys.length > 0 ? { keys } : {}),
+    ...(a.class === "Array"
+      ? holding(a, mergeElements(a.element, b.element))
+      : {}),
+  };
+};
+
+/** `guess`, a list that holds `element`. */
+const holding = (
+  guess: TypeGuess,
+  element: TypeGuess | null | undefined,
+): TypeGuess => {
+  const { element: _, ...list } = guess;
+  return element === undefined ? list : { ...list, element };
+};
+
+/** What decides a call's return class besides its name. `from` is there when
+ * the arguments and the block can be read. */
+type CallShape = {
+  args: number | null;
+  block: boolean;
+  from?: { uri: string; args: Node[]; block: Node | null };
+};
+
+const callShape = (uri: string, call: Node): CallShape => {
   const args = (call.childForFieldName("arguments")?.namedChildren ?? [])
     .filter((a) => a && a.type !== "comment");
   const passed = args.filter((a) => a!.type !== "block_argument");
@@ -116,6 +185,11 @@ const callShape = (call: Node): CallShape => {
       ? null
       : passed.length,
     block: passed.length < args.length || !!call.childForFieldName("block"),
+    from: {
+      uri,
+      args: passed as Node[],
+      block: call.childForFieldName("block"),
+    },
   };
 };
 
@@ -320,6 +394,12 @@ const enclosingClass = (node: Node): Node | null => {
 const isAssignNode = (n: Node): boolean =>
   n.type === "assignment" || n.type === "operator_assignment";
 
+/** The statements `additionTo` reads. */
+const ADDING = ["binary", "call", "assignment", "operator_assignment"];
+
+const isStored = (n: Node): boolean =>
+  n.type === "instance_variable" || n.type === "class_variable";
+
 const isBlockNode = (n: Node): boolean =>
   n.type === "do_block" || n.type === "block";
 
@@ -394,6 +474,40 @@ const assignedIdents = (left: Node): Node[] => {
   return out;
 };
 
+/** Where a block binds `name`: which of its parameters, how many it has, and
+ * whether the name is `inner` to one (`|(a, b)|`). Null after a splat, and for
+ * a parameter with a default. */
+const paramPlace = (
+  block: Node,
+  name: string,
+): { place: number; of: number; inner: boolean } | null => {
+  const params = parametersOf(block)?.namedChildren.filter((p) =>
+    p && p.type !== "comment"
+  );
+  if (!params) {
+    const numbered = NUMBERED_PARAM.test(name)
+      ? [9, 8, 7, 6, 5, 4, 3, 2, 1].find((n) => numberedNode(block, `_${n}`))
+      : undefined;
+    return numbered
+      ? { place: Number(name.slice(1)) - 1, of: numbered, inner: false }
+      : null;
+  }
+  for (const [place, param] of params.entries()) {
+    if (param!.type === "identifier") {
+      if (param!.text === name) {
+        return { place, of: params.length, inner: false };
+      }
+    } else if (param!.type === "destructured_parameter") {
+      if (
+        param!.namedChildren.some((p) =>
+          p?.type === "identifier" && p.text === name
+        )
+      ) return { place, of: params.length, inner: true };
+    } else return null;
+  }
+  return null;
+};
+
 /** `_1`..`_9` written directly in this block, not in a nested block or lambda. */
 const numberedNode = (block: Node, name: string): Node | null => {
   if (!NUMBERED_PARAM.test(name)) return null;
@@ -463,6 +577,44 @@ const fieldTarget = (
   const name = target.namedChildCount === 2 ? target.namedChild(1) : null;
   return on && name?.type === "simple_symbol"
     ? { on, name, field: name.text.slice(1), index: true }
+    : null;
+};
+
+/** The list a statement adds to, and what it adds: `list << a << b`,
+ * `list.push a, b`, `list[0] = a`. */
+const additionTo = (
+  n: Node,
+  uri: string,
+): { on: Node; added: Addition[] } | null => {
+  if (n.type === "binary") {
+    if (n.childForFieldName("operator")?.type !== "<<") return null;
+    let on = n.childForFieldName("left");
+    const right = n.childForFieldName("right");
+    // The inner `list << a` is a node of its own.
+    while (
+      on?.type === "binary" && on.childForFieldName("operator")?.type === "<<"
+    ) on = on.childForFieldName("left");
+    return on && right ? { on, added: [{ uri, value: right }] } : null;
+  }
+  if (isAssignNode(n)) {
+    const left = n.childForFieldName("left");
+    const on = left?.type === "element_reference"
+      ? left.childForFieldName("object")
+      : null;
+    const value = compoundOperator(n) ? null : n.childForFieldName("right");
+    return on ? { on, added: [{ uri, value }] } : null;
+  }
+  const on = n.childForFieldName("receiver");
+  const name = n.childForFieldName("method")?.text ?? "";
+  if (!on) return null;
+  if (REPLACES_ELEMENTS.has(name)) return { on, added: [{ uri, value: null }] };
+  const args = callShape(uri, n).from!.args;
+  if (ADDS_ELEMENTS.has(name) || name === "insert") {
+    const values = name === "insert" ? args.slice(1) : args;
+    return { on, added: values.map((value) => ({ uri, value })) };
+  }
+  return name === "concat"
+    ? { on, added: args.map((value) => ({ uri, value, list: true })) }
     : null;
 };
 
@@ -1292,7 +1444,23 @@ export class Resolver implements ConstResolver {
     if (classes.length > 1) {
       return { class: classes[0]!, classes, source: "yard" };
     }
-    return { class: classes[0] ?? "", source: "yard" };
+    return {
+      class: classes[0] ?? "",
+      source: "yard",
+      ...(classes[0] === "Array"
+        ? { element: this.#yardElement(type, container) }
+        : {}),
+    };
+  }
+
+  /** The `Player` of `Array<Player>`. */
+  #yardElement(type: string, container: string): TypeGuess | null {
+    const arms = typeArms(type).filter((arm) => arm !== "nil");
+    const inner = arms.length === 1
+      ? arms[0]!.match(/^(?:::)?Array<(.+)>$/)?.[1]
+      : undefined;
+    const guess = inner ? this.#yardGuess(inner, container) : null;
+    return guess?.class ? guess : null;
   }
 
   #defAt(uri: string, name: Node): Def | undefined {
@@ -1557,6 +1725,13 @@ export class Resolver implements ConstResolver {
       : path;
   }
 
+  /** What the project adds to the lists in `args.state` (by path) and in
+   * instance and class variables (by name). */
+  #additions = {
+    fields: new Map<string, Addition[]>(),
+    variables: new Map<string, { at: Node; added: Addition[] }[]>(),
+  };
+
   #fieldIndex = new Map<string, Map<string, FieldPlace>>();
   #fieldGeneration = -1;
 
@@ -1602,9 +1777,31 @@ export class Resolver implements ConstResolver {
         add(path, key, { ...write, name, value });
       }
     };
+    const additions = this.#additions = {
+      fields: new Map(),
+      variables: new Map(),
+    };
     for (const uri of this.#ws.fileUris()) {
       const root = this.#ws.fileTree(uri)?.rootNode;
       if (!root) continue;
+      for (const n of root.descendantsOfType(ADDING)) {
+        const found = n && additionTo(n, uri);
+        const on = found && unwrapParens(found.on);
+        if (!found || !on) continue;
+        if (isStored(on)) {
+          additions.variables.set(on.text, [
+            ...additions.variables.get(on.text) ?? [],
+            { at: on, added: found.added },
+          ]);
+          continue;
+        }
+        const path = this.statePath(uri, on);
+        if (!path || path === "args.state") continue;
+        additions.fields.set(path, [
+          ...additions.fields.get(path) ?? [],
+          ...found.added,
+        ]);
+      }
       for (
         const assignment of root.descendantsOfType([
           "assignment",
@@ -1661,7 +1858,11 @@ export class Resolver implements ConstResolver {
     const writes = this.#fields().get(path.slice(0, at))?.get(
       path.slice(at + 1),
     )?.writes;
-    return writes?.length ? this.#agreed(path, writes) : null;
+    if (!writes?.length) return null;
+    return this.#agreed(path, () => ({
+      writes,
+      added: this.#additions.fields.get(path) ?? [],
+    }));
   }
 
   /** Variables being typed, and what each is taken to be meanwhile. */
@@ -1671,9 +1872,26 @@ export class Resolver implements ConstResolver {
    * one is unknown or they differ. `nil` is where a variable starts, so it
    * counts only on its own. `list = list.reject { … }` is typed with what the
    * other writes give. */
-  #agreed(key: string, writes: FieldWrite[]): TypeGuess | null {
+  #agreed(key: string, sites: () => VariableWrites): TypeGuess | null {
     const open = this.#assumed.get(key);
     if (open !== undefined) return open;
+    if (this.#agreedGeneration !== this.#ws.generation) {
+      this.#agreedTypes.clear();
+      this.#agreedGeneration = this.#ws.generation;
+    }
+    const known = this.#agreedTypes.get(key);
+    if (known !== undefined) return known;
+    // Nothing is assumed: the answer is the same for every question.
+    const settled = this.#assumed.size === 0 && !this.#typedWrites;
+    const guess = this.#agree(key, sites());
+    if (settled) this.#agreedTypes.set(key, guess);
+    return guess;
+  }
+
+  #agreedTypes = new Map<string, TypeGuess | null>();
+  #agreedGeneration = -1;
+
+  #agree(key: string, { writes, added }: VariableWrites): TypeGuess | null {
     this.#assumed.set(key, null);
     try {
       let guesses = writes.map((w) => this.#typeFieldWrite(key, w));
@@ -1690,17 +1908,44 @@ export class Resolver implements ConstResolver {
       }
       const held = guesses.filter((g) => g?.class !== "NilClass");
       if (held.some((g) => !g || !sameGuess(g, base))) return null;
-      return held.length === 1 ? base : { ...base, keys: undefined };
+      const keys = held.length === 1 ? base.keys : undefined;
+      if (base.class !== "Array") return { ...base, keys };
+      let element = held.map((g) => g!.element).reduce(mergeElements);
+      this.#assumed.set(key, holding(base, element));
+      element = mergeElements(element, this.#typeAdded(added));
+      return holding({ ...base, keys }, element);
     } finally {
       this.#assumed.delete(key);
     }
+  }
+
+  /** What `added` puts in a list. Undefined when it is empty. */
+  #typeAdded(added: Addition[]): TypeGuess | null | undefined {
+    let element: TypeGuess | null | undefined;
+    for (const { uri, value, list } of added) {
+      const guess = value && this.#typeValue(uri, value);
+      const one = list
+        ? guess?.class === "Array" ? guess.element : null
+        : guess ?? null;
+      element = mergeElements(element, one);
+      if (element === null) return null;
+    }
+    return element;
   }
 
   #typeFieldWrite(key: string, write: FieldWrite): TypeGuess | null {
     if (!write.operator) return this.#typeWrite(write);
     const on = this.#assumed.get(key);
     return on
-      ? this.#returned(on, write.operator, { args: 1, block: false })
+      ? this.#returned(on, write.operator, {
+        args: 1,
+        block: false,
+        from: {
+          uri: write.uri,
+          args: write.value ? [write.value] : [],
+          block: null,
+        },
+      })
       : null;
   }
 
@@ -1743,6 +1988,16 @@ export class Resolver implements ConstResolver {
   #typeValue(uri: string, value: Node): TypeGuess | null {
     const node = soleValue(value);
     if (!node) return null;
+    if (node.type === "array") {
+      const element = this.#typeAdded(
+        node.namedChildren.filter((n) => n && n.type !== "comment").map((n) =>
+          n!.type === "splat_argument"
+            ? { uri, value: n!.namedChild(0), list: true }
+            : { uri, value: n! }
+        ),
+      );
+      return holding({ class: "Array", source: "literal" }, element);
+    }
     const core = nodeClass(node);
     if (core) {
       const keys = node.type === "hash" ? hashLiteralKeys(node) : [];
@@ -1750,6 +2005,10 @@ export class Resolver implements ConstResolver {
         class: core,
         source: "literal",
         ...(keys.length ? { keys } : {}),
+        ...(node.type === "string_array" ? { element: STRING } : {}),
+        ...(node.type === "symbol_array"
+          ? { element: { class: "Symbol", source: "computed" } }
+          : {}),
       };
     }
     const computed = (cls: string): TypeGuess => ({
@@ -1771,8 +2030,31 @@ export class Resolver implements ConstResolver {
       case "right_assignment_list":
       case "splat_argument":
         return computed("Array");
-      case "range":
-        return computed("Range");
+      case "instance_variable":
+      case "class_variable":
+        return this.#typeIvar(uri, node);
+      case "range": {
+        const ends = ["begin", "end"].map((end) => {
+          const at = node.childForFieldName(end);
+          return at && this.#typeValue(uri, at);
+        });
+        return { ...computed("Range"), element: ends[0] ?? ends[1] ?? null };
+      }
+      // `[a: 1]` holds a hash.
+      case "pair":
+        return computed("Hash");
+      case "element_reference": {
+        const on = node.childForFieldName("object");
+        return on && this.#sentTo(uri, on, "[]", {
+          args: node.namedChildCount - 1,
+          block: false,
+          from: {
+            uri,
+            args: node.namedChildren.slice(1) as Node[],
+            block: null,
+          },
+        });
+      }
       case "constant":
       case "scope_resolution":
         return this.#typeConstant(node);
@@ -1799,7 +2081,15 @@ export class Resolver implements ConstResolver {
         if (!left || !operator) return null;
         return EITHER_SIDE.has(operator)
           ? agree(left, node.childForFieldName("right"))
-          : this.#sentTo(uri, left, operator, { args: 1, block: false });
+          : this.#sentTo(uri, left, operator, {
+            args: 1,
+            block: false,
+            from: {
+              uri,
+              args: [node.childForFieldName("right")!],
+              block: null,
+            },
+          });
       }
       case "identifier": {
         const field = this.#typePath(uri, node);
@@ -1810,21 +2100,32 @@ export class Resolver implements ConstResolver {
           : { nearest: null, count: 0 };
         if (count === 0) {
           if (scope && (isBlockNode(scope) || scope.type === "lambda")) {
-            return null; // a block parameter
+            return this.#typeBlockParam(uri, node, scope);
           }
           return this.#isMethodParam(node)
             ? this.#paramGuess(uri, node)
             : this.#sentToSelf(node, node.text, { args: 0, block: false });
         }
         // Written once: nothing between here and there can change its class.
-        if (count > 1 || !nearest) return null;
+        if (count > 1 || !nearest || !scope) return null;
         const held = this.localValue(uri, node);
-        return held ? this.#typeValue(uri, held) : this.#typeLocal(uri, node);
+        return held
+          ? this.#withAdded(uri, scope, node, this.#typeValue(uri, held))
+          : this.#typeLocal(uri, node);
       }
       case "call": {
         const built = this.#newClass(node);
         if (built) {
-          return built === "untyped" ? null : { class: built, source: "new" };
+          return built === "untyped" ? null : {
+            class: built,
+            source: "new",
+            ...(built === "Array"
+              ? holding(
+                { class: built, source: "new" },
+                this.#filled(uri, node),
+              )
+              : {}),
+          };
         }
         const method = node.childForFieldName("method")?.text;
         // `break` in a block ends the call with a value of its own.
@@ -1833,8 +2134,8 @@ export class Resolver implements ConstResolver {
         if (field) return field.guess;
         const recv = node.childForFieldName("receiver");
         return !recv || unwrapParens(recv)?.type === "self"
-          ? this.#sentToSelf(node, method, callShape(node))
-          : this.#sentTo(uri, recv, method, callShape(node));
+          ? this.#sentToSelf(node, method, callShape(uri, node))
+          : this.#sentTo(uri, recv, method, callShape(uri, node));
       }
       default:
         return null;
@@ -1880,6 +2181,16 @@ export class Resolver implements ConstResolver {
       if (!target || "writes" in target) return null;
       const own = this.nearestMethod(target.name, name, true);
       if (own) return this.#guessReturn(own);
+      if (
+        target.name === "Array" && YIELDS_ELEMENT.has(name) &&
+        ARRAY_CLASS_YIELDS.has(name) && name !== "any?" && name !== "all?" &&
+        name !== "each" && call.block
+      ) {
+        // `Array.map(list) { … }` is `list.map { … }`.
+        const list = call.from?.args[0];
+        const on = list && this.#typeValue(uri, list);
+        return on?.class === "Array" ? this.#returned(on, name, call) : null;
+      }
       const cls = target.name === "Math"
         ? coreReturn("Math", name, call)
         : null;
@@ -1903,7 +2214,219 @@ export class Resolver implements ConstResolver {
       : core
       ? coreReturn(on.class, name, call)
       : null;
-    return cls ? { class: cls, source: "computed" } : null;
+    if (on.class === "Array" || on.class === "Range") {
+      const one = this.#oneElement(on, name, call);
+      if (one) return one.guess;
+    }
+    if (!cls) return null;
+    const guess: TypeGuess = { class: cls, source: "computed" };
+    if (cls === "Array") return holding(guess, this.#listed(on, name, call));
+    if (cls === "Enumerator") {
+      guess.yields = this.#yieldedBy(on, name, call) ?? undefined;
+    }
+    return guess;
+  }
+
+  /** `list[0]`, `list.first`, `list.find { … }`: the element, when `name` is
+   * such a call. */
+  #oneElement(
+    on: TypeGuess,
+    name: string,
+    call: CallShape,
+  ): { guess: TypeGuess | null } | null {
+    const one = { guess: on.element ?? null };
+    if (ONE_ELEMENT.has(name) && call.args === 0) return one;
+    if (ELEMENT_BY.has(name) && call.block) return one;
+    if (on.class !== "Array" || !ELEMENT_AT.has(name)) return null;
+    const [at] = call.from?.args ?? [];
+    if (call.args === 1 && at) {
+      const index = this.#typeValue(call.from!.uri, at);
+      if (index?.class === "Numeric") return one;
+      if (index?.class !== "Range") return { guess: null };
+    } else if (call.args !== 2 || name === "dig" || name === "fetch") {
+      return { guess: null };
+    }
+    return { guess: { ...on, keys: undefined } };
+  }
+
+  /** What the Array that `on.name` returns holds. */
+  #listed(
+    on: TypeGuess,
+    name: string,
+    call: CallShape,
+  ): TypeGuess | null | undefined {
+    const uri = call.from?.uri ?? "";
+    // `insert(0, a)` puts `a` at 0.
+    const args = (call.from?.args ?? []).slice(name === "insert" ? 1 : 0);
+    const lists = LISTS.get(`${on.class}#${name}`);
+    if (lists) return { class: lists, source: "computed" };
+    if (MAPS_ELEMENTS.has(name)) return this.#blockValue(call);
+    if (name === "flat_map" || name === "collect_concat") {
+      const each = this.#blockValue(call);
+      return each?.class === "Array" ? each.element : null;
+    }
+    if (on.class !== "Array" && on.class !== "Range") return null;
+    if (name === "partition") {
+      return holding({ class: "Array", source: "computed" }, on.element);
+    }
+    if (!KEEPS_ELEMENTS.has(name)) return null;
+    const list = ADDS_LISTS.has(name);
+    if (!list && !ADDS_ELEMENTS.has(name) && name !== "insert") {
+      return on.element;
+    }
+    return mergeElements(
+      on.element,
+      this.#typeAdded(args.map((value) => ({ uri, value, list }))),
+    );
+  }
+
+  /** What `call`'s block returns: its last statement, unless a `next` leaves
+   * it earlier. */
+  #blockValue(call: CallShape): TypeGuess | null {
+    const block = call.from?.block;
+    const body = block?.childForFieldName("body");
+    if (!block || !body || block.descendantsOfType("next").length > 0) {
+      return null;
+    }
+    const last = body.namedChildren.filter((n) => n?.type !== "comment").at(-1);
+    return last ? this.#typeValue(call.from!.uri, last) : null;
+  }
+
+  /** What `Array.new(3) { … }` or `Array.new(3, 0)` holds. */
+  #filled(uri: string, node: Node): TypeGuess | null | undefined {
+    const call = callShape(uri, node);
+    if (call.block) return this.#blockValue(call);
+    if (call.args === 0) return undefined;
+    const value = call.args === 2 ? call.from!.args[1]! : null;
+    return value && this.#typeValue(uri, value);
+  }
+
+  /** `guess`, with what `scope` adds to the list the local `node` holds. */
+  #withAdded(
+    uri: string,
+    scope: Node,
+    node: Node,
+    guess: TypeGuess | null,
+  ): TypeGuess | null {
+    if (guess?.class !== "Array") return guess;
+    const key = `added:${uri}:${scope.id}:${node.text}`;
+    // `list << list.first` says nothing new.
+    if (this.#assumed.has(key)) return guess;
+    this.#assumed.set(key, null);
+    try {
+      const added = scope.descendantsOfType(ADDING).flatMap((n) => {
+        const found = n && additionTo(n, uri);
+        const on = found && unwrapParens(found.on);
+        return on?.type === "identifier" && on.text === node.text &&
+            localScope(on, on.text)?.id === scope.id
+          ? found!.added
+          : [];
+      });
+      return holding(
+        guess,
+        mergeElements(guess.element, this.#typeAdded(added)),
+      );
+    } finally {
+      this.#assumed.delete(key);
+    }
+  }
+
+  /** The class of a block parameter, by what the method the block is given to
+   * yields. */
+  #typeBlockParam(uri: string, node: Node, block: Node): TypeGuess | null {
+    const call = block.parent;
+    if (
+      call?.type !== "call" ||
+      call.childForFieldName("block")?.id !== block.id
+    ) return null;
+    const at = paramPlace(block, node.text);
+    if (!at) return null;
+    const yields = this.#yielded(uri, call);
+    if (!yields) return null;
+    // `|a, b|` takes one Array apart.
+    const spread = at.of > 1 && yields.length === 1;
+    const whole = spread ? yields[0] : yields[at.place];
+    if (!spread && !at.inner) return whole ?? null;
+    return whole?.class === "Array" && !(spread && at.inner)
+      ? whole.element ?? null
+      : null;
+  }
+
+  /** What `call` passes its block. Null when that is not known. */
+  #yielded(uri: string, call: Node): (TypeGuess | null)[] | null {
+    const name = call.childForFieldName("method")?.text;
+    const recv = call.childForFieldName("receiver");
+    if (!name || !recv) return null;
+    const shape = callShape(uri, call);
+    const path = constantPath(unwrapParens(recv));
+    if (path?.replace(/^::/, "") === "Array") {
+      if (this.#classNamed(unwrapParens(recv)!)) return null;
+      if (name === "new") return [NUMBER];
+      const list = shape.from!.args[0];
+      const on = ARRAY_CLASS_YIELDS.has(name) && list
+        ? this.#typeValue(uri, list)
+        : null;
+      return on?.class === "Array" ? this.#yieldedBy(on, name, shape) : null;
+    }
+    const on = this.#typeValue(uri, recv);
+    if (!on || (on.classes?.length ?? 1) > 1) return null;
+    return this.#yieldedBy(on, name, shape);
+  }
+
+  #yieldedBy(
+    on: TypeGuess,
+    name: string,
+    call: CallShape,
+  ): (TypeGuess | null)[] | null {
+    const core = CORE_CLASSES.has(on.class) || on.class === "Range" ||
+      on.class === "Enumerator";
+    for (const owner of core ? coreOwners(on.class) : [on.class]) {
+      if (this.nearestMethod(owner, name)) return null;
+    }
+    if (YIELDS_SELF.has(name)) return [on];
+    if (name === "each_with_object") {
+      const memo = call.from?.args[0];
+      return [
+        on.class === "Array" || on.class === "Range"
+          ? on.element ?? null
+          : null,
+        memo ? this.#typeValue(call.from!.uri, memo) : null,
+      ];
+    }
+    switch (on.class) {
+      case "Numeric":
+        return NUMBER_YIELDS.has(name)
+          ? [NUMBER]
+          : NUMBER_YIELDS_INDEXED.has(name)
+          ? [NUMBER, NUMBER]
+          : null;
+      case "String":
+        return name === "each_char" || name === "each_line"
+          ? [STRING]
+          : name === "each_byte"
+          ? [NUMBER]
+          : null;
+      case "Enumerator": {
+        if (!on.yields) return null;
+        if (name === "with_index" || name === "each_with_index") {
+          return [on.yields[0] ?? null, NUMBER];
+        }
+        return ENUMERATOR_YIELDS.has(name) ? on.yields : null;
+      }
+      case "Array":
+      case "Range": {
+        const one = on.element ?? null;
+        if (YIELDS_ELEMENT.has(name)) return [one];
+        if (YIELDS_INDEXED.has(name)) return [one, NUMBER];
+        if (YIELDS_PAIR.has(name)) return [one, one];
+        if (name === "each_index") return [NUMBER];
+        return YIELDS_SLICE.has(name)
+          ? [holding({ class: "Array", source: "computed" }, on.element)]
+          : null;
+      }
+      default:
+        return null;
+    }
   }
 
   /** What a call with no receiver, or on `self`, returns: a method of the
@@ -1961,11 +2484,29 @@ export class Resolver implements ConstResolver {
     ) {
       return this.#typeIvar(uri, node);
     }
-    if (node.type === "call") return this.#typeReturn(uri, node);
+    if (node.type === "call") {
+      return this.#typeReturn(uri, node) ?? this.#typeElement(uri, node);
+    }
+    if (node.type === "element_reference") return this.#typeElement(uri, node);
     if (node.type === "constant" || node.type === "scope_resolution") {
       return this.#typeConstant(node);
     }
     return null;
+  }
+
+  /** `list[0]` and `list.first`: what the list holds. */
+  #typeElement(uri: string, node: Node): TypeGuess | null {
+    const name = node.type === "element_reference"
+      ? "[]"
+      : node.childForFieldName("method")?.text ?? "";
+    const recv = node.childForFieldName("object") ??
+      node.childForFieldName("receiver");
+    if (
+      !recv ||
+      !(ONE_ELEMENT.has(name) || ELEMENT_AT.has(name) || ELEMENT_BY.has(name))
+    ) return null;
+    const on = this.#typeValue(uri, recv);
+    return on?.class === "Array" ? this.#typeValue(uri, node) : null;
   }
 
   /** The single literal RHS a local was assigned in `method`, if assigned
@@ -2090,13 +2631,19 @@ export class Resolver implements ConstResolver {
     if (!rhs) {
       // `@param` holds until a preceding assignment. A later write still
       // means the bare name is a local, so it must not use `@return`.
-      if (blocked || assignment) return null;
+      if (blocked && !assignment) {
+        return this.#typeBlockParam(uri, receiver, scope);
+      }
+      if (assignment) return null;
       if (this.#isMethodParam(receiver)) return this.#paramGuess(uri, receiver);
       if (writes > 0) return null;
       return this.#bareMethodReturn(receiver.text);
     }
 
     const core = nodeClass(rhs);
+    if (core === "Array") {
+      return this.#withAdded(uri, scope, receiver, this.#typeValue(uri, rhs));
+    }
     if (core) {
       const keys = rhs.type === "hash" ? hashLiteralKeys(rhs) : undefined;
       return {
@@ -2136,7 +2683,15 @@ export class Resolver implements ConstResolver {
     if (!owned) return null;
     const classes = this.#resolveArms(owned.type, owned.container);
     if (classes.length === 0) return null;
-    if (classes.length === 1) return { class: classes[0]!, source: "return" };
+    if (classes.length === 1) {
+      return {
+        class: classes[0]!,
+        source: "return",
+        ...(classes[0] === "Array"
+          ? { element: this.#yardElement(owned.type, owned.container) }
+          : {}),
+      };
+    }
     return { class: classes[0]!, classes, source: "return" };
   }
 
@@ -2175,6 +2730,7 @@ export class Resolver implements ConstResolver {
         uri,
         receiver,
         this.#ivarInScope(uri, receiver, scope),
+        (at, on) => at === uri && !enclosingClass(on),
       );
     }
     const ns = this.enclosingNamespace(receiver);
@@ -2183,7 +2739,12 @@ export class Resolver implements ConstResolver {
         ? this.#classChain(ns)
         : this.ancestors(ns),
     );
-    return this.#agreeIvar(uri, receiver, this.#ivarVisible(receiver, visible));
+    return this.#agreeIvar(
+      uri,
+      receiver,
+      this.#ivarVisible(receiver, visible),
+      (_, on) => visible.has(this.enclosingNamespace(on)),
+    );
   }
 
   #ivarInScope(
@@ -2237,6 +2798,7 @@ export class Resolver implements ConstResolver {
     uri: string,
     receiver: Node,
     assigned: { uri: string; node: Node }[],
+    isSame: (uri: string, variable: Node) => boolean,
   ): TypeGuess | null {
     const name = receiver.text;
     let nearest: { uri: string; node: Node } | null = null;
@@ -2274,11 +2836,45 @@ export class Resolver implements ConstResolver {
     const keys = rhsNodes.length === 1 && rhsNodes[0].type === "hash"
       ? hashLiteralKeys(rhsNodes[0])
       : undefined;
+    const cls = [...uniq][0]!;
+    const element = cls === "Array"
+      ? this.#storedElement(uri, receiver, rhsNodes, isSame)
+      : undefined;
     return {
-      class: [...uniq][0]!,
+      class: cls,
       source: "ivar",
       ...(keys?.length ? { keys } : {}),
+      ...(element === undefined ? {} : { element }),
     };
+  }
+
+  /** What the list in the instance or class variable `variable` holds: in the
+   * lists it is assigned and in what is added to it. While that is being read,
+   * nothing: `@list << @list.first` says nothing new. */
+  #storedElement(
+    uri: string,
+    variable: Node,
+    assigned: Node[],
+    isSame: (uri: string, variable: Node) => boolean,
+  ): TypeGuess | null | undefined {
+    const key = `added:${uri}:${
+      this.enclosingNamespace(variable)
+    }:${variable.text}`;
+    if (this.#assumed.has(key)) return this.#assumed.get(key)?.element;
+    this.#assumed.set(key, null);
+    try {
+      this.#fields();
+      const held = this.#typeAdded(
+        assigned.map((value) => ({ uri, value, list: true })),
+      );
+      this.#assumed.set(key, holding({ class: "Array", source: "ivar" }, held));
+      const added = (this.#additions.variables.get(variable.text) ?? [])
+        .filter(({ at, added }) => isSame(added[0]?.uri ?? "", at))
+        .flatMap(({ added }) => added);
+      return mergeElements(held, this.#typeAdded(added));
+    } finally {
+      this.#assumed.delete(key);
+    }
   }
 
   /** Class of a `*.new` call. `"untyped"` means the call is a constructor

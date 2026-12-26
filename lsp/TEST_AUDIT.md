@@ -83,7 +83,6 @@ six project shapes and over the wire. Two ways a user still met it, both fixed:
   Nothing tests a completion racing a `didChange` with document versions.
 - **Top-level ivars across files** (`@gizmo` assigned in `setup.rb`, used in
   `main.rb`) stay untyped; inside a class the whole workspace is read.
-- **Elements**: `items.each { |i| i. }` and `items.first.` have no type.
 - **CRLF, tabs, non-ASCII before the cursor**: probed by hand and correct
   (UTF-16 columns), but only `offsetAt` has a test for it.
 
@@ -135,8 +134,6 @@ Hover with the cursor just past a word now answers for that word: at the end of
 
 Each of these offers only what every object answers, or lacks the row:
 
-- **Elements and blocks**: `ps.each { |pl| pl. }`, `5.times { |i| i. }`,
-  `ps[0].`.
 - **Locals and ivars from an expression**: arithmetic, `map`, a ternary, a
   `[Player, nil]` return.
 - **Core**: ranges, symbols, `Math.`, `'a b'.split.`, `rescue => err` (neither
@@ -362,12 +359,17 @@ Each has behaviour tests in `completion.behavior.test.ts` or
   `args.outputs.sprites` an Array, `Grid.w` and `tick_count` numbers
   (`ENGINE_VALUES`, probed). None of it is used by diagnostics.
 
+- `ps[0].`, `ps.first.` and the parameters of a block (`ps.each { |pl| pl. }`,
+  `each_with_index`, `5.times { |i| i. }`) had no type. A list now has the class
+  its literal, its `<<`/`push` calls and `Array<Player>` tags agree on; a list
+  of several classes, or with one element of unknown class, has none.
+
 ## Still open
 
 - A constant completes only what every object answers when its class is not
   certain: a project method without `@return` (its body is not read), an element
-  (`LIST.first`, `LIST[0]`), a comparison, sides of `||` or `? :` that differ or
-  are unknown, and an `if`, `case` or `begin` used as a value.
+  of a mixed list, a comparison, sides of `||` or `? :` that differ or are
+  unknown, and an `if`, `case` or `begin` used as a value.
 - Only constants are typed from an expression. A local or an ivar (`w = 16 * 4`,
   then `w.`) still needs a literal, `Klass.new` or a tag.
 - `private` is not read. mruby ignores it, so those methods stay offered.

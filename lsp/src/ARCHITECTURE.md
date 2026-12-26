@@ -831,6 +831,13 @@ sameMethodLiteral(method: Node, name: string): Node | null;
    only alone, `x += v` is what `x` holds sent `+`, and a write that reads the
    field itself is typed with what the others give. `source: "field"`.
 
+7. **element and block parameter** — an Array's guess carries `element`: the
+   class its literal, its `<<`/`push` calls (`#additions`) and `Array<T>` tags
+   agree on. `null` is a list whose elements differ or are unknown, no `element`
+   a list nothing is known to be in. `#typeElement` reads one (`ps[0]`,
+   `ps.first`), `#yielded` what a method calls its block with (the `YIELDS_*`
+   tables in engine/core.ts).
+
 **Where inference may act (BINDING gate):**
 
 | consumer                                                 | may use                                                                                     |

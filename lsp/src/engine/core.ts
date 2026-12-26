@@ -558,6 +558,87 @@ export const coreReturn = (
   return null;
 };
 
+const words = (list: string): ReadonlySet<string> => new Set(list.split(" "));
+
+// What happens to the elements of a list. Each was called, with a block where
+// it takes one, in the running DragonRuby 7.25 engine.
+
+/** Array and Range methods whose Array holds (some of) the same elements. */
+export const KEEPS_ELEMENTS: ReadonlySet<string> = words(
+  "each each_with_index reverse_each select filter find_all reject reverse " +
+    "uniq compact shuffle rotate sort sort_by take take_while drop " +
+    "drop_while first last to_a entries delete_if keep_if reject_nil " +
+    "values_at slice [] - & * concat push append unshift prepend insert << + |",
+);
+/** … that also hold what the arguments add: lists, or single elements. */
+export const ADDS_LISTS: ReadonlySet<string> = words("+ | concat");
+export const ADDS_ELEMENTS: ReadonlySet<string> = words(
+  "<< push append unshift prepend",
+);
+/** … that hold what the block returns. */
+export const MAPS_ELEMENTS: ReadonlySet<string> = words(
+  "map collect map_with_index filter_map",
+);
+/** Methods that return one element (or nil): without arguments, with an index,
+ * or with a block. `min` and `max` compare with a block or without. */
+export const ONE_ELEMENT: ReadonlySet<string> = words(
+  "first last sample pop shift min max second third",
+);
+export const ELEMENT_AT: ReadonlySet<string> = words(
+  "[] at slice fetch dig delete_at",
+);
+export const ELEMENT_BY: ReadonlySet<string> = words(
+  "find detect min_by max_by",
+);
+
+/** Methods that change a list in place to something the index cannot tell. */
+export const REPLACES_ELEMENTS: ReadonlySet<string> = words(
+  "map! collect! replace fill",
+);
+
+/** Methods that call their block with one element of the list. */
+export const YIELDS_ELEMENT: ReadonlySet<string> = words(
+  "each map collect select filter reject find detect find_index index " +
+    "flat_map collect_concat sort_by min_by max_by group_by partition all? " +
+    "any? none? one? count sum reverse_each find_all take_while drop_while " +
+    "delete_if keep_if select! filter! reject! map! collect! filter_map uniq " +
+    "cycle",
+);
+/** … with an element and its index, with two elements, or with several in an
+ * Array. */
+export const YIELDS_INDEXED: ReadonlySet<string> = words(
+  "each_with_index map_with_index",
+);
+export const YIELDS_PAIR: ReadonlySet<string> = words("sort sort! min max");
+export const YIELDS_SLICE: ReadonlySet<string> = words("each_slice each_cons");
+/** What a number's own iterators yield: itself, or itself and its index. */
+export const NUMBER_YIELDS: ReadonlySet<string> = words(
+  "times each map flat_map upto downto step",
+);
+export const NUMBER_YIELDS_INDEXED: ReadonlySet<string> = words(
+  "each_with_index map_with_index times_with_index",
+);
+/** `each_with_index.map { |x, i| }`: methods of an Enumerator that pass on
+ * everything it yields. */
+export const ENUMERATOR_YIELDS: ReadonlySet<string> = words(
+  "each map collect select reject find any? flat_map sort_by",
+);
+/** `Array.each(list) { |x| }`. */
+export const ARRAY_CLASS_YIELDS: ReadonlySet<string> = words(
+  "each map select reject any? all? filter_map flat_map map_with_index " +
+    "each_with_index",
+);
+/** Every object: the block gets the object itself. */
+export const YIELDS_SELF: ReadonlySet<string> = words("tap then yield_self");
+
+/** The class of the elements a String or number method lists. */
+export const LISTS: ReadonlyMap<string, string> = new Map([
+  ["String#split", "String"],
+  ["String#chars", "String"],
+  ["String#lines", "String"],
+  ["String#bytes", "Numeric"],
+]);
+
 /** What the engine's readers return, where it is always the same class. Each
  * was called in the running DragonRuby 7.25 engine and its source read: one
  * that can also be `nil` or `true` (`keyboard.left`, `mouse.click`) is left

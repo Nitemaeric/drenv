@@ -135,6 +135,12 @@ describe("common code: what completes", () => {
     "a render target": ["args.outputs[:hud].‸", ["sprites"]],
     "`args.inputs.keyboard.`": ["args.inputs.keyboard.‸", ["key_down"]],
     "`args.outputs.sprites.`": ["args.outputs.sprites.‸", ["each"]],
+    "a block parameter over an array": [
+      "[Player.new(1)].each { |pl| pl.‸ }",
+      ["equip"],
+    ],
+    "the index of `times`": ["5.times { |i| i.‸ }", ["abs"]],
+    "an element by index": ["ps = [Player.new(1)]\nps[0].‸", ["equip"]],
   };
   for (const [name, [body, labels]] of Object.entries(cases)) {
     it(name, async () => {
@@ -508,12 +514,6 @@ describe("common code: diagnostics", () => {
 
 describe("common code: empty where Ruby has an answer", () => {
   const missing: Record<string, [string, string[]]> = {
-    "a block parameter over an array": [
-      "[Player.new(1)].each { |pl| pl.‸ }",
-      ["equip"],
-    ],
-    "the index of `times`": ["5.times { |i| i.‸ }", ["abs"]],
-    "an element by index": ["ps = [Player.new(1)]\nps[0].‸", ["equip"]],
     "a local from arithmetic": ["w = 16 * 4\nw.‸", ["times"]],
     "an ivar from arithmetic": ["@w = 1280 / 2\n@w.‸", ["times"]],
     "a local from `map`": ["w = [1].map { |x| x }\nw.‸", ["each"]],

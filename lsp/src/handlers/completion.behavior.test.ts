@@ -1420,6 +1420,15 @@ describe("completion on a constant that holds a computed value", () => {
     }
   }
 
+  it("reads one element of a list of one class", async () => {
+    for (const call of [".first", "[0]", ".max"]) {
+      const menu = (await at(`MAX = [1, 2]${call}`)).complete();
+      assert(menu.has("clamp"), call);
+      assertFalse(menu.has("upcase"), call);
+      assertFalse(menu.has("each_slice"), call);
+    }
+  });
+
   it("keeps a hash's keys through `dup` and `tap`", async () => {
     const menu = (await at("MAX = { speed: 3 }.dup.freeze")).complete();
     assertEquals(menu.top(1), ["speed"]);
@@ -1483,10 +1492,10 @@ describe("completion on a constant that holds a computed value", () => {
         "MAX = nowhere",
         "MAX = Player.guess",
         "MAX = Player.new.hp",
-        // An element, or nil.
-        "MAX = [1, 2].first",
-        "MAX = [1, 2][0]",
-        "MAX = [1, 2].max",
+        // A list whose elements have different classes, or none to read.
+        "MAX = [1, 'a'].first",
+        "MAX = [1, compute][0]",
+        "MAX = [].max",
         "MAX = { a: 1 }[:a]",
         "MAX = [1, 2].sum",
         // Without a block, an Enumerator.

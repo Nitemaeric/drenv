@@ -312,3 +312,133 @@ describe("the engine's constants and objects", () => {
     await none(["args.inputs.keyboard.key_down.g.‸"]);
   });
 });
+
+describe("elements and block parameters", () => {
+  it("an element of an array literal", async () => {
+    await all([
+      ["ps = [Player.new]\nps[0].‸", "equip"],
+      ["ps = [Player.new]\nps[-1].‸", "equip"],
+      ["ps = [Player.new, nil]\nps.first.‸", "equip"],
+      ["ps = [Player.new]\nps[0]&.‸", "equip"],
+      ["ps = [Player.new]\nps[0..1].‸", "each"],
+      ["ps = [Player.new]\nps[0..1].last.‸", "equip"],
+      ["ps = [[Player.new]]\nps[0][0].‸", "equip"],
+      ["ps = [{ hp: 1 }, { hp: 2, mp: 3 }]\nps[0].‸", "hp", "mp", "keys"],
+      ["ps = %w[a b]\nps[0].‸", "upcase"],
+      ["ps = [Player.new]\nps.sample.‸", "equip"],
+      ["ps = [Player.new]\nps.find { |pl| pl.x }.‸", "equip"],
+      ["ps = [Player.new]\nps[0].equip(1).‸", "swing"],
+    ]);
+  });
+
+  it("the parameters of a block, by what the method yields", async () => {
+    await all([
+      ["[Player.new].each { |pl| pl.‸ }", "equip"],
+      ["[Player.new].each do |pl|\n  if pl\n    pl.‸\n  end\nend", "equip"],
+      ["[Player.new].each { |pl| pl.eq‸ }", "equip"],
+      ["[Player.new].each { _1.‸ }", "equip"],
+      ["[Player.new].each_with_index { |pl, i| pl.‸ }", "equip"],
+      ["[Player.new].each_with_index { |pl, i| i.‸ }", "times"],
+      ["[Player.new].each_with_index.map { |pl, i| pl.‸ }", "equip"],
+      ["[Player.new].each_with_index.map { |pl, i| i.‸ }", "times"],
+      ["[Player.new].reject { |a| a }.sort_by { |pl| pl.‸ }", "equip"],
+      ["[Player.new].each_slice(2) { |a, b| b.‸ }", "equip"],
+      ["[Player.new].each_slice(2) { |a| a.‸ }", "each"],
+      ["[[Player.new]].each { |(pl)| pl.‸ }", "equip"],
+      ["[Player.new].each_with_object([]) { |pl, memo| memo.‸ }", "each"],
+      ["Array.each([Player.new]) { |pl| pl.‸ }", "equip"],
+      ["5.times { |i| i.‸ }", "abs"],
+      ["1.upto(9) { |i| i.‸ }", "abs"],
+      ["(0..9).each { |i| i.‸ }", "abs"],
+      ["Array.new(3) { |i| i.‸ }", "abs"],
+      ["'ab'.each_char { |c| c.‸ }", "upcase"],
+      ["Player.new.tap { |pl| pl.‸ }", "equip"],
+      ["[{ hp: 1 }].each { |h| h.‸ }", "hp"],
+    ]);
+    const s = await tick("[Player.new].each { |pl| pl.eq‸uip 1 }");
+    assertEquals(s.definition(), ["app/game.rb:4"]);
+    assertStringIncludes(s.hover()!, "Entity#equip");
+  });
+
+  it("what the project adds to a list", async () => {
+    await all([
+      ["ps = []\nps << Player.new\nps[0].‸", "equip"],
+      [
+        "ps = []\nps.push Player.new, Player.new\nps.each { |pl| pl.‸ }",
+        "equip",
+      ],
+      [
+        "args.state.ps ||= []\nargs.state.ps << { hp: 1 }\nargs.state.ps.each { |e| e.‸ }",
+        "hp",
+      ],
+      [
+        "args.state.ps ||= []\nargs.state.ps << Player.new\nps = args.state.ps\nps.first.‸",
+        "equip",
+      ],
+      [
+        "args.state.ps ||= []\nargs.state.ps += [Player.new]\nargs.state.ps.first.‸",
+        "equip",
+      ],
+    ]);
+    lists(
+      await file(
+        "class Game\n  def initialize\n    @ps = []\n  end\n  def add\n    @ps << Player.new\n  end\n  def go\n    @ps.each { |pl| pl.‸ }\n  end\nend\n",
+      ),
+      "equip",
+    );
+  });
+
+  it("`@param` and `@return` of `Array<Player>`", async () => {
+    const tagged = (use: string) =>
+      file(
+        `# @param ps [Array<Player>]\n# @return [Array<Player>]\ndef go ps\n  ${use}\nend\n`,
+      );
+    lists(await tagged("ps.each { |pl| pl.‸ }"), "equip");
+    lists(await tagged("ps[0].‸"), "equip");
+    lists(await tagged("go(1).first.‸"), "equip");
+  });
+
+  it("are not guessed", async () => {
+    await none([
+      "ps = [Player.new, Enemy.new]\nps[0].‸",
+      "ps = [Player.new, spawn(1)]\nps[0].‸",
+      "ps = [Player.new]\nps << Enemy.new\nps[0].‸",
+      "ps = [Player.new]\nps[1] = Enemy.new\nps[0].‸",
+      "ps = [Player.new]\nps.concat others\nps.each { |pl| pl.‸ }",
+      "ps = []\nps[0].‸",
+      "ps = []\nps.each { |pl| pl.‸ }",
+      "ps = [Player.new]\nps[at].‸",
+      "ps.each { |pl| pl.‸ }",
+      "[Player.new].each { |*pl| pl.‸ }",
+      "[Player.new].inject { |memo, pl| memo.‸ }",
+      "{ a: 1 }.each { |k, v| v.‸ }",
+      "->(pl) { pl.‸ }",
+      "spawn { |pl| pl.‸ }",
+      "[Player.new].each { |pl| pl = spawn 1\n pl.‸ }",
+    ]);
+  });
+});
+
+describe("values that are read from themselves", () => {
+  it("end, and keep what the other writes say", async () => {
+    await all([
+      ["ps = [Player.new]\nps << ps.first\nps[0].‸", "equip"],
+      ["@ps = [Player.new]\n@ps << @ps.first\n@ps[0].‸", "equip"],
+      ["@ps = [Player.new]\n@ps.each { |a| @ps << a }\n@ps[0].‸", "equip"],
+      [
+        "args.state.ps = [Player.new]\nargs.state.ps << args.state.ps.first\nargs.state.ps[0].‸",
+        "equip",
+      ],
+      [
+        "args.state.ps = [Player.new]\nargs.state.ps.each { |a| args.state.ps << a }\nargs.state.ps[0].‸",
+        "equip",
+      ],
+    ]);
+    await none([
+      "@a = [@b]\n@b = [@a]\n@a[0].foo.‸",
+      "@a = []\n@a << @b\n@b = []\n@b << @a\n@a[0].foo.‸",
+      "a = [b]\nb = [a]\na[0].x.‸",
+      "a = a.map { |x| a }\na[0].‸",
+    ]);
+  });
+});
