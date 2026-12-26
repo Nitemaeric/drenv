@@ -92,7 +92,7 @@ A later pass over everyday Ruby and DragonRuby code: does the menu list what the
 receiver answers, and do completion and hover show its documentation? About 200
 cursor positions were asked over stdio against the real 7.25-pro docs, then
 written as `src/handlers/common-code.behavior.test.ts`. The wrong answers have
-since been fixed; the 21 `KNOWN GAP` tests there, all of something missing, are
+since been fixed; the 20 `KNOWN GAP` tests there, all of something missing, are
 open. The server has no `completionItem/resolve`: a row's documentation is what
 it is sent with.
 
@@ -138,8 +138,8 @@ Hover with the cursor just past a word now answers for that word: at the end of
 
 Fixed, but for these rows, which are not in the menu:
 
-- **Words**: keywords, `attr_accessor`, `include`, hash keys in `h[:`,
-  `module_function` methods.
+- **Words**: `attr_accessor`, `include`, hash keys in `h[:`, `module_function`
+  methods.
 
 ### Order
 
@@ -390,6 +390,11 @@ Each has behaviour tests in `completion.behavior.test.ts` or
 
 - After an edit, completion reads again only the edited file for the fields and
   variables it knows: 5 ms in a project of 10,000 lines, 30 ms in one of 80,000.
+
+- Keywords were not in the menu. They are where code can start, not where a name
+  is given (`def go n`, `|n|`, `for n`, `:n`). Each was run in the 7.25 engine,
+  so `defined?` (raises), `BEGIN` and `END` (syntax errors) and `redo` (acts as
+  `next` in a block) are left out. One typed in full leads the menu.
 
 ## Still open
 

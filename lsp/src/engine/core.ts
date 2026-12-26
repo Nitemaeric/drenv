@@ -554,6 +554,16 @@ export const KERNEL_FUNCTIONS: readonly string[] = [
   "String",
 ];
 
+/** The keywords completion offers, common ones first. Each was run in the
+ * DragonRuby 7.25 engine. Left out: `defined?` (raises there), `BEGIN` and
+ * `END` (syntax errors), and `redo`, which in a block goes on to the next
+ * item as `next` does. */
+export const KEYWORDS: readonly string[] =
+  ("if unless else elsif end def do return class module case when then while " +
+    "until for in begin rescue ensure retry next break yield super self nil " +
+    "true false and or not alias undef __method__ __FILE__ __LINE__")
+    .split(" ");
+
 // What every class and module answers (`Factory.name`, `Geometry.constants`),
 // ranked with OBJECT_METHODS after the receiver's own singleton methods.
 // Verified the same two ways: each name is in `Module.instance_methods -

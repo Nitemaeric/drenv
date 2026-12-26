@@ -170,6 +170,7 @@ describe("common code: what completes", () => {
       ["StandardError"],
     ],
     "a `for` variable": ["for idx in [1]\n  id‸\nend", ["idx"]],
+    "keywords": ["unl‸", ["unless"]],
   };
   for (const [name, [body, labels]] of Object.entries(cases)) {
     it(name, async () => {
@@ -178,7 +179,7 @@ describe("common code: what completes", () => {
       const [first] = s.complete().items;
       const kinds: number[] = /\.‸|::‸/.test(body)
         ? [Kind.Method, Kind.Field]
-        : [Kind.Variable, Kind.Class];
+        : [Kind.Variable, Kind.Class, Kind.Keyword];
       assert(kinds.includes(first.kind as number), first.label);
     });
   }
@@ -201,6 +202,63 @@ describe("common code: what completes", () => {
     const mixin = (await file("class Boss\n  include Mov‸\nend\n")).complete();
     assertEquals(mixin.labels[0], "Movable");
     assertEquals(mixin.items[0].kind, Kind.Module);
+  });
+});
+
+describe("common code: keywords", () => {
+  const rows = (menu: { items: Item[] }) =>
+    menu.items.filter((i) => i.kind === Kind.Keyword).map((i) => i.label);
+
+  it("each is offered where a statement or a value starts", async () => {
+    for (const body of ["‸", "x = ‸", "puts(‸)", "return ‸", "x if ‸"]) {
+      const menu = (await tick(body)).complete();
+      for (const word of ["if", "end", "nil", "self", "yield"]) {
+        assert(rows(menu).includes(word), `${word} in ${body}`);
+      }
+    }
+  });
+  it("what the engine cannot run is not", async () => {
+    // `defined?`, `BEGIN` and `END` raise there; `redo` in a block is `next`.
+    const menu = (await tick("‸")).complete();
+    for (const word of ["defined?", "BEGIN", "END", "redo"]) {
+      assertFalse(menu.has(word), word);
+    }
+  });
+  it("one typed in full leads, a partial one comes after the project's names", async () => {
+    const source = (word: string) =>
+      file(`def end_turn\nend\ndef go\n  ${word}‸\nend\n`);
+    assertEquals((await source("end")).complete().top(2), ["end", "end_turn"]);
+    assert((await source("en")).complete().ranks("end_turn", "end"));
+  });
+  it("not after a dot, in a symbol, or where a name is being given", async () => {
+    for (
+      const line of [
+        "5.‸",
+        "x = :un‸",
+        "Player::‸",
+        "[1].each { |n‸| }",
+        "[1].each do |a, n‸|\nend",
+        "for n‸ in [1]\nend",
+        "undef n‸",
+        "# un‸",
+        "'un‸'",
+      ]
+    ) assertEquals(rows((await tick(line)).complete()), [], line);
+    for (
+      const line of [
+        "def n‸\nend",
+        "def go n‸\nend",
+        "def go(a, n‸)\nend",
+        "class N‸\nend",
+        "class Boss < N‸\nend",
+        "module N‸\nend",
+      ]
+    ) assertEquals(rows((await file(line)).complete()), [], line);
+  });
+  it("`def self`, a default value and `for … in` are", async () => {
+    assertEquals(rows((await file("def se‸\nend\n")).complete()), ["self"]);
+    offers(await file("def go(a = ni‸)\nend\n"), "nil");
+    offers(await tick("for n in‸ [1]\nend"), "in");
   });
 });
 
@@ -547,7 +605,6 @@ describe("common code: diagnostics", () => {
 describe("common code: empty where Ruby has an answer", () => {
   const missing: Record<string, [string, string[]]> = {
     "hash keys in `h[:`": ["h = { hp: 1 }\nh[:‸]", ["hp"]],
-    "keywords": ["unl‸", ["unless"]],
   };
   for (const [name, [body, labels]] of Object.entries(missing)) {
     gap(name, async () => offers(await tick(body), ...labels));

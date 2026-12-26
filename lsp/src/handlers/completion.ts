@@ -20,6 +20,7 @@ import {
   CORE_BASELINE,
   CORE_CONSTANTS,
   KERNEL_FUNCTIONS,
+  KEYWORDS,
   MATH_FUNCTIONS,
   MODULE_METHODS,
   MODULE_ONLY_METHODS,
@@ -366,14 +367,18 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // only holds its letters somewhere (`functIon_…_deFault`) is noise that
   // would lead the menu. Names it starts (`iffy`) stay.
   const meant = (list: unknown[]) =>
-    KEYWORDS.has(typed)
+    IS_KEYWORD.has(typed)
       ? (list as { label: string; kind: number }[]).filter((i) =>
         !((i.kind === 2 || i.kind === 3) && matchTier(i.label, typed) === 2)
       )
       : list;
+  const keywords = keywordsAt(prefix, typed) as { label: string }[];
   return ranked([
+    // `end` typed in full is `end`, not the project's `end_turn`.
+    { origin: "user", items: keywords.filter((k) => k.label === typed) },
     { origin: "user", items: meant(items) },
     { origin: "provided", items: [...readers, ...modules] },
+    { origin: "mruby", items: keywords },
     {
       origin: "mruby",
       items: [
@@ -401,11 +406,30 @@ const engineDoc = (ctx: Ctx, path: string): string => {
   )?.doc ?? `DragonRuby \`${path}\``;
 };
 
-const KEYWORDS: ReadonlySet<string> = new Set(
-  ("alias and begin break case class def do else elsif end ensure false for " +
-    "if in module next nil not or redo rescue retry return self super then " +
-    "true undef unless until when while yield").split(" "),
-);
+/** Keywords as typed. `redo` is one, though it is not offered. */
+const IS_KEYWORD: ReadonlySet<string> = new Set([...KEYWORDS, "redo"]);
+
+/** Where a name is being given or a symbol written, not code: `def go n`,
+ * `class Boss < N`, `|a, n|`, `for n`, `alias n`, `:n`. */
+const NAMING = [
+  /\bdef\s[^=;]*$/,
+  /\b(?:class|module|alias|undef)\s[^;]*$/,
+  /(?:\bdo|\{)\s*\|[^|]*$/,
+  /\bfor\s+(?:\w+\s*,\s*)*\w*$/,
+  /(?:^|[^:\w]):\w*$/,
+];
+
+/** The keywords that can come at the cursor, after `prefix` on its line, and
+ * begin with the word typed. */
+const keywordsAt = (prefix: string, typed: string): unknown[] => {
+  const words = /\bdef\s+\w*$/.test(prefix)
+    ? ["self"]
+    : NAMING.some((re) => re.test(prefix))
+    ? []
+    : KEYWORDS;
+  return words.filter((word) => word.startsWith(typed))
+    .map((label) => ({ label, kind: 14 })); // Keyword
+};
 
 const byLabel = (a: { label: string }, b: { label: string }): number =>
   a.label < b.label ? -1 : a.label > b.label ? 1 : 0;

@@ -309,7 +309,7 @@ describe("report: an unrelated function offered at `if @gizmo.nil?`", () => {
       end
     `);
     s.type("if");
-    assertEquals(s.complete().filtered("if"), ["iffy"]);
+    assertEquals(s.complete().filtered("if"), ["if", "iffy"]);
     s.type("f").backspace(3).type("wif");
     assertEquals(s.complete().filtered("wif"), ["swift"]);
   });

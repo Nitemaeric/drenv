@@ -82,6 +82,7 @@ export const Kind = {
   Variable: 6,
   Class: 7,
   Module: 9,
+  Keyword: 14,
   Constant: 21,
 } as const;
 
