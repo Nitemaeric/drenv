@@ -310,6 +310,14 @@ export const CLASS_METHODS: readonly string[] = [
 ];
 export const MODULE_ONLY_METHODS: readonly string[] = ["module_function"];
 
+/** Every mruby method a module answers: what completion lists after its own
+ * functions, so diagnostics must not call one unknown. */
+export const MODULE_ANSWERS: ReadonlySet<string> = new Set([
+  ...MODULE_METHODS,
+  ...MODULE_ONLY_METHODS,
+  ...OBJECT_METHODS,
+]);
+
 // mruby's own classes and modules, for `String.` and `Kernel.`. Probed in the
 // running DragonRuby 7.25 engine: each constant exists, `.class` is as listed,
 // and `new` is answered except where `no-new` says mruby undefines it

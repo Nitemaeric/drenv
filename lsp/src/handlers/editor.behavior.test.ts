@@ -4,7 +4,7 @@
 import { describe, it } from "@std/testing/bdd";
 import { assert, assertEquals } from "@std/assert";
 
-import { ENGINE_VERSION, given, knownGap } from "../testing/scenario.ts";
+import { ENGINE_VERSION, given } from "../testing/scenario.ts";
 
 const GIZMO = `
   class Gizmo
@@ -88,6 +88,41 @@ describe("one receiver, every feature", () => {
 });
 
 describe("engine calls as the user reads them", () => {
+  it("accepts every method completion offers on an engine module", async () => {
+    const s = await given(`
+      def tick args
+        Geometry.‸
+      end
+    `);
+    const labels = s.complete().labels;
+    for (const name of ["constants", "respond_to?", "module_function"]) {
+      assert(labels.includes(name), name);
+    }
+    const calls = labels.map((l) => `  Geometry.${l}`).join("\n");
+    const all = await given(`def tick args\n${calls}\n  ‸\nend\n`);
+    assertEquals(
+      all.diagnostics().filter((m) => m.includes("not a method")),
+      [],
+    );
+  });
+
+  it("still reports a typo of a module's method, and a class's `new`", async () => {
+    const s = await given(`
+      def tick args
+        Geometry.constnats
+        Geometry.new
+        Geometry.superclass
+        Geometry.distnace(1, 2)
+        ‸
+      end
+    `);
+    const unknown = s.diagnostics().filter((m) => m.includes("not a method"));
+    assertEquals(
+      unknown.map((m) => m.match(/`(\w+)`/)?.[1]),
+      ["constnats", "new", "superclass", "distnace"],
+    );
+  });
+
   it("shows the signature while the arguments are typed", async () => {
     const s = await given(`
       def tick args

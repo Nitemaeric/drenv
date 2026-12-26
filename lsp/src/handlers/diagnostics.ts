@@ -1,6 +1,7 @@
 import type { Node } from "../ruby.ts";
 import type { Param } from "../types.ts";
 import { nodeRange } from "../analyze.ts";
+import { MODULE_ANSWERS } from "../engine/core.ts";
 import { enclosingMethod } from "../resolve.ts";
 import {
   arrayPrimitivesRule,
@@ -223,7 +224,8 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
         !(method && definedInWorkspace(ctx, engineName, method.text)) &&
         ctx.engine.api.get(engineName);
       if (known && method && !known.some((e) => e.label === method.text)) {
-        if (!stillTyped(method)) {
+        // `Geometry.constants`, `Geometry.respond_to?(:x)`: mruby's own.
+        if (!MODULE_ANSWERS.has(method.text) && !stillTyped(method)) {
           out.push({
             range: nodeRange(method),
             severity: 2,
