@@ -918,3 +918,25 @@ describe("hover — buffers that are not files", () => {
     }
   });
 });
+
+describe("hover — Windows paths", () => {
+  // `fromFileUrl` returns backslashes on Windows. An encoded `\\` makes it
+  // return them on every platform.
+  it("shows the last two segments of a backslash path, joined with /", () => {
+    const src = "class Gizmo\n  def spin; end\nend\nGizmo.new.spin\n";
+    const doc = "file:///C:/game%5Cmygame%5Capp%5Cgizmo.rb";
+    const ws = new Workspace(ruby);
+    ws.indexFile(doc, src);
+    const resolver = new Resolver(ws);
+    const ctx = {
+      ws,
+      resolver,
+      yard: new YardRenderer(resolver),
+      engine: emptyEngine,
+    };
+    assertEquals(
+      value(hover(ctx, doc, at(src, "spin", 3))),
+      "**Gizmo#spin** — defined in app/gizmo.rb",
+    );
+  });
+});

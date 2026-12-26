@@ -22,7 +22,8 @@ const rel = (uri: string): string => {
   } catch {
     // Malformed escapes stay encoded.
   }
-  return path.split("/").filter(Boolean).slice(-2).join("/") || uri;
+  // `fromFileUrl` returns backslashes on Windows.
+  return path.split(/[\\/]/).filter(Boolean).slice(-2).join("/") || uri;
 };
 
 /** The indexed method was synthesized from `attr`, `attr_reader`, or similar. */
