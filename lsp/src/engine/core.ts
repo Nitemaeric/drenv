@@ -381,3 +381,180 @@ export const CORE_CONSTANTS: ReadonlyMap<
   ...["Kernel", "Comparable", "Enumerable", "Math", "GC", "ObjectSpace"]
     .map((name) => [name, "module"] as const),
 ]);
+
+/** When a core method returns the class listed for it. `block` and `bare`:
+ * called with a block, or without one. A number: with at least that many
+ * arguments. */
+export type ReturnRule = "any" | "block" | "bare" | number;
+
+// The class a core method returns, for constants computed from core values
+// (`WIDTH = 16 * 4`). Every entry was called in the running DragonRuby 7.25
+// engine (MRUBY_VERSION 3.0.0) and returned that class; Integer and Float are
+// both "Numeric", as in CORE_BASELINE. An operator is listed when the left
+// side alone decides the class: each was tried with a number, string, array,
+// hash, symbol, nil and plain object on the right, and either returned that
+// class or raised. Left out: whatever can return nil, an element, or a
+// different class for other arguments (`first`, `max`, `sum`, `[]`,
+// `upcase!`), and what the engine does not have (`Integer#pred`,
+// `String#center`, `Range#step`). `Range` and `Enumerator` are only links in
+// a chain (`(1..9).to_a`).
+const RETURNS: [string, ReturnRule, string, string][] = [
+  [
+    "Numeric",
+    "any",
+    "Numeric",
+    "+ - * / % ** & | ^ << >> -@ +@ ~ abs ceil floor round truncate to_i " +
+    "to_int to_f succ next div fdiv",
+  ],
+  ["Numeric", 2, "Numeric", "clamp"],
+  ["Numeric", "any", "String", "chr"],
+  ["Numeric", "any", "Array", "divmod"],
+  [
+    "String",
+    "any",
+    "String",
+    "+ * % << upcase downcase capitalize swapcase strip lstrip rstrip chomp " +
+    "chop reverse to_str dump succ next ljust rjust concat tr delete squeeze " +
+    "insert prepend replace delete_prefix delete_suffix",
+  ],
+  ["String", "block", "String", "sub gsub"],
+  ["String", 2, "String", "sub gsub"],
+  [
+    "String",
+    "any",
+    "Numeric",
+    "length size bytesize to_i to_f hex oct ord count",
+  ],
+  ["String", "any", "Symbol", "to_sym intern"],
+  ["String", "any", "Array", "split"],
+  ["String", "bare", "Array", "chars bytes lines"],
+  [
+    "Array",
+    "any",
+    "Array",
+    "+ - * & | << reverse compact flatten uniq shuffle rotate sort to_a " +
+    "entries concat push append unshift prepend take drop insert fill " +
+    "product values_at difference union intersection transpose replace",
+  ],
+  [
+    "Array",
+    "block",
+    "Array",
+    "map collect select filter reject each each_with_index flat_map " +
+    "collect_concat sort_by partition take_while drop_while filter_map",
+  ],
+  ["Array", "bare", "Array", "zip"],
+  ["Array", 1, "Array", "first last"],
+  ["Array", "block", "Hash", "group_by"],
+  ["Array", "any", "Hash", "to_h tally"],
+  ["Array", "any", "Numeric", "length size count"],
+  ["Array", "any", "String", "join pack"],
+  [
+    "Array",
+    "bare",
+    "Enumerator",
+    "map collect select filter reject each each_with_index each_slice each_cons",
+  ],
+  ["Hash", "any", "Array", "keys values to_a entries sort values_at"],
+  [
+    "Hash",
+    "block",
+    "Array",
+    "map collect sort_by partition flat_map filter_map",
+  ],
+  [
+    "Hash",
+    "any",
+    "Hash",
+    "to_h invert compact merge merge! update slice except",
+  ],
+  [
+    "Hash",
+    "block",
+    "Hash",
+    "select filter reject each each_pair group_by transform_values " +
+    "transform_keys",
+  ],
+  ["Hash", "any", "Numeric", "length size count"],
+  ["Symbol", "any", "String", "id2name"],
+  ["Symbol", "any", "Symbol", "to_sym upcase downcase capitalize"],
+  ["Symbol", "any", "Numeric", "length size"],
+  ["Range", "any", "Array", "to_a entries sort"],
+  [
+    "Range",
+    "block",
+    "Array",
+    "map collect select filter reject sort_by partition flat_map filter_map",
+  ],
+  ["Range", "block", "Hash", "group_by"],
+  ["Range", "any", "Numeric", "count"],
+  ["Range", 1, "Array", "first"],
+  ["Range", "bare", "Enumerator", "map select each each_with_index each_slice"],
+  ["Enumerator", "any", "Array", "to_a"],
+  ["Enumerator", "block", "Array", "map select"],
+  // The Kernel functions, and Math's, under the name they are called on.
+  ["Kernel", "any", "Numeric", "Integer Float rand"],
+  ["Kernel", "any", "String", "String format sprintf"],
+  ["Kernel", "any", "Array", "Array"],
+  ["Kernel", "any", "Hash", "Hash"],
+  [
+    "Math",
+    "any",
+    "Numeric",
+    "sqrt cbrt sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh " +
+    "atanh exp log log2 log10 hypot pow erf erfc",
+  ],
+];
+
+const CORE_RETURNS: ReadonlyMap<string, [ReturnRule, string][]> = (() => {
+  const map = new Map<string, [ReturnRule, string][]>();
+  for (const [owner, rule, cls, names] of RETURNS) {
+    for (const name of names.split(" ")) {
+      const key = `${owner}#${name}`;
+      map.set(key, [...(map.get(key) ?? []), [rule, cls]]);
+    }
+  }
+  return map;
+})();
+
+/** The class `name` returns when called on a core class (`Kernel` and `Math`
+ * for their functions), or null when that is not certain. `args` is null when
+ * a splat hides how many there are. */
+export const coreReturn = (
+  owner: string,
+  name: string,
+  call: { args: number | null; block: boolean },
+): string | null => {
+  for (const [rule, cls] of CORE_RETURNS.get(`${owner}#${name}`) ?? []) {
+    const applies = rule === "any" ||
+      (rule === "block" && call.block) ||
+      (rule === "bare" && !call.block) ||
+      (typeof rule === "number" && call.args !== null && call.args >= rule);
+    if (applies) return cls;
+  }
+  return null;
+};
+
+/** Methods every object has that return a String, and those that return the
+ * object itself or a copy. `tap` only with a block. Probed with RETURNS. */
+export const TO_STRING: ReadonlySet<string> = new Set(["to_s", "inspect"]);
+export const SAME_OBJECT: ReadonlySet<string> = new Set([
+  "freeze",
+  "dup",
+  "clone",
+  "itself",
+  "tap",
+]);
+
+/** mruby's own constants that hold a number (`Integer::MAX` is not defined
+ * in DragonRuby). Probed with RETURNS. */
+export const NUMERIC_CONSTANTS: ReadonlySet<string> = new Set([
+  "Math::PI",
+  "Math::E",
+  "Float::INFINITY",
+  "Float::NAN",
+  "Float::MAX",
+  "Float::MIN",
+  "Float::EPSILON",
+  "Float::DIG",
+]);

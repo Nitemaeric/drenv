@@ -280,7 +280,8 @@ export class Workspace {
   fileText(uri: string): string | undefined;
   fileTree(uri: string): Tree | undefined;
   fileUris(): Iterable<string>;
-  /** The spike's indexFile visitor: containers, method/class/module defs,
+  /** The spike's indexFile visitor: containers, method/class/module defs
+   * (`module Game::Tools` is `Tools` in `Game`, like the nested form),
    * value constants (`MAX = 3`, `A, B = …`, `X ||= …` in a namespace body or
    * at top level; kind `constant`, resolved like a class by `resolveConst`),
    * attr_reader/writer/accessor symbol defs, superclass capture, `include`/
@@ -794,9 +795,14 @@ sameMethodLiteral(method: Node, name: string): Node | null;
    further receiver: a chain types at most the immediately-prior hop, then
    resolves the next method, then stops.
 
-5. **constant ← value** — `MAX = 3`, `LIST = [].freeze`, `HERO = Klass.new`, or
-   a `@type` tag; every assignment must agree. A constant naming a class or
-   module (`class`, `Struct.new`, `Class.new`, an alias of one) is not typed
+5. **constant ← value** — `MAX = 3`, `LIST = [].freeze`, `HERO = Klass.new`, a
+   `@type` tag, or an expression whose class is certain (`#typeValue`): an
+   operator or core method in `coreReturn` (engine/core.ts, probed in the
+   engine), a call with `@return`, another constant, `a || b` and `c ? a : b`
+   when both sides agree. The project's own method decides over mruby's, and one
+   without `@return` types nothing. `source: "computed"`. Unlike rule 4 this
+   follows a whole chain. Every assignment must agree. A constant naming a class
+   or module (`class`, `Struct.new`, `Class.new`, an alias of one) is not typed
    here: it is the class.
 
 **Where inference may act (BINDING gate):**

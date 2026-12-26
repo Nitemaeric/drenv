@@ -180,12 +180,27 @@ Each has behaviour tests in `completion.behavior.test.ts` or
   verified tables; `Geometry.constnats` and `Geometry.new` are still reported.
 - `MAX = 3` then `MAX.` offered Class's methods (`new`). A constant now
   completes as the value it holds, and as a class only when it holds one.
+- `WIDTH = 16 * 4`, `ALL = load_all` completed only what every object answers. A
+  constant is now typed from operators, chains of core methods, Kernel and
+  `Math` functions, other constants, and calls with a `@return` tag. The return
+  classes (`RETURNS` in `engine/core.ts`) were each called in DragonRuby 7.25;
+  no test pins them to the engine.
+- `@return [Integer]` and `[Float]` typed nothing, for any receiver: the core
+  tables call both `Numeric`.
+- `module Game::Tools` completed as a class (`new`, `superclass`), was missing
+  from `Game::`, and hover named it `Tools`. A compact `class` was missing from
+  `Game::` too, and its `attr_gtk` was not seen. The index now files both under
+  their own name in their namespace, as it does the nested form. Diagnostics
+  were already right.
 
 ## Still open
 
-- A constant holding anything but a literal, `Klass.new`, another constant or a
-  `@type`-tagged value (`WIDTH = 16 * 4`, `ALL = load_all`) completes only what
-  every object answers.
+- A constant completes only what every object answers when its class is not
+  certain: a project method without `@return` (its body is not read), an element
+  (`LIST.first`, `LIST[0]`), a comparison, sides of `||` or `? :` that differ or
+  are unknown, and an `if`, `case` or `begin` used as a value.
+- Only constants are typed from an expression. A local or an ivar (`w = 16 * 4`,
+  then `w.`) still needs a literal, `Klass.new` or a tag.
 - `private` is not read. mruby ignores it, so those methods stay offered.
 
 ## Suggested next steps

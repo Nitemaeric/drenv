@@ -1,3 +1,9 @@
+import {
+  coreReturn,
+  NUMERIC_CONSTANTS,
+  SAME_OBJECT,
+  TO_STRING,
+} from "./engine/core.ts";
 import type { Node } from "./ruby.ts";
 import type { ConstResolver, Def, Pos } from "./types.ts";
 import type { Workspace } from "./workspace.ts";
@@ -18,7 +24,7 @@ export type TypeGuess = {
   class: string;
   /** Two or more resolved arms. `class` is the first. */
   classes?: string[];
-  source: "literal" | "new" | "ivar" | "return" | "yard";
+  source: "literal" | "new" | "ivar" | "return" | "yard" | "computed";
   keys?: string[];
 };
 
@@ -68,22 +74,57 @@ const EXTRA_LITERAL: Record<string, string> = {
 const nodeClass = (n: Node): string | null =>
   LITERAL_CLASS[n.type] ?? EXTRA_LITERAL[n.type] ?? null;
 
-/** `-3` is an operator on a literal in the tree. */
-const isNegativeNumber = (n: Node): boolean =>
-  n.type === "unary" && n.child(0)?.type === "-" &&
-  ["integer", "float"].includes(
-    n.childForFieldName("operand")?.type ?? "",
-  );
+/** The core classes a method of `cls` can be reopened on. An Integer and a
+ * Float are both "Numeric" here. */
+const coreOwners = (cls: string): string[] =>
+  cls === "Numeric"
+    ? ["Integer", "Float", "Numeric", "Comparable"]
+    : [cls, cls === "String" ? "Comparable" : "Enumerable"];
+
+/** Methods named by a unary operator. `!` and `not` give a boolean. */
+const UNARY_METHOD: Record<string, string> = { "-": "-@", "+": "+@", "~": "~" };
+
+/** `a || b` is one of its two sides, like `c ? a : b`. */
+const EITHER_SIDE = new Set(["||", "&&", "or", "and"]);
+
+const sameGuess = (a: TypeGuess, b: TypeGuess): boolean =>
+  (a.classes ?? [a.class]).join() === (b.classes ?? [b.class]).join();
+
+/** What decides a call's return class besides its name. */
+type CallShape = { args: number | null; block: boolean };
+
+const callShape = (call: Node): CallShape => {
+  const args = (call.childForFieldName("arguments")?.namedChildren ?? [])
+    .filter((a) => a && a.type !== "comment");
+  const passed = args.filter((a) => a!.type !== "block_argument");
+  return {
+    args: passed.some((a) => a!.type === "splat_argument")
+      ? null
+      : passed.length,
+    block: passed.length < args.length || !!call.childForFieldName("block"),
+  };
+};
+
+/** `(expr)` is `expr`. `(a; b)` stays as it is: its value is not `a`. */
+const soleValue = (node: Node | null): Node | null => {
+  let cur = node;
+  while (
+    cur?.type === "parenthesized_statements" && cur.namedChildCount === 1
+  ) {
+    cur = cur.namedChild(0);
+  }
+  return cur;
+};
 
 /** `[1, 2].freeze` is the array. */
 const unfrozen = (value: Node | null): Node | null => {
-  let cur = unwrapParens(value);
+  let cur = soleValue(value);
   while (
     cur?.type === "call" &&
     cur.childForFieldName("method")?.text === "freeze" &&
     !cur.childForFieldName("arguments") && cur.childForFieldName("receiver")
   ) {
-    cur = unwrapParens(cur.childForFieldName("receiver"));
+    cur = soleValue(cur.childForFieldName("receiver"));
   }
   return cur;
 };
@@ -1149,8 +1190,10 @@ export class Resolver implements ConstResolver {
   #resolveArms(type: string, container: string): string[] {
     const out: string[] = [];
     for (const path of armPaths(type)) {
-      if (CORE_CLASSES.has(path)) {
-        out.push(path);
+      // `[Integer, Float]` is one class in the core tables.
+      const core = /^(?:::)?(?:Integer|Float)$/.test(path) ? "Numeric" : path;
+      if (CORE_CLASSES.has(core)) {
+        if (!out.includes(core)) out.push(core);
         continue;
       }
       const q = this.resolveConstName(path, container);
@@ -1361,14 +1404,12 @@ export class Resolver implements ConstResolver {
   /** Every assignment of the constant `qualified`; null when a `class` or
    * `module` opens it. */
   #constantWrites(qualified: string): ConstantWrite[] | null {
-    // `class Game::Enemy` is indexed by the whole path as written.
-    const parts = qualified.split("::");
-    const defs = parts.flatMap((_, i) => {
-      const container = parts.slice(0, i).join("::");
-      return (this.#ws.defs.get(parts.slice(i).join("::")) ?? []).filter((d) =>
-        d.kind && d.kind !== "method" && (d.container ?? "") === container
-      );
-    });
+    const at = qualified.lastIndexOf("::");
+    const container = at < 0 ? "" : qualified.slice(0, at);
+    const name = at < 0 ? qualified : qualified.slice(at + 2);
+    const defs = (this.#ws.defs.get(name) ?? []).filter((d) =>
+      d.kind && d.kind !== "method" && (d.container ?? "") === container
+    );
     if (defs.some((d) => d.kind !== "constant")) return null;
     const writes: ConstantWrite[] = [];
     for (const def of defs) {
@@ -1412,14 +1453,21 @@ export class Resolver implements ConstResolver {
    * when every assignment of it agrees. Null for a class or module. */
   #typeConstant(node: Node): TypeGuess | null {
     const target = this.constantTarget(node);
-    if (!target || "name" in target) return null;
+    if (!target) return null;
+    if ("name" in target) {
+      return !target.defined && NUMERIC_CONSTANTS.has(target.name)
+        ? { class: "Numeric", source: "computed" }
+        : null;
+    }
     const guesses = target.writes.map((w) => this.#typeWrite(w));
     const first = guesses[0];
-    if (!first || guesses.some((g) => g?.class !== first.class)) return null;
-    return guesses.length === 1
-      ? first
-      : { class: first.class, source: first.source };
+    if (!first || guesses.some((g) => !g || !sameGuess(g, first))) return null;
+    return guesses.length === 1 ? first : { ...first, keys: undefined };
   }
+
+  /** Writes typed since the outermost `#typeWrite`. One still open is null,
+   * so constants assigned in a circle end. */
+  #typedWrites: Map<string, TypeGuess | null> | null = null;
 
   #typeWrite({ uri, assignment, value }: ConstantWrite): TypeGuess | null {
     const tag = this.#ws.typeTag(uri, assignment.startPosition.row);
@@ -1430,20 +1478,182 @@ export class Resolver implements ConstResolver {
         : null;
     }
     if (!value) return null;
-    if (isNegativeNumber(value)) return { class: "Numeric", source: "literal" };
-    const core = nodeClass(value);
+    const outermost = !this.#typedWrites;
+    const typed = this.#typedWrites ??= new Map();
+    const key = `${uri}:${value.startIndex}:${value.endIndex}`;
+    try {
+      const known = typed.get(key);
+      if (known !== undefined) return known;
+      typed.set(key, null);
+      const guess = this.#typeValue(uri, value);
+      // Not classes completion knows: only links in a chain.
+      const usable = guess?.class !== "Range" && guess?.class !== "Enumerator"
+        ? guess
+        : null;
+      typed.set(key, usable);
+      return usable;
+    } finally {
+      if (outermost) this.#typedWrites = null;
+    }
+  }
+
+  /** The class of the expression a constant is assigned, or null unless it is
+   * certain: literals, `Klass.new`, other constants, operators and calls whose
+   * return class is known (`coreReturn`, probed in the engine) or documented
+   * (`@return`). A method without `@return` is not read. */
+  #typeValue(uri: string, value: Node): TypeGuess | null {
+    const node = soleValue(value);
+    if (!node) return null;
+    const core = nodeClass(node);
     if (core) {
-      const keys = value.type === "hash" ? hashLiteralKeys(value) : [];
+      const keys = node.type === "hash" ? hashLiteralKeys(node) : [];
       return {
         class: core,
         source: "literal",
         ...(keys.length ? { keys } : {}),
       };
     }
-    const built = this.#newClass(value);
-    return built && built !== "untyped"
-      ? { class: built, source: "new" }
+    const computed = (cls: string): TypeGuess => ({
+      class: cls,
+      source: "computed",
+    });
+    const agree = (a: Node | null, b: Node | null): TypeGuess | null => {
+      const left = a && this.#typeValue(uri, a);
+      const right = left && b && this.#typeValue(uri, b);
+      return left && right && sameGuess(left, right)
+        ? { ...left, keys: undefined }
+        : null;
+    };
+    switch (node.type) {
+      case "chained_string":
+      case "character":
+        return computed("String");
+      // `A = 1, 2` and `A = *list`.
+      case "right_assignment_list":
+      case "splat_argument":
+        return computed("Array");
+      case "range":
+        return computed("Range");
+      case "constant":
+      case "scope_resolution":
+        return this.#typeConstant(node);
+      // `A = B = 3`
+      case "assignment": {
+        const right = node.childForFieldName("right");
+        return right && this.#typeValue(uri, right);
+      }
+      case "conditional":
+        return agree(
+          node.childForFieldName("consequence"),
+          node.childForFieldName("alternative"),
+        );
+      case "unary": {
+        const method = UNARY_METHOD[node.child(0)?.type ?? ""];
+        const operand = node.childForFieldName("operand");
+        return method && operand
+          ? this.#sentTo(uri, operand, method, { args: 0, block: false })
+          : null;
+      }
+      case "binary": {
+        const left = node.childForFieldName("left");
+        const operator = node.childForFieldName("operator")?.type;
+        if (!left || !operator) return null;
+        return EITHER_SIDE.has(operator)
+          ? agree(left, node.childForFieldName("right"))
+          : this.#sentTo(uri, left, operator, { args: 1, block: false });
+      }
+      case "identifier": {
+        const scope = localScope(node, node.text);
+        const { nearest, count } = scope
+          ? this.#localWrites(scope, node)
+          : { nearest: null, count: 0 };
+        if (count === 0) {
+          return scope && isBlockNode(scope)
+            ? null // a block parameter
+            : this.#sentToSelf(node, node.text, { args: 0, block: false });
+        }
+        // Written once: nothing between here and there can change its class.
+        if (count > 1 || !nearest) return null;
+        const held = this.localValue(uri, node);
+        return held ? this.#typeValue(uri, held) : this.#typeLocal(uri, node);
+      }
+      case "call": {
+        const built = this.#newClass(node);
+        if (built) {
+          return built === "untyped" ? null : { class: built, source: "new" };
+        }
+        const method = node.childForFieldName("method")?.text;
+        // `break` in a block ends the call with a value of its own.
+        if (!method || node.descendantsOfType("break").length > 0) return null;
+        const recv = node.childForFieldName("receiver");
+        return !recv || unwrapParens(recv)?.type === "self"
+          ? this.#sentToSelf(node, method, callShape(node))
+          : this.#sentTo(uri, recv, method, callShape(node));
+      }
+      default:
+        return null;
+    }
+  }
+
+  /** What `recv.name` returns (operators too), when that is certain. The
+   * project's own method decides over mruby's, with or without `@return`. */
+  #sentTo(
+    uri: string,
+    recv: Node,
+    name: string,
+    call: CallShape,
+  ): TypeGuess | null {
+    const on = this.#typeValue(uri, recv);
+    if (!on) {
+      // `Player.build`, `Math.sqrt(2)`: a call on the class or module itself.
+      const path = unwrapParens(recv);
+      const target = path && constantPath(path)
+        ? this.constantTarget(path)
+        : null;
+      if (!target || "writes" in target) return null;
+      const own = this.nearestMethod(target.name, name, true);
+      if (own) return this.#guessReturn(own);
+      const cls = target.name === "Math"
+        ? coreReturn("Math", name, call)
+        : null;
+      return cls ? { class: cls, source: "computed" } : null;
+    }
+    if (on.classes && on.classes.length > 1) return null;
+    const core = CORE_CLASSES.has(on.class) || on.class === "Range" ||
+      on.class === "Enumerator";
+    for (const owner of core ? coreOwners(on.class) : [on.class]) {
+      const own = this.nearestMethod(owner, name);
+      if (own) return this.#guessReturn(own);
+    }
+    if (SAME_OBJECT.has(name) && (name !== "tap" || call.block)) return on;
+    const cls = TO_STRING.has(name)
+      ? "String"
+      : core
+      ? coreReturn(on.class, name, call)
       : null;
+    return cls ? { class: cls, source: "computed" } : null;
+  }
+
+  /** What a call with no receiver, or on `self`, returns: a class method of
+   * the body it is in, else a top-level method, else a Kernel function. */
+  #sentToSelf(node: Node, name: string, call: CallShape): TypeGuess | null {
+    const ns = this.enclosingNamespace(node);
+    const own = ns ? this.nearestMethod(ns, name, true) : undefined;
+    if (own) return this.#guessReturn(own);
+    const top = (this.#ws.defs.get(name) ?? []).filter((d) =>
+      d.kind === "method" && !d.singleton &&
+      ["", "Object", "Kernel"].includes(d.container ?? "")
+    );
+    if (top.length > 0) {
+      // Which file loads last is not known, so every copy has to agree.
+      const guesses = top.map((d) => this.#guessReturn(d));
+      const first = guesses[0];
+      return first && guesses.every((g) => g && sameGuess(g, first))
+        ? first
+        : null;
+    }
+    const cls = coreReturn("Kernel", name, call);
+    return cls ? { class: cls, source: "computed" } : null;
   }
 
   /** One explicit hop of receiver typing (§3.2). Returns a core class or a
@@ -1530,20 +1740,20 @@ export class Resolver implements ConstResolver {
   }
 
   /** The nearest assignment of the local before `receiver` in `scope`, and
-   * whether the scope assigns it anywhere. */
+   * how many times the scope assigns it. */
   #localWrites(
     scope: Node,
     receiver: Node,
-  ): { nearest: Node | null; any: boolean } {
+  ): { nearest: Node | null; count: number } {
     const name = receiver.text;
     let best: Node | null = null;
-    let anyWrite = false;
+    let count = 0;
     const scan = (n: Node) => {
       if (n !== scope && isBlockNode(n) && blockBinds(n, name)) return;
       if (n !== scope && n.type === "lambda" && lambdaBinds(n, name)) return;
       if (hidesInnerScope(scope, n)) return;
       if (assignmentWrites(n, name)) {
-        anyWrite = true;
+        count++;
         if (
           n.startIndex < receiver.startIndex &&
           (!best || n.startIndex > best.startIndex)
@@ -1554,7 +1764,7 @@ export class Resolver implements ConstResolver {
       for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
     scan(scope);
-    return { nearest: best, any: anyWrite };
+    return { nearest: best, count };
   }
 
   // Rule 1 (literal) + rule 2 (`Klass.new`): the nearest preceding assignment
@@ -1565,7 +1775,7 @@ export class Resolver implements ConstResolver {
     const scope = localScope(receiver, name);
     if (!scope) return null;
     const blocked = isBlockNode(scope) || scope.type === "lambda";
-    const { nearest: assignment, any: anyWrite } = this.#localWrites(
+    const { nearest: assignment, count: writes } = this.#localWrites(
       scope,
       receiver,
     );
@@ -1598,7 +1808,7 @@ export class Resolver implements ConstResolver {
       // means the bare name is a local, so it must not use `@return`.
       if (blocked || assignment) return null;
       if (this.#isMethodParam(receiver)) return this.#paramGuess(uri, receiver);
-      if (anyWrite) return null;
+      if (writes > 0) return null;
       return this.#bareMethodReturn(receiver.text);
     }
 

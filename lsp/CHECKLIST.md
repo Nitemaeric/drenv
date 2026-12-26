@@ -42,6 +42,9 @@ Show every method the engine or the project can actually reach.
       `shipped`
 - [x] A constant holding a value (`MAX = 3`, `HERO = Player.new`) completes as
       that value; one holding a class completes as the class. `shipped`
+- [x] A computed constant (`WIDTH = 16 * 4`, `ALL = load_all`) completes as its
+      result where operators, core methods or `@return` make it certain.
+      `shipped`
 - [x] `Game::` completes the namespace's constants and class methods, not the
       bare list. `shipped`
 - [x] Bare completion is locals, constants, and methods reachable on `self`.

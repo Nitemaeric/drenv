@@ -259,6 +259,24 @@ describe("a namespace opened as `Game::Tools`, every feature", () => {
   });
 });
 
+describe("a computed constant, every feature", () => {
+  it("knows the class a documented call returns", async () => {
+    const at = (call: string) =>
+      given({
+        "app/gizmo.rb": GIZMO +
+          "\n  # @return [Gizmo]\n  def make_gizmo\n  end\n",
+        "app/main.rb":
+          `HERO = make_gizmo\ndef tick args\n  HERO.${call}\nend\n`,
+      });
+    const hovering = await at("sp‸in(3)");
+    assert(hovering.hover()?.includes("Gizmo#spin"), String(hovering.hover()));
+    assertEquals(hovering.definition(), ["app/gizmo.rb:4"]);
+    const help = (await at("spin(‸)")).signature();
+    assert(help?.label.includes("spin(speed"), String(help?.label));
+    assertEquals(hovering.diagnostics(), []);
+  });
+});
+
 describe("engine calls as the user reads them", () => {
   it("accepts every method completion offers on an engine module", async () => {
     const s = await given(`

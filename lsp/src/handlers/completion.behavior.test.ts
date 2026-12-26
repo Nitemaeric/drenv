@@ -1279,6 +1279,274 @@ describe("completion on a constant that holds a value", () => {
   });
 });
 
+describe("completion on a constant that holds a computed value", () => {
+  const LIB = `
+    class Player
+      # @return [Player]
+      def self.build
+      end
+
+      def self.guess
+      end
+
+      # @return [String]
+      def title
+      end
+
+      def hp
+      end
+
+      # @return [Player]
+      def + other
+      end
+    end
+
+    module Levels
+      # @return [Array<Hash>]
+      def self.load
+      end
+    end
+
+    # @return [Array<Player>]
+    def load_all
+    end
+
+    # @return [Integer]
+    def tile_size scale = 1
+    end
+
+    # @return [Player, String]
+    def either
+    end
+
+    def compute
+    end
+  `;
+  const at = (value: string, line = "MAX.‸") =>
+    given({
+      "app/lib.rb": LIB,
+      "app/main.rb": `${value}\ndef tick args\n  ${line}\nend\n`,
+    });
+
+  // A method only that class has, in this scenario's engine.
+  const OWN = {
+    Numeric: "clamp",
+    String: "upcase",
+    Array: "each_slice",
+    Hash: "each_pair",
+    Player: "hp",
+  };
+  const values: Record<keyof typeof OWN, string[]> = {
+    Numeric: [
+      "MAX = 16 * 4",
+      "MAX = (16 + 2) * 4 / 3.0",
+      "MAX = 2 ** 8 - 1",
+      "MAX = 1 << 4 | 1",
+      "MAX ||= 16 * 4",
+      "TILE = 16\nMAX = TILE * 4",
+      "TILE = 16\nMAX = -TILE",
+      // The right side has to be a number too, or Ruby raises.
+      "MAX = 16 * compute",
+      "tile = 16\nMAX = tile * 4",
+      "MAX = 7.5.floor",
+      "MAX = 3.clamp(1, 2)",
+      "MAX = [1, 2].length * 2",
+      "MAX = 'abc'.size",
+      "MAX = Math::PI",
+      "MAX = Math::PI / 180",
+      "MAX = Math.sqrt(2)",
+      "MAX = Integer('3')",
+      "MAX = tile_size",
+      "MAX = tile_size(2) * 4",
+      "MAX = true ? 1 : 2.5",
+      "MAX = OTHER = 3",
+    ],
+    String: [
+      "MAX = 'a' + 'b'",
+      "MAX = 'a' 'b'",
+      "MAX = '-' * 10",
+      "MAX = '%03d' % 7",
+      "MAX = format('%03d', 7)",
+      "MAX = 'abc'.upcase.reverse",
+      "MAX = [1, 2].join(', ')",
+      "MAX = 3.to_s",
+      "MAX = 'a-b'.gsub('-', '_')",
+      "MAX = Player.new.title",
+      "NAME = 'bob'\nMAX = \"hi #{NAME}\".freeze",
+    ],
+    Array: [
+      "MAX = [1] + [2]",
+      "MAX = [0] * 10",
+      "MAX = [1, 2].map { |x| x * 2 }",
+      "MAX = [1, 2].map(&:to_s).freeze",
+      "MAX = [1, 2].select do |x|\n  x > 1\nend",
+      "MAX = 'a b'.split(' ')",
+      "MAX = { a: 1 }.keys",
+      "MAX = (1..9).to_a",
+      "MAX = ('a'..'e').map { |c| c }",
+      "MAX = [1, 2].each_slice(1).to_a",
+      "MAX = [1, 2].first(1)",
+      "MAX = 1, 2",
+      "MAX = *1..3",
+      "MAX = load_all",
+      "MAX = load_all.reverse",
+      "MAX = Levels.load",
+    ],
+    Hash: [
+      "MAX = { a: 1 }.merge({ b: 2 })",
+      "MAX = [1, 2].group_by { |x| x }",
+      "MAX = [[1, 2]].to_h",
+    ],
+    Player: [
+      "MAX = Player.build",
+      "MAX = Player.new.freeze",
+      "MAX = Player.new.tap { |p| p.hp }",
+      "MAX = Player.new + Player.new",
+    ],
+  };
+  for (const [cls, list] of Object.entries(values)) {
+    for (const value of list) {
+      it(`completes \`${value}\` as ${cls}`, async () => {
+        const menu = (await at(value)).complete();
+        for (const [other, own] of Object.entries(OWN)) {
+          assertEquals(menu.has(own), other === cls, `${own}: ${menu.top(5)}`);
+        }
+        for (const name of ["new", "superclass", "constants"]) {
+          assertFalse(menu.has(name), name);
+        }
+        assert(menu.has("nil?"));
+        onlyMembers(menu, value);
+      });
+    }
+  }
+
+  it("keeps a hash's keys through `dup` and `tap`", async () => {
+    const menu = (await at("MAX = { speed: 3 }.dup.freeze")).complete();
+    assertEquals(menu.top(1), ["speed"]);
+  });
+
+  it("offers both classes of a documented union", async () => {
+    const menu = (await at("MAX = either")).complete();
+    assert(menu.has("hp"));
+    assert(menu.has("upcase"));
+  });
+
+  it("reads a call in a class body as a call on that class", async () => {
+    const s = await given(`
+      class Bag
+        # @return [Array<Integer>]
+        def self.defaults
+        end
+
+        # @return [String]
+        def label
+        end
+
+        ITEMS = defaults
+        SELF = self.defaults
+        # \`label\` is an instance method: the class does not have it.
+        LABEL = label
+      end
+
+      def tick args
+        Bag::ITEMS.‸
+      end
+    `);
+    assert(s.complete().has("each_slice"));
+    const { line } = s.pos;
+    const of = async (name: string) =>
+      (await given(
+        s.text.replace("Bag::ITEMS.", `Bag::${name}.‸`),
+      )).complete();
+    assertEquals(line, 16);
+    assert((await of("SELF")).has("each_slice"));
+    const label = await of("LABEL");
+    assertEquals(label.labels, label.mruby);
+  });
+
+  it("follows computed constants through a namespace and another file", async () => {
+    const s = await given({
+      "app/game.rb": "module Game\n  TILE = 16\n  WIDTH = TILE * 4\nend\n",
+      "app/main.rb": "HALF = Game::WIDTH / 2\ndef tick args\n  HALF.‸\nend\n",
+    });
+    assert(s.complete().has("clamp"));
+  });
+
+  it("offers only every object's methods where the value cannot be known", async () => {
+    for (
+      const value of [
+        "MAX = compute",
+        "MAX = compute * 4",
+        "MAX = compute + 'x'",
+        "MAX = compute.map { |x| x }",
+        "MAX = compute.to_s.foo",
+        "MAX = nowhere",
+        "MAX = Player.guess",
+        "MAX = Player.new.hp",
+        // An element, or nil.
+        "MAX = [1, 2].first",
+        "MAX = [1, 2][0]",
+        "MAX = [1, 2].max",
+        "MAX = { a: 1 }[:a]",
+        "MAX = [1, 2].sum",
+        // Without a block, an Enumerator.
+        "MAX = [1, 2].map",
+        "MAX = [1, 2].first(*compute)",
+        "MAX = [1, 2].map { |x| break x }",
+        "MAX = 1 > 2",
+        "MAX = 1..3",
+        "MAX = compute ? 1 : 'x'",
+        "MAX = compute || 3",
+        "MAX = (compute; 3)",
+        "MAX = 16 * 4\nMAX = 'x' * 4",
+        "x = 3\nx = 'a' if compute\nMAX = x",
+        "x = 'a'\nx += compute\nMAX = x",
+        // Constants assigned in a circle.
+        "MAX = MIN + 1\nMIN = MAX - 1",
+        "MAX = MAX * 2",
+      ]
+    ) {
+      const menu = (await at(value)).complete();
+      assertEquals(menu.labels, menu.mruby, value);
+      assert(menu.has("nil?"), value);
+      for (const name of ["new", "superclass", "constants"]) {
+        assertFalse(menu.has(name), value);
+      }
+    }
+  });
+
+  it("trusts the project's own version of a core method over mruby's", async () => {
+    const reopened = (doc: string, value: string) =>
+      at(`class Array\n  ${doc}\n  def join sep\n  end\nend\n${value}`);
+    const silent = (await reopened("# Joins.", "MAX = [1].join(1)")).complete();
+    assertEquals(silent.labels, silent.mruby);
+    const typed = (await reopened("# @return [Array]", "MAX = [1].join(1)"))
+      .complete();
+    assert(typed.has("each_slice"));
+    assertFalse(typed.has("upcase"));
+    const kernel = (await at("def format a\nend\nMAX = format(1)")).complete();
+    assertEquals(kernel.labels, kernel.mruby);
+  });
+
+  it("types the constant while the call after it is typed", async () => {
+    const s = await at("WIDTH = 16 * 4", "WIDTH‸");
+    s.type(".cla", (s, line) => {
+      if (line.includes(".")) assert(s.complete().has("clamp"), line);
+    });
+    assertEquals(s.complete().top(1), ["clamp"]);
+  });
+
+  it("answers at once for a long chain of constants", async () => {
+    const chain = Array.from(
+      { length: 40 },
+      (_, i) => `C${i} = C${i + 1} || C${i + 1}`,
+    );
+    const menu = (await at(`${chain.join("\n")}\nC40 = 3\nMAX = C0`))
+      .complete();
+    assert(menu.has("clamp"));
+  });
+});
+
 describe("completion on a namespace opened as `Game::Tools`", () => {
   const at = (line: string, extra = "") =>
     given({
