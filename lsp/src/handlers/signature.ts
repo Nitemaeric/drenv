@@ -549,7 +549,7 @@ const activeParameter = (
 /** The one of these copies of a method that runs. In this file, and within
  * any one file, a later def replaces an earlier one. Which other file loads
  * last is not known, so their parameters have to agree. */
-const settled = (defs: Def[], uri: string): Def | undefined => {
+export const settled = (defs: Def[], uri: string): Def | undefined => {
   const here = defs.filter((d) => d.uri === uri);
   if (here.length > 0) return here.at(-1);
   const last = new Map(defs.map((d) => [d.uri, d]));
@@ -594,7 +594,7 @@ const selfMethod = (
   return top.length === 1 ? top[0] : undefined;
 };
 
-const formatType = (type: string): string => typeArms(type).join(", ");
+export const formatType = (type: string): string => typeArms(type).join(", ");
 
 const arity = (sig: YardSig) => {
   const params = sig.params.filter((p) => !p.label.startsWith("&"));

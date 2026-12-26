@@ -16,6 +16,7 @@ import {
   engineConstant,
   ownStatement,
 } from "./engine-receiver.ts";
+import { formatType, settled } from "./signature.ts";
 import {
   BODY_METHODS,
   CLASS_MACROS,
@@ -95,7 +96,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   if (/\S::[\p{L}\p{N}_?!]*$/u.test(prefix)) {
     const left = receiverNode(ctx, uri, pos, prefix, AFTER_SCOPE);
     const scope = left && expressionOf(left);
-    if (scope?.isNamed) return scopeCompletions(ctx, scope, typed);
+    if (scope?.isNamed) return scopeCompletions(ctx, uri, scope, typed);
   }
 
   // `h[:`: the hash's symbol keys. `[:a` and `puts [:a` are lists.
@@ -139,7 +140,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     const isModule = /^[A-Z]\w*$/.test(chain);
     if (isModule) {
       const seen = new Set(entries.map((e) => e.label));
-      for (const item of methodCompletions(ctx, chain, true)) {
+      for (const item of methodCompletions(ctx, uri, chain, true)) {
         if (!seen.has((item as { label: string }).label)) reopened.push(item);
       }
     }
@@ -207,7 +208,9 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         const provided: unknown[] = [];
         for (const cls of guess.classes) {
           const core = CORE_CLASSES.has(cls);
-          const part = core ? completeCore(cls) : instanceCompletions(ctx, cls);
+          const part = core
+            ? completeCore(cls)
+            : instanceCompletions(ctx, uri, cls);
           for (const item of part as { label: string }[]) {
             if (seen.has(item.label)) continue;
             seen.add(item.label);
@@ -227,7 +230,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
           objectGroup(),
         ], typed);
       }
-      const own = instanceCompletions(ctx, guess.class);
+      const own = instanceCompletions(ctx, uri, guess.class);
       // A workspace class with no methods (`class Foo; end`) is still an
       // object: `Foo.new.` answers every object's methods.
       if (
@@ -256,7 +259,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       const ns = kind === "skip" ? null : resolver.enclosingNamespace(recv);
       // The top-level object, or an object this file does not name.
       if (!ns) return ranked([objectGroup()], typed);
-      const own = methodCompletions(ctx, ns, kind === "singleton");
+      const own = methodCompletions(ctx, uri, ns, kind === "singleton");
       return ranked([
         { origin: "user", items: own },
         ...(kind === "singleton"
@@ -281,7 +284,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       // Its own singleton methods, then what every class (or module) and
       // every object answers.
       return ranked([
-        { origin: "user", items: methodCompletions(ctx, q, true) },
+        { origin: "user", items: methodCompletions(ctx, uri, q, true) },
         constantGroup(ctx, q) ??
           moduleGroup(target.module ? "module" : "class"),
         objectGroup(),
@@ -332,29 +335,31 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
 
     // Only what the name means here: another class's `hp`, or a `Door` in
     // another namespace, does not document this one.
-    const meant = isConst || isValue
-      ? constantsMeant(ctx, name, locs, node ?? null)
-      : reachableMethods(locs, selfAncestors);
-    const docs = [...new Set(meant.map((l) => l.doc).filter(Boolean))];
-    const documented = meant.find((l) => l.doc);
+    if (isConst || isValue) {
+      const meant = constantsMeant(ctx, name, locs, node ?? null);
+      const docs = new Set(meant.map((l) => l.doc).filter(Boolean));
+      items.push({
+        label: name,
+        kind: constantKind(meant),
+        ...(docs.size === 1 ? methodDoc(ctx, meant) : {}),
+      });
+      continue;
+    }
+    const meant = reachableMethods(locs, selfAncestors);
     items.push({
       label: name,
-      kind: isConst || isValue ? constantKind(meant) : 3, // Function
-      ...(docs.length === 1
-        ? {
-          documentation: {
-            kind: "markdown",
-            value: yard.render(docs[0]!, documented?.container ?? ""),
-          },
-        }
-        : {}),
+      kind: 3, // Function
+      ...methodDetail(ctx, uri, name, meant),
+      ...methodDoc(ctx, meant),
     });
   }
   if (node && kind === "singleton") {
     const ns = resolver.enclosingNamespace(node);
     // `extend` publishes the module's instance methods on this list.
     if (ns) {
-      items.push(...methodCompletions(ctx, ns, true) as { label: string }[]);
+      items.push(
+        ...methodCompletions(ctx, uri, ns, true) as { label: string }[],
+      );
     }
   }
   // `outputs`, `state`, … in a class with `attr_gtk`.
@@ -385,7 +390,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   const meant = (list: unknown[]) =>
     IS_KEYWORD.has(typed)
       ? (list as { label: string; kind: number }[]).filter((i) =>
-        !((i.kind === 2 || i.kind === 3) && matchTier(i.label, typed) === 2)
+        !((i.kind === 2 || i.kind === 3) && matchTier(i.label, typed) === 3)
       )
       : list;
   const keywords = keywordsAt(prefix, typed) as { label: string }[];
@@ -454,16 +459,14 @@ const keywordsAt = (prefix: string, typed: string): unknown[] => {
 const byLabel = (a: { label: string }, b: { label: string }): number =>
   a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
 
-/** The defs of a method called bare: those of the nearest class in
- * `ancestors` that documents it (an undocumented override inherits its
- * parent's comment), else the top-level ones. */
+/** The defs of a method called bare, nearest class in `ancestors` first, else
+ * the top-level ones. */
 const reachableMethods = (locs: Def[], ancestors: string[]): Def[] => {
   const methods = locs.filter((l) => l.kind === "method" && !l.singleton);
-  const owned = ancestors
-    .map((ns) => methods.filter((l) => l.container === ns))
-    .filter((own) => own.length > 0);
-  return owned.find((own) => own.some((l) => l.doc)) ?? owned[0] ??
-    methods.filter((l) => !l.container);
+  const owned = ancestors.flatMap((ns) =>
+    methods.filter((l) => l.container === ns)
+  );
+  return owned.length > 0 ? owned : methods.filter((l) => !l.container);
 };
 
 /** The defs of a constant written bare at `node`: those Ruby's lookup finds,
@@ -512,6 +515,7 @@ const bodyNode = (here: Node, pos: Pos): Node => {
  * methods, which `::` also calls. Empty for a scope nothing here defines. */
 const scopeCompletions = (
   ctx: Ctx,
+  uri: string,
   scope: Node,
   typed: string,
 ): unknown[] => {
@@ -554,7 +558,7 @@ const scopeCompletions = (
   return ranked([
     {
       origin: "user",
-      items: [...constants, ...(q ? methodCompletions(ctx, q, true) : [])],
+      items: [...constants, ...(q ? methodCompletions(ctx, uri, q, true) : [])],
     },
     {
       origin: "provided",
@@ -730,18 +734,19 @@ const constantGroup = (ctx: Ctx, qualified: string): Group | null => {
 };
 
 /** How well `label` matches the name typed so far: 0 exact (`nil` or `nil?`
- * for `nil?`), 1 a prefix (any case), 2 a fuzzy subsequence, 3 none. Nothing
- * typed matches everything equally. */
+ * for `nil?`), 1 a prefix, 2 a prefix in another case (`Player` for `pla`),
+ * 3 a fuzzy subsequence, 4 none. Nothing typed matches everything equally. */
 const matchTier = (label: string, typed: string): number => {
   if (!typed) return 0;
   const bare = (s: string) => s.replace(/[?!]$/, "");
   if (label === typed || bare(label) === bare(typed)) return 0;
+  if (label.startsWith(typed)) return 1;
   const l = label.toLowerCase();
   const t = typed.toLowerCase();
-  if (l.startsWith(t)) return 1;
+  if (l.startsWith(t)) return 2;
   let j = 0;
   for (const c of l) if (c === t[j]) j++;
-  return j >= t.length ? 2 : 3;
+  return j >= t.length ? 3 : 4;
 };
 
 /** One list from its groups, in `sortText` order:
@@ -930,41 +935,81 @@ const inLiteralOrComment = (node: Node): boolean => {
 
 /** What `obj.` can call on an instance of a workspace class. `initialize` is
  * private: `new` calls it. */
-const instanceCompletions = (ctx: Ctx, qualified: string): unknown[] =>
-  methodCompletions(ctx, qualified, false).filter((i) =>
+const instanceCompletions = (
+  ctx: Ctx,
+  uri: string,
+  qualified: string,
+): unknown[] =>
+  methodCompletions(ctx, uri, qualified, false).filter((i) =>
     (i as { label: string }).label !== "initialize"
   );
 
-// Instance (`singleton` false) or class methods of a workspace class, nearest
-// ancestor first, including `include` / `extend`. `methodsOf` yields the same
-// Def objects the index stores, so membership is the filter — one list.
+/** Instance (`singleton` false) or class methods of a workspace class, nearest
+ * ancestor first, including `include` / `extend`: its own, then each parent's,
+ * as `methodsOf` walks them. */
 const methodCompletions = (
   ctx: Ctx,
+  uri: string,
   qualified: string,
   singleton: boolean,
 ): unknown[] => {
-  const { ws, yard } = ctx;
-  const wanted = new Set(
-    ctx.resolver.methodsOf(qualified, singleton ? { singleton: true } : {}),
-  );
-  const items: unknown[] = [];
-  for (const [name, locs] of ws.defs) {
-    const methods = locs.filter((l) => wanted.has(l));
-    if (methods.length === 0) continue;
-    const docs = [...new Set(methods.map((l) => l.doc).filter(Boolean))];
-    const documented = methods.find((l) => l.doc);
-    items.push({
-      label: name,
-      kind: 2, // Method
-      ...(docs.length === 1
-        ? {
-          documentation: {
-            kind: "markdown",
-            value: yard.render(docs[0]!, documented?.container ?? ""),
-          },
-        }
-        : {}),
-    });
+  const byName = new Map<string, Def[]>();
+  for (
+    const def of ctx.resolver.methodsOf(
+      qualified,
+      singleton ? { singleton: true } : {},
+    )
+  ) {
+    const copies = byName.get(def.name!);
+    if (copies) copies.push(def);
+    else byName.set(def.name!, [def]);
   }
-  return items;
+  return [...byName].map(([name, defs]) => ({
+    label: name,
+    kind: 2, // Method
+    ...methodDetail(ctx, uri, name, defs),
+    ...methodDoc(ctx, defs),
+  }));
+};
+
+/** `equip(weapon, slot: :right) → Weapon`: the parameters as written on the
+ * copy that runs, of `defs`, nearest class first. Nothing when that is not
+ * certain, for a reader without `@return`, or for `name=`. */
+const methodDetail = (
+  ctx: Ctx,
+  uri: string,
+  name: string,
+  defs: Def[],
+): { detail?: string } => {
+  const target = settled(
+    defs.filter((d) => d.container === defs[0]?.container),
+    uri,
+  );
+  if (!target || !/^[\p{L}_][\p{L}\p{N}_]*[?!]?$/u.test(name)) return {};
+  const params = target.rubyParams;
+  const type = ctx.resolver.returnType(target)?.type;
+  if (!params && !type) return {};
+  return {
+    detail: name +
+      (params ? `(${params.map((p) => p.label).join(", ")})` : "") +
+      (type ? ` → ${formatType(type)}` : ""),
+  };
+};
+
+/** The comment of the nearest class in `defs` that has one: an undocumented
+ * override inherits its parent's. Nothing when its copies disagree. */
+const methodDoc = (ctx: Ctx, defs: Def[]): { documentation?: unknown } => {
+  const owner = defs.find((d) => d.doc);
+  const docs = new Set(
+    defs.filter((d) => d.doc && d.container === owner?.container)
+      .map((d) => d.doc),
+  );
+  return owner && docs.size === 1
+    ? {
+      documentation: {
+        kind: "markdown",
+        value: ctx.yard.render(owner.doc!, owner.container ?? ""),
+      },
+    }
+    : {};
 };

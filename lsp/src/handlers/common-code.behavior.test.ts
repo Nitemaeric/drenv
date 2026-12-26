@@ -871,9 +871,34 @@ describe("common code: documentation missing", () => {
     // No `initialize` in the project: nothing to say.
     assertEquals((await tick("Weapon.ne‸w")).hover(), null);
   });
-  gap("a method row shows its parameters", async () => {
+  it("a method row shows its parameters, and its @return", async () => {
     const menu = (await tick("pl = Player.new 1\npl.‸")).complete();
-    assertStringIncludes(menu.item("equip")?.detail ?? "", "slot:");
+    const detail = (name: string) => menu.item(name)?.detail;
+    assertEquals(detail("equip"), "equip(weapon, slot: :right) → Weapon");
+    assertEquals(detail("move!"), "move!()");
+    assertEquals(detail("hp"), "hp → Integer");
+    assertEquals(detail("name"), undefined);
+    assertEquals(
+      (await tick("Player.‸")).complete().item("find")?.detail,
+      "find(name) → Player, nil",
+    );
+    const bare = await file("def draw_all a, *b, &blk\nend\ndraw‸\n");
+    assertEquals(
+      bare.complete().item("draw_all")?.detail,
+      "draw_all(a, *b, &blk)",
+    );
+  });
+  it("a row is the nearest method: its parameters, its comment", async () => {
+    const s = await file(
+      "class Kid < Player\n  # Drops it.\n  def equip\n  end\n  def rect scale\n  end\nend\nKid.new.‸\n",
+    );
+    const menu = s.complete();
+    // `@return` is inherited too, as in signature help.
+    assertEquals(menu.item("equip")?.detail, "equip() → Weapon");
+    assertEquals(doc(menu.item("equip")), "Drops it.");
+    assertEquals(menu.item("rect")?.detail, "rect(scale) → Hash");
+    // An override with no comment has the one it inherits, as hover does.
+    assertStringIncludes(doc(menu.item("rect")), "The box used for");
   });
   gap("a local hovers with its type", async () => {
     assertStringIncludes(
@@ -890,12 +915,30 @@ describe("common code: documentation missing", () => {
 });
 
 describe("common code: order", () => {
-  gap("a class's own methods come before inherited ones", async () => {
+  it("a class's own methods come before inherited ones", async () => {
     const menu = (await tick("pl = Player.new 1\npl.‸")).complete();
     assert(menu.ranks("equip", "x"), menu.top(8).join(" "));
+    // Player, Entity, then the module Entity includes.
+    assert(menu.ranks("name", "rect"), menu.top(8).join(" "));
+    assert(menu.ranks("rect", "move!"), menu.top(8).join(" "));
+    assert(menu.ranks("move!", "nil?"), menu.top(8).join(" "));
   });
-  gap("typing `pla` ranks the local `player` above `Player`", async () => {
-    const menu = (await tick("player = Player.new 1\npla‸")).complete();
+  it("whatever order the files were indexed in", async () => {
+    const menu = (await given({
+      "app/a.rb": "class Foe\n  def a\n  end\n  def b\n  end\nend\n",
+      "app/b.rb":
+        "class Orc < Foe\n  def z\n  end\n  def b\n  end\nend\nOrc.new.‸\n",
+      "app/c.rb": "class Orc\n  def y\n  end\nend\n",
+    })).complete();
+    assertEquals(menu.top(3).sort(), ["b", "y", "z"]);
+    assertEquals(menu.labels[3], "a");
+  });
+  it("typing `pla` ranks the local `player` above `Player`", async () => {
+    const at = async (typed: string) =>
+      (await tick(`player = Player.new 1\n${typed}‸`)).complete();
+    const menu = await at("pla");
     assert(menu.ranks("player", "Player"), menu.top(3).join(" "));
+    assert((await at("Pla")).ranks("Player", "player"));
+    assertEquals((await at("Player")).labels[0], "Player");
   });
 });

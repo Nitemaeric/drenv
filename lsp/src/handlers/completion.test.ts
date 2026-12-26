@@ -1886,7 +1886,7 @@ describe("completion — Kernel functions on a bare identifier", () => {
     const items = at(tick("def format x\n  x\nend\n", "form"), "form");
     const format = items.filter((i) => i.label === "format");
     assertEquals(format.length, 1);
-    assertEquals(format[0].detail, undefined);
+    assertEquals(format[0].detail, "format(x)");
     assertEquals(format[0].kind, 3);
     const labels = items.map((i) => i.label);
     assert(

@@ -92,7 +92,7 @@ A later pass over everyday Ruby and DragonRuby code: does the menu list what the
 receiver answers, and do completion and hover show its documentation? About 200
 cursor positions were asked over stdio against the real 7.25-pro docs, then
 written as `src/handlers/common-code.behavior.test.ts`. The wrong answers have
-since been fixed; the 17 `KNOWN GAP` tests there, all of something missing, are
+since been fixed; the 14 `KNOWN GAP` tests there, all of something missing, are
 open. The server has no `completionItem/resolve`: a row's documentation is what
 it is sent with.
 
@@ -131,7 +131,6 @@ Hover with the cursor just past a word now answers for that word: at the end of
 - Engine prose is the first paragraph only, so where that introduces a list it
   ends at the colon: `Geometry.intersect_rect?` reads "Invocation variants:". 31
   of 101 `Geometry` entries do, 88 of 730 across the index.
-- A project method's row has no `detail`: its parameters are not in the menu.
 - Hover on a local or ivar says what it is, not its type.
 
 ### Completion missing
@@ -140,10 +139,7 @@ All fixed; see [Closed](#closed-after-the-audit).
 
 ### Order
 
-- `player.` lists methods in the order files were indexed: `move!` and `x` of a
-  parent before the class's own `equip`.
-- `pla` puts the class `Player` above the local `player`: case is ignored, and
-  ties go by label.
+Both fixed; see [Closed](#closed-after-the-audit).
 
 ### Sweep of the engine's samples
 
@@ -404,6 +400,14 @@ Each has behaviour tests in `completion.behavior.test.ts` or
   module. The gap test here asked for it after a `module_function` with no name,
   which was wrong: DragonRuby's mruby ignores that, and `Util.twice` raises. It
   is not offered, and the word's own row says so.
+- `player.` listed methods in the order files were indexed. A class's own come
+  first, then each ancestor's in Ruby's lookup order.
+- `pla` put the class `Player` above the local `player`. A prefix in the same
+  case now ranks above one in another.
+- A project method's row shows its parameters and `@return`
+  (`equip(weapon, slot: :right) → Weapon`), by signature help's rules: nothing
+  where copies in other files differ. Its comment is the nearest class's; it was
+  missing when an override and its parent both had one.
 
 ## Still open
 
