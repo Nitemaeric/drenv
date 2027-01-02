@@ -524,15 +524,17 @@ perf hints are all version-independent and keep firing with an empty engine.
 
 - `engine-receiver.ts`: `engineChain(ctx, uri, receiver)` — the one test of
   "this receiver node is the engine chain X" that completion, hover and
-  signature help share. Roots: `args`, `$args`, `@args`, `self.args`, any
-  `x.args` (`$gtk.args`), `$gtk` (`args.gtk`), `Geometry` / `::Geometry`, and in
-  a class whose ancestors call `attr_gtk` / `attr_dr` (or include `AttrGTK`) the
-  AttrDR readers (`outputs`, `inputs`, `keyboard`, `gtk`, …) unless a local or
-  the class's own method shadows them. Every further link is a bare name with no
-  arguments or block, and the result must be an `engine.api` key. An alias, a
-  local (`outputs = args.outputs`) or a constant (`Geo = Geometry`), is the
-  chain it was assigned. `engineConstant` is the cheap constant-only part
-  diagnostics uses.
+  signature help share. Roots: `args` (`isEngineParam` in chain.ts: not `*args`,
+  a local or a block parameter of the project's), `$args`, `@args`, `self.args`,
+  `x.args` (`$gtk.args`) unless the project writes a `def args`, `$gtk`
+  (`args.gtk`), `Geometry` / `::Geometry`, and in a class whose ancestors call
+  `attr_gtk` / `attr_dr` (or include `AttrGTK`) the AttrDR readers (`outputs`,
+  `inputs`, `keyboard`, `gtk`, …) unless a local or the class's own method
+  shadows them. Every further link is a bare name with no arguments or block,
+  and the result must be an `engine.api` key. An alias, a local
+  (`outputs = args.outputs`) or a constant (`Geo = Geometry`), is the chain it
+  was assigned. `engineConstant` is the cheap constant-only part diagnostics
+  uses.
 - `completion.ts`: `completion(ctx, uri, pos): unknown[]` — engine chains via
   `engineChain` on the receiver node (a constant chain such as `Geometry.` also
   lists the singleton methods the workspace index holds for that name),

@@ -217,3 +217,73 @@ describe("a variable seen to hold only nil", () => {
     ) assertEquals(await menuOf(main), ["nil?", "to_a"], main);
   });
 });
+
+describe("`args` and aliases of the engine's values", () => {
+  const isEngine = async (main: string, ...labels: string[]) => {
+    const menu = (await given({ "app/main.rb": main })).complete();
+    return labels.every((label) => menu.has(label));
+  };
+  const all =
+    (expected: boolean, label: string, cases: string[]) => async () => {
+      for (const main of cases) {
+        assertEquals(await isEngine(main, label), expected, main);
+      }
+    };
+  const tick = (body: string) => `def tick args\n  ${body}\nend\n`;
+  const CAM = "class Cam\n  def args; 'mine'; end\n";
+
+  it(
+    "is the engine's as the tick's argument and where that is passed on",
+    all(true, "outputs", [
+      tick("args.‸"),
+      tick("[1].each { |i| args.‸ }"),
+      `def draw(args)\n  args.‸\nend\n${tick("draw(args)")}`,
+      `def draw(x, args:)\n  args.‸\nend\n${tick("draw(1, args: args)")}`,
+      // Not called yet: what the name means in DragonRuby.
+      "def draw(args)\n  args.‸\nend\n",
+      "def go\n  args = $gtk.args\n  args.‸\nend\n",
+      "GTK.on_tick_count(1) do |args|\n  args.‸\nend\n",
+      `class Cam\n  attr_accessor :args\nend\n${tick("Cam.new.args.‸")}`,
+    ]),
+  );
+
+  it(
+    "is not where something else binds the name",
+    all(false, "outputs", [
+      "def log(*args)\n  args.‸\nend\n",
+      "def log(args = {})\n  args.‸\nend\n",
+      "# @param args [Array<String>]\ndef log(args)\n  args.‸\nend\n",
+      `def log(args)\n  args.‸\nend\n${tick("log 'a'")}`,
+      tick("[1, 2].each { |args| args.‸ }"),
+      "def go\n  args = { x: 1 }\n  args.‸\nend\n",
+      `${CAM}  def go; args.‸; end\nend\n`,
+      `${CAM}end\n${tick("Cam.new.args.‸")}`,
+    ]),
+  );
+
+  it("completes the hash or list it is instead", async () => {
+    assertEquals(
+      await isEngine("def go\n  args = { x: 1 }\n  args.‸\nend\n", "x", "keys"),
+      true,
+    );
+  });
+
+  it(
+    "an alias is what every assignment that can have run last says",
+    all(true, "labels", [
+      tick("o = args.outputs\n  [1].each { o.‸ }"),
+      tick("o = nil\n  o ||= args.outputs\n  o.‸"),
+      tick(
+        "if c\n    o = args.outputs\n  else\n    o = args.outputs\n  end\n  o.‸",
+      ),
+    ]),
+  );
+  it(
+    "and nothing when they differ",
+    all(false, "labels", [
+      tick("if c\n    o = 's'\n  else\n    o = args.outputs\n  end\n  o.‸"),
+      tick("if c\n    o = args.outputs\n  else\n    o = 's'\n  end\n  o.‸"),
+      tick("o = args.outputs\n  o = [1] if c\n  o.‸"),
+    ]),
+  );
+});

@@ -22,8 +22,9 @@ export const definedInWorkspace = (
 /** The engine API chain (a key of `engine.api`) that `receiver` is, or null.
  * One test for hover, completion and signature help, so they cannot disagree.
  *
- * Roots: `args`, `$args`, `@args`, `self.args`, `$gtk` (`args.gtk`), any
- * `x.args` (`$gtk.args`, `game.args`), `Geometry` / `::Geometry`, and in a
+ * Roots: `args` (not `*args`, nor a local or block parameter of the project's),
+ * `$args`, `@args`, `self.args`, `$gtk` (`args.gtk`), `$gtk.args`, `game.args`
+ * (unless the project writes a `def args`), `Geometry` / `::Geometry`, and in a
  * class with `attr_gtk` the bare readers (`outputs`, `inputs`, `gtk`, …).
  * Each further link is a bare name with no arguments or block. A user method
  * or `my_outputs` is not. A local (`outputs = args.outputs`) or a constant

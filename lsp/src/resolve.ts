@@ -660,6 +660,8 @@ const assignmentWrites = (n: Node, name: string): Node | null => {
 /** What one file writes to and adds to, before any of it is resolved. */
 type Sites = {
   tree: Tree;
+  /** Calls with arguments, by the method's name. */
+  calls: Map<string, Node[]>;
   additions: { on: Node; added: Addition[] }[];
   stored: Map<string, FieldWrite[]>;
   fields: {
@@ -740,7 +742,7 @@ const elementMutates = (n: Node, name: string): boolean => {
  * method, else the class/module/program body. A block that does not bind
  * `name` is transparent. `then` / `else` are not scopes when a real body
  * encloses them; they are only the fallback for a dangling-dot ERROR tree. */
-const localScope = (node: Node, name: string): Node | null => {
+export const localScope = (node: Node, name: string): Node | null => {
   let fallback: Node | null = null;
   for (let p = node.parent; p; p = p.parent) {
     if (isBlockNode(p) && blockBinds(p, name)) return p;
@@ -1874,9 +1876,21 @@ export class Resolver implements ConstResolver {
     if (!tree) return null;
     const known = this.#sites.get(uri);
     if (known?.tree === tree) return known;
-    const sites: Sites = { tree, additions: [], stored: new Map(), fields: [] };
+    const sites: Sites = {
+      tree,
+      calls: new Map(),
+      additions: [],
+      stored: new Map(),
+      fields: [],
+    };
     this.#sites.set(uri, sites);
     for (const n of tree.rootNode.descendantsOfType(ADDING)) {
+      if (n?.type === "call" && n.childForFieldName("arguments")) {
+        const name = n.childForFieldName("method")?.text ?? "";
+        const calls = sites.calls.get(name) ?? [];
+        sites.calls.set(name, calls);
+        calls.push(n);
+      }
       const found = n && additionTo(n, uri);
       const on = found && unwrapParens(found.on);
       if (found && on) sites.additions.push({ on, added: found.added });
@@ -2748,19 +2762,62 @@ export class Resolver implements ConstResolver {
     return rhs && rhs.type in LITERAL_CLASS ? rhs : null;
   }
 
-  /** The value the local `receiver` holds: the right side of the one plain
-   * assignment that reaches it. Null for a parameter, `||=`, `a, b =`, or an
-   * assignment a YARD `@type` already types. */
-  localValue(uri: string, receiver: Node): Node | null {
+  /** The values the local `receiver` can hold: the right side of each write
+   * that can have run last, less `nil`. `param` when it can also still be the
+   * argument it began as. Null when it is not a local, or one of the writes
+   * gives no value to read (`+=`, `a, b =`) or has a YARD `@type`. */
+  localValues(
+    uri: string,
+    receiver: Node,
+  ): { values: Node[]; param: boolean } | null {
     const scope = localScope(receiver, receiver.text);
     if (!scope) return null;
-    const { reach, isParam } = this.#reaching(uri, scope, receiver);
-    const [write] = reach.writes;
-    if (reach.writes.length !== 1 || (reach.entry && isParam)) return null;
-    if (write!.type !== "assignment") return null;
-    if (write!.childForFieldName("left")?.type !== "identifier") return null;
-    if (this.#ws.typeTag(uri, write!.startPosition.row)) return null;
-    return unwrapParens(write!.childForFieldName("right"));
+    const { flow, reach, isParam } = this.#reaching(uri, scope, receiver);
+    if (!isParam && flow.writes.length === 0) return null;
+    const values: Node[] = [];
+    let param = false;
+    const seen = new Set<Node>();
+    const read = ({ writes, entry }: Reach): boolean => {
+      param ||= entry && isParam;
+      return writes.every((write) => {
+        if (seen.has(write)) return true;
+        seen.add(write);
+        const operator = write.childForFieldName("operator")?.text;
+        if (
+          !isAssignNode(write) || (operator && operator !== "||=") ||
+          write.childForFieldName("left")?.type !== "identifier" ||
+          this.#ws.typeTag(uri, write.startPosition.row)
+        ) return false;
+        const value = unwrapParens(write.childForFieldName("right"));
+        if (!value) return false;
+        if (value.type !== "nil") values.push(value);
+        const before = operator && flow.before.get(write);
+        return !before || read(before);
+      });
+    };
+    return read(reach) ? { values, param } : null;
+  }
+
+  /** Whether `name` is a local of the scope it is in. */
+  isLocal(uri: string, name: Node): boolean {
+    const scope = localScope(name, name.text);
+    if (!scope) return false;
+    const { flow, isParam } = this.#reaching(uri, scope, name);
+    return isParam || flow.writes.length > 0;
+  }
+
+  /** The class the `@param` of the parameter `param` names, if the project or
+   * mruby has it. */
+  paramClass(uri: string, param: Node): string | null {
+    const name = param.childForFieldName("name") ?? param;
+    return this.#paramGuess(uri, name)?.class || null;
+  }
+
+  /** Every call of `name` with arguments, in the project. */
+  callsOf(name: string): { uri: string; call: Node }[] {
+    return [...this.#ws.fileUris()].flatMap((uri) =>
+      (this.#sitesOf(uri)?.calls.get(name) ?? []).map((call) => ({ uri, call }))
+    );
   }
 
   /** What is written to the locals of each scope asked about. */

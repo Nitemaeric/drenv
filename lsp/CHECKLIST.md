@@ -99,7 +99,9 @@ Show every method the engine or the project can actually reach.
       `$args.`, `@args.`, `self.args.`, `$gtk.`, `$gtk.args.` and, in a class
       with `attr_gtk`, the bare `outputs.` / `inputs.` / `keyboard.` / `gtk.`.
       An alias (`outputs = args.outputs; outputs.`, `Geo = Geometry; Geo.`) is
-      followed by all three. `shipped`
+      followed by all three, when every assignment that can have run last says
+      the same. `args` is the engine's unless something else binds it: `*args`,
+      a block's `|args|`, `args = { … }`, a `def args`. `shipped`
 - [x] A method the project redefines on an engine module
       (`module Geometry; def self.distance`) hovers as the project's def and
       says it overrides the engine's, as definition and diagnostics already

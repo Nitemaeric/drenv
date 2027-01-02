@@ -1,7 +1,15 @@
 // What an engine receiver is: `args.outputs`, `state` in a class with
 // `attr_gtk`, a local that holds one. Read by the handlers (`engineChain`) and
 // by the resolver (`args.state` fields), so both follow the same rules.
-import { selfKind, unwrapParens } from "./resolve.ts";
+import {
+  enclosingMethod,
+  isBlockNode,
+  literalCoreClass,
+  localScope,
+  parametersOf,
+  selfKind,
+  unwrapParens,
+} from "./resolve.ts";
 import type { Resolver } from "./resolve.ts";
 import type { Node } from "./ruby.ts";
 import type { Workspace } from "./workspace.ts";
@@ -137,6 +145,84 @@ const attrGtkReader = (
   return hasAttrGtk(ctx, ns) ? chain : null;
 };
 
+/** The project writes `def args` in `ns`, or anywhere for null: a method of
+ * its own, not an `attr_accessor` that is handed the engine's. */
+const definesArgs = (ctx: Project, ns: string | null): boolean => {
+  const defs = ns === null
+    ? ctx.ws.defs.get("args") ?? []
+    : ctx.resolver.nearestMethods(ns, "args");
+  return defs.some((def) =>
+    def.kind === "method" &&
+    ctx.ws.fileTree(def.uri)?.rootNode.descendantForPosition({
+        row: def.range.start.line,
+        column: def.range.start.character,
+      })?.parent?.type === "method"
+  );
+};
+
+/** `path` is in `args.gtk`, the runtime. */
+const isRuntime = (path: string | null): boolean =>
+  /^(args\.gtk|GTK|DR)(\.|$)/.test(path ?? "");
+
+/** Whether the parameter `args` at `node` is the engine's `args`. That is what
+ * the name means in DragonRuby, so it is unless something says otherwise: a
+ * block that is not given to the runtime yields it, `*args` collects it, its default is another value, its
+ * `@param` is of another class, or the project only calls the method with
+ * literals. `isArgs` tells whether an argument is the engine's. */
+const isEngineParam = (
+  ctx: Project,
+  uri: string,
+  node: Node,
+  isArgs: (argument: Node, uri: string) => boolean,
+  ofRuntime: (receiver: Node, uri: string) => boolean,
+): boolean => {
+  const method = enclosingMethod(node);
+  const scope = localScope(node, "args");
+  if (scope && isBlockNode(scope)) {
+    // `GTK.on_replay do |args|`. The project's own lists yield elements.
+    const on = scope.parent?.childForFieldName("receiver");
+    return !!on && ofRuntime(on, uri);
+  }
+  const params = method && parametersOf(method);
+  if (!method || scope?.id !== method.id || !params) return false;
+  const list = params.namedChildren.filter((p) => p && p.type !== "comment");
+  const place = list.findIndex((p) =>
+    (p!.type === "identifier" ? p : p!.childForFieldName("name"))?.text ===
+      "args"
+  );
+  const param = list[place];
+  if (!param) return false;
+  const named = param.type === "keyword_parameter";
+  if (param.type !== "identifier") {
+    if (!named && param.type !== "optional_parameter") return false;
+    const value = param.childForFieldName("value");
+    if (value && value.type !== "nil" && !isArgs(value, uri)) return false;
+  }
+  const typed = ctx.resolver.paramClass(uri, param);
+  if (typed) return /(^|::)Args$/.test(typed);
+
+  const name = method.childForFieldName("name")?.text ?? "";
+  if (name === "tick" && !ctx.resolver.enclosingNamespace(method)) return true;
+  // Which of several methods a call reaches is not known here.
+  const same = ctx.ws.defs.get(name)?.filter((d) => d.kind === "method");
+  if (same?.length !== 1) return true;
+  const passed = ctx.resolver.callsOf(name).flatMap(({ uri, call }) => {
+    const given = call.childForFieldName("arguments")!.namedChildren
+      .filter((a) => a && a.type !== "comment");
+    if (given.some((a) => a!.type === "splat_argument")) return [];
+    const argument = named
+      ? given.find((a) => a!.childForFieldName("key")?.text === "args")
+        ?.childForFieldName("value")
+      : given[place];
+    return argument ? [{ uri, argument }] : [];
+  });
+  return passed.length === 0 ||
+    passed.some(({ uri, argument }) =>
+      argument.type !== "pair" && !literalCoreClass(argument) ||
+      isArgs(argument, uri)
+    );
+};
+
 /** The methods `attr_gtk` / `attr_dr` gives code at `node`, by name, with what
  * each one reads. Empty where `self` is not an instance of such a class. */
 export const attrGtkMethods = (
@@ -152,20 +238,32 @@ export const attrGtkMethods = (
 /** The dotted path `receiver` is, from the engine's roots, whether or not the
  * engine documents it (`args.state.player`), or null.
  *
- * Roots: `args`, `@args`, `self.args`, the globals (`$gtk` is `args.gtk`), any
- * `x.args` (`$gtk.args`, `game.args`), a constant `isEngine` accepts, and in a
+ * Roots: `args` (`isEngineParam`), `@args`, `self.args`, the globals (`$gtk` is
+ * `args.gtk`), `$gtk.args`, `game.args` unless the project writes a `def args`,
+ * a constant `isEngine` accepts, and in a
  * class with `attr_gtk` the bare readers (`outputs`, `inputs`, `gtk`, …).
  * Each further link is a bare name with no arguments or block, or
  * `args.outputs[:hud]`. A local
- * (`outputs = args.outputs`) or a constant is what it was assigned. */
+ * (`outputs = args.outputs`) or a constant is what it was assigned, when each
+ * assignment that can have run last says the same. */
 export const chainPath = (
   ctx: Project,
   uri: string,
   receiver: Node,
   isEngine: (name: string) => boolean = () => false,
 ): string | null => {
-  // Constants can be assigned in a circle (`A = B.x`, `B = A.x`).
-  const followed = new Set<string>();
+  // Values can name each other in a circle: constants (`A = B.x`, `B = A.x`),
+  // and locals and arguments in a loop. Null while one is being followed.
+  const followed = new Map<string, string | null>();
+  const follow = (value: Node, at: string): string | null => {
+    const key = `${at}:${value.startIndex}:${value.endIndex}`;
+    const known = followed.get(key);
+    if (known !== undefined) return known;
+    followed.set(key, null);
+    const found = path(value, at);
+    followed.set(key, found);
+    return found;
+  };
   // `at` is the file `node` is in: a constant's value can be in another.
   const path = (node: Node, at: string): string | null => {
     const bare = unwrapParens(node) ?? node;
@@ -186,22 +284,41 @@ export const chainPath = (
         if ("name" in target) return target.name;
         const [write] = target.writes;
         if (target.writes.length !== 1 || !write?.value) return null;
-        const key = `${write.uri}:${write.value.startIndex}`;
-        if (followed.has(key)) return null;
-        followed.add(key);
-        return path(write.value, write.uri);
+        return follow(write.value, write.uri);
       }
       case "global_variable":
         return GLOBALS[bare.text] ?? null;
       case "instance_variable":
         return bare.text === "@args" ? "args" : null;
       case "identifier": {
-        if (bare.text === "args") return "args";
         const reader = attrGtkReader(ctx, at, bare, bare.text);
         if (reader) return reader;
-        // Ends: each value is written before the local that reads it.
-        const value = ctx.resolver.localValue(at, bare);
-        return value ? path(value, at) : null;
+        const isArgs = bare.text === "args";
+        const held = ctx.resolver.localValues(at, bare);
+        if (!held) {
+          // No local: `attr_accessor :args`, or half-typed code that lost its
+          // `def tick args`.
+          return isArgs && !ctx.resolver.isLocal(at, bare) &&
+              !definesArgs(ctx, ctx.resolver.enclosingNamespace(bare))
+            ? "args"
+            : null;
+        }
+        const first = held.param
+          ? isArgs && isEngineParam(
+              ctx,
+              at,
+              bare,
+              (argument, uri) => follow(argument, uri) === "args",
+              (receiver, uri) => isRuntime(follow(receiver, uri)),
+            )
+            ? "args"
+            : null
+          : held.values[0]
+          ? follow(held.values[0], at)
+          : null;
+        return first && held.values.every((v) => follow(v, at) === first)
+          ? first
+          : null;
       }
       case "element_reference": {
         // `args.outputs[:hud]`: a render target has the same methods.
@@ -224,11 +341,19 @@ export const chainPath = (
         if (method?.type !== "identifier") return null;
         const name = method.text;
         if (!recv || unwrapParens(recv)?.type === "self") {
-          return name === "args" ? "args" : attrGtkReader(ctx, at, bare, name);
+          const reader = attrGtkReader(ctx, at, bare, name);
+          return reader ??
+            (name === "args" &&
+                !definesArgs(ctx, ctx.resolver.enclosingNamespace(bare))
+              ? "args"
+              : null);
         }
         const left = path(recv, at);
         // `$gtk.args`, `game.args`: the tick's `args` however it was reached.
-        if (name === "args") return "args";
+        if (
+          name === "args" &&
+          (isRuntime(left) || !definesArgs(ctx, null))
+        ) return "args";
         return left ? `${left}.${name}` : null;
       }
       default:
