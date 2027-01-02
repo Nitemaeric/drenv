@@ -40,6 +40,7 @@ lsp/
     workspace.ts       workspace index                → ruby, analyze, types
     resolve.ts         name/local/context resolution  → workspace, chain, ruby, types
     chain.ts           what an `args.*` path is       → workspace, resolve, ruby
+    flow.ts            which writes reach a read  → resolve, ruby
     yard.ts            doc rendering                  → types (ConstResolver)
     engine.ts          engine-index facade (EngineIndex) → engine/*, ruby, analyze, types
     engine/            (P2 split — see Fleet contracts)
@@ -61,9 +62,9 @@ lsp/
       manifest.ts      drenv.toml diagnostics + completion (P3) → utils/manifest (repo)
 ```
 
-No cycles but one: `chain.ts` and `resolve.ts` call each other, never at load
-time. `yard.ts` depends only on the `ConstResolver` interface from `types.ts`,
-never on `resolve.ts`.
+No cycles but two: `chain.ts` and `flow.ts` each call `resolve.ts` and back,
+never at load time. `yard.ts` depends only on the `ConstResolver` interface from
+`types.ts`, never on `resolve.ts`.
 
 ## Module contracts
 
@@ -808,9 +809,11 @@ sameMethodLiteral(method: Node, name: string): Node | null;
 
 `receiverType` rules (exactly one hop, hard-stopped):
 
-1. **local ← literal in same method** — nearest preceding same-method
-   `assignment` of `name` with a literal RHS: `[]`→Array, `{}`→Hash,
-   `""`/`''`→String, integer/float→Numeric, `:sym`→Symbol. `source: "literal"`.
+1. **local ← literal in same method** — the `assignment`s of `name` that can
+   have run last where it is read (`flow.ts`: branches, loops, blocks, `rescue`,
+   early `return`) have to agree on one class. Of a literal RHS: `[]`→Array,
+   `{}`→Hash, `""`/`''`→String, integer/float→Numeric, `:sym`→Symbol.
+   `source: "literal"`.
 2. **local ← `Klass.new`** — RHS `Klass.new(...)`, `Klass` resolving via
    `resolveConstName` to a workspace class. `source: "new"`.
 3. **`@ivar` ← literal|`Klass.new`** — scan the enclosing class body for

@@ -25,6 +25,7 @@ import {
   YIELDS_SLICE,
 } from "./engine/core.ts";
 import { chainPath, dotEndsLine } from "./chain.ts";
+import { type LocalFlow, type Reach, ScopeFlow } from "./flow.ts";
 import type { Node, Tree } from "./ruby.ts";
 import type { ConstResolver, Def, Pos } from "./types.ts";
 import type { Workspace } from "./workspace.ts";
@@ -74,11 +75,25 @@ type FieldWrite = ConstantWrite & {
  * list of them (`concat`). */
 type Addition = { uri: string; value: Node | null; list?: boolean };
 
-/** Where a variable is written, and what is added to the list it holds. */
-type VariableWrites = { writes: FieldWrite[]; added: Addition[] };
+/** What a variable can hold, each worked out when asked, and what is added to
+ * the list it holds. */
+type Values = { values: (() => TypeGuess | null)[]; added: Addition[] };
 
 /** A field: where it is named, and what is stored in it. */
 type FieldPlace = { places: FieldWrite[]; writes: FieldWrite[] };
+
+/** A local variable, and where it is. */
+type Local = {
+  uri: string;
+  scope: Node;
+  name: Node;
+  flow: LocalFlow;
+  /** `scope` is a method or block that takes it. */
+  isParam: boolean;
+};
+
+const placeOf = ({ uri, scope, name }: Local): string =>
+  `${uri}:${scope.startIndex}:${name.text}`;
 
 /** What a constant names (`constantTarget`): a class or module, or the values
  * the workspace assigns it. `defined` is false for a name the workspace does
@@ -139,6 +154,7 @@ const sameGuess = (a: TypeGuess, b: TypeGuess): boolean =>
 
 const NUMBER: TypeGuess = { class: "Numeric", source: "computed" };
 const STRING: TypeGuess = { class: "String", source: "computed" };
+const NIL: TypeGuess = { class: "NilClass", source: "computed" };
 
 /** What a list holds, given what two parts of it do. `nil` beside a class is
  * that class: the element may be missing. */
@@ -243,7 +259,7 @@ const assignedValue = (
 
 /** The operator of `x += 1`, without its `=`. Undefined for `=`, `||=` and
  * `&&=`, which store the right side as it is. */
-const compoundOperator = (assignment: Node): string | undefined => {
+export const compoundOperator = (assignment: Node): string | undefined => {
   if (assignment.type !== "operator_assignment") return undefined;
   const operator = assignment.childForFieldName("operator")?.text ?? "";
   return operator === "||=" || operator === "&&="
@@ -274,7 +290,7 @@ const isBinding = (n: Node): boolean =>
   n.type === "exception_variable" || n.type === "for";
 
 /** The identifiers `n` writes: an assignment, a `for` or a `rescue`. */
-const writtenLocals = (n: Node): Node[] => {
+export const writtenLocals = (n: Node): Node[] => {
   const target = isAssignNode(n)
     ? n.childForFieldName("left")
     : n.type === "for"
@@ -289,49 +305,12 @@ const writtenLocals = (n: Node): Node[] => {
 const localWrite = (n: Node, name: string): Node | null =>
   writtenLocals(n).find((id) => id.text === name) ?? null;
 
-/** Where the local has its new value. */
-const writtenAt = (n: Node): number =>
-  (n.type === "for" ? n.childForFieldName("pattern") ?? n : n).endIndex;
-
-/** Whether the write surely ran, last, when `reader` reads the variable: it is
- * a statement before it in the same body or one around it, and no write after
- * `reader` comes round again in a loop. */
-const reaches = (write: Node, reader: Node, writes: Node[]): boolean => {
-  const body = write.type === "for" ? write : write.parent;
-  if (!body || !(isBinding(write) || BODIES.has(body.type))) return false;
-  for (let p = reader.parent; p; p = p.parent) {
-    if (p.id === body.id) return !comesRound(reader, body, writes);
-    if (p.type === "rescue" || p.type === "ensure") return false;
-  }
-  return false;
-};
-
-/** Whether a loop inside `body` has `reader` and, after it, a write. */
-const comesRound = (reader: Node, body: Node, writes: Node[]): boolean => {
-  let loop: Node | null = null;
-  for (let p = reader.parent; p && p.id !== body.id; p = p.parent) {
-    if (LOOPS.has(p.type)) loop = p;
-  }
-  return writes.some((w) =>
-    loop && w.endIndex > reader.startIndex && w.endIndex <= loop.endIndex
-  );
-};
-
 /** `x ||= 1` may leave what `x` held. */
 const isEither = (write: Node): boolean =>
   write.type === "operator_assignment" && !compoundOperator(write);
 
-const BODIES = new Set(
-  ("program body_statement block_body then else do begin begin_block block " +
-    "do_block parenthesized_statements").split(" "),
-);
-const LOOPS = new Set("block do_block lambda while until for".split(" "));
-
 /** Variables typed at once, each for the one before. */
 const MAX_OPEN = 150;
-/** Writes of one local followed one by one; with more, they have to agree. */
-const MAX_WRITES = 40;
-
 /** An Enumerator is only a link in a chain: what it answers is not in the core
  * tables. */
 const answersKnown = (guess: TypeGuess | null): boolean =>
@@ -514,7 +493,7 @@ const ADDING = ["binary", "call", "assignment", "operator_assignment"];
 const isStored = (n: Node): boolean =>
   n.type === "instance_variable" || n.type === "class_variable";
 
-const isBlockNode = (n: Node): boolean =>
+export const isBlockNode = (n: Node): boolean =>
   n.type === "do_block" || n.type === "block";
 
 const isBroadScope = (n: Node): boolean =>
@@ -528,7 +507,7 @@ const hidesInnerScope = (scope: Node, n: Node): boolean =>
 
 const NUMBERED_PARAM = /^_[1-9]$/;
 
-const parametersOf = (n: Node): Node | null => {
+export const parametersOf = (n: Node): Node | null => {
   const field = n.childForFieldName("parameters");
   if (field) return field;
   for (let i = 0; i < n.namedChildCount; i++) {
@@ -543,7 +522,7 @@ const parametersOf = (n: Node): Node | null => {
 };
 
 /** Names a parameter list binds. Defaults are not bindings. */
-const paramIdents = (params: Node): Node[] => {
+export const paramIdents = (params: Node): Node[] => {
   const out: Node[] = [];
   const walk = (n: Node) => {
     if (n.type === "identifier") {
@@ -2036,7 +2015,7 @@ export class Resolver implements ConstResolver {
     )?.writes;
     if (!writes?.length) return null;
     return this.#agreed(path, () => ({
-      writes,
+      values: writes.map((w) => () => this.#typeFieldWrite(path, w)),
       added: this.#additions.fields.get(path) ?? [],
     }));
   }
@@ -2088,28 +2067,30 @@ export class Resolver implements ConstResolver {
     return known.guess;
   }
 
-  /** The class every one of `writes` gives the variable `key`, or null when
+  /** The class every one of the values gives the variable `key`, or null when
    * one is unknown or they differ. `nil` is where a variable starts, so it
    * counts only on its own. `list = list.reject { … }` is typed with what the
    * other writes give. */
-  #agreed(key: string, sites: () => VariableWrites): TypeGuess | null {
-    return this.#once(key, () => this.#agree(key, sites()));
+  #agreed(key: string, held: () => Values): TypeGuess | null {
+    return this.#once(key, () => this.#agree(key, held()));
   }
 
-  #agree(key: string, { writes, added }: VariableWrites): TypeGuess | null {
-    let guesses = writes.map((w) => this.#typeFieldWrite(key, w));
+  #agree(key: string, { values, added }: Values): TypeGuess | null {
+    let guesses = values.map((value) => value());
     const base = guesses.find((g) => g && g.class !== "NilClass");
     if (!base) return guesses.every(Boolean) ? guesses[0] ?? null : null;
     if (guesses.includes(null)) {
       this.#assumed.set(key, base);
-      guesses = guesses.map((g, i) =>
-        g ?? this.#typeFieldWrite(key, writes[i]!)
-      );
+      guesses = guesses.map((g, i) => g ?? values[i]!());
     }
     const held = guesses.filter((g) => g?.class !== "NilClass");
     if (held.some((g) => !g || !sameGuess(g, base))) return null;
-    const { keys, ...one } = base;
-    const whole = held.length === 1 && keys ? base : one;
+    // Only the keys every one of the hashes has.
+    const keys = base.keys?.filter((k) =>
+      held.every((g) => g!.keys?.includes(k))
+    );
+    const { keys: _, ...one } = base;
+    const whole = keys?.length ? { ...one, keys } : one;
     if (base.class !== "Array") return whole;
     let element = held.map((g) => g!.element).reduce(mergeElements);
     this.#assumed.set(key, holding(base, element));
@@ -2322,7 +2303,7 @@ export class Resolver implements ConstResolver {
         if (field) return field.guess;
         const scope = localScope(node, node.text);
         const local = scope && this.#localGuess(uri, node, scope);
-        if (local) return local.guess;
+        if (local) return local.guess?.class ? local.guess : null;
         if (scope && (isBlockNode(scope) || scope.type === "lambda")) {
           return this.#typeBlockParam(uri, node, scope);
         }
@@ -2760,87 +2741,60 @@ export class Resolver implements ConstResolver {
     return rhs && rhs.type in LITERAL_CLASS ? rhs : null;
   }
 
-  /** The value the local `receiver` holds: the right side of its nearest
-   * preceding plain assignment. Null for a parameter, `||=`, `a, b =`, or an
+  /** The value the local `receiver` holds: the right side of the one plain
+   * assignment that reaches it. Null for a parameter, `||=`, `a, b =`, or an
    * assignment a YARD `@type` already types. */
   localValue(uri: string, receiver: Node): Node | null {
     const scope = localScope(receiver, receiver.text);
-    const write = scope && this.#localWrites(scope, receiver).nearest;
-    // `x = x.foo` reads the `x` before it, not itself.
-    if (write?.type !== "assignment" || write.endIndex > receiver.startIndex) {
-      return null;
-    }
-    if (write.childForFieldName("left")?.type !== "identifier") return null;
-    if (this.#ws.typeTag(uri, write.startPosition.row)) return null;
-    return unwrapParens(write.childForFieldName("right"));
+    if (!scope) return null;
+    const { reach, isParam } = this.#reaching(uri, scope, receiver);
+    const [write] = reach.writes;
+    if (reach.writes.length !== 1 || (reach.entry && isParam)) return null;
+    if (write!.type !== "assignment") return null;
+    if (write!.childForFieldName("left")?.type !== "identifier") return null;
+    if (this.#ws.typeTag(uri, write!.startPosition.row)) return null;
+    return unwrapParens(write!.childForFieldName("right"));
   }
 
-  /** The assignments of the local in `scope`, and the last of them that is
-   * over before `at`. */
-  #localWrites(
+  /** What is written to the locals of each scope asked about. */
+  #flows = new Map<string, ScopeFlow>();
+  #flowGeneration = -1;
+
+  /** The local `name` of `scope`, and the writes of it that can be the last
+   * when `name` is read. */
+  #reaching(
+    uri: string,
     scope: Node,
-    receiver: Node,
-    at = receiver.startIndex,
-  ): { nearest: Node | null; writes: Node[] } {
-    const name = receiver.text;
-    const writes: Node[] = [];
-    const scan = (n: Node) => {
-      if (n !== scope && isBlockNode(n) && blockBinds(n, name)) return;
-      if (n !== scope && n.type === "lambda" && lambdaBinds(n, name)) return;
-      if (hidesInnerScope(scope, n)) return;
-      if (localWrite(n, name)) writes.push(n);
-      for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
-    };
-    scan(scope);
-    // `x = x.foo` reads the `x` before it, not itself.
-    const nearest = writes.findLast((w) => writtenAt(w) <= at) ?? null;
-    return { nearest, writes };
+    name: Node,
+  ): { flow: LocalFlow; reach: Reach; isParam: boolean } {
+    if (this.#flowGeneration !== this.#ws.generation) {
+      this.#flows.clear();
+      this.#flowGeneration = this.#ws.generation;
+    }
+    const key = `${uri}:${scope.id}`;
+    let scoped = this.#flows.get(key);
+    if (!scoped) this.#flows.set(key, scoped = new ScopeFlow(scope));
+    const isParam = isBlockNode(scope) || scope.type === "lambda" ||
+      this.#isMethodParam(name);
+    const flow = scoped.local(name.text, isParam);
+    const reach = flow.reads.get(name.startIndex) ??
+      { writes: flow.writes, entry: true };
+    return { flow, reach, isParam };
   }
 
-  /** The class the local `name` holds where `reader` stands, when that is
-   * certain: the value of the write that surely ran last, else what all its
-   * writes agree on. Null when nothing before `reader` makes it a local. */
+  /** The class the local `name` holds where it stands, when that is certain:
+   * what every write that can have run last agrees on. Null when it is not a
+   * local that is written, or is still the parameter it began as. */
   #localGuess(
     uri: string,
     name: Node,
     scope: Node,
-    reader = name,
   ): { guess: TypeGuess | null } | null {
-    const { nearest, writes } = this.#localWrites(
-      scope,
-      name,
-      reader.startIndex,
-    );
-    if (writes.length === 0) return null;
-    const isParam = isBlockNode(scope) || scope.type === "lambda" ||
-      this.#isMethodParam(name);
-    if (!nearest && isParam) {
-      return comesRound(reader, scope, writes) ? { guess: null } : null;
-    }
-    const at = `${uri}:${scope.startIndex}:${name.text}`;
-    const all = (): VariableWrites => ({
-      writes: writes.map((w) =>
-        variableWrite(uri, w, localWrite(w, name.text)!)
-      ),
-      added: [],
-    });
-    const isSet = nearest && writes.length <= MAX_WRITES &&
-      reaches(nearest, reader, writes) &&
-      (!isEither(nearest) || (writes[0]!.id === nearest.id && !isParam));
-    const guess = isSet
-      ? this.#once(`local:${at}:${nearest.startIndex}`, () => {
-        const write = variableWrite(
-          uri,
-          nearest,
-          localWrite(nearest, name.text)!,
-        );
-        if (!write.operator) return this.#typeFieldWrite("", write);
-        const on = this.#localGuess(uri, name, scope, nearest)?.guess;
-        return on ? this.#operated(on, write) : null;
-      })
-      : isParam
-      ? null
-      : this.#agreed(`local:${at}`, all);
+    const { flow, reach, isParam } = this.#reaching(uri, scope, name);
+    if (flow.writes.length === 0) return null;
+    if (reach.writes.length === 0) return isParam ? null : { guess: null };
+    const local = { uri, scope, name, flow, isParam };
+    const guess = this.#held(local, reach);
     return {
       guess: guess?.class === "Array"
         ? this.#withAdded(uri, scope, name, guess)
@@ -2848,82 +2802,132 @@ export class Resolver implements ConstResolver {
     };
   }
 
-  // Rule 1 (literal) + rule 2 (`Klass.new`): the nearest preceding assignment
-  // of this local in the scope that binds it. `+=` / `||=` / `&&=` and
-  // `a, b =` count. An unnamed `@type` does not cover a mass assignment.
+  /** What `local` holds where `reach` says what it was last given. */
+  #held(local: Local, reach: Reach): TypeGuess | null {
+    const entry = reach.entry && local.isParam;
+    const { writes } = reach;
+    if (writes.length === 1 && !entry) {
+      return this.#typeLocalWrite(local, writes[0]!);
+    }
+    const at = writes === local.flow.writes
+      ? "all"
+      : writes.map((w) => w.startIndex).join();
+    const known = (guess: TypeGuess | null) => guess?.class ? guess : null;
+    return this.#agreed(
+      `local:${placeOf(local)}:${entry ? "param," : ""}${at}`,
+      () => ({
+        values: [
+          ...(entry ? [() => known(this.#typeParam(local))] : []),
+          ...writes.map((w) => () => known(this.#typeLocalWrite(local, w))),
+        ],
+        added: [],
+      }),
+    );
+  }
+
+  /** The argument `local` begins as. */
+  #typeParam({ uri, scope, name }: Local): TypeGuess | null {
+    return isBlockNode(scope) || scope.type === "lambda"
+      ? this.#typeBlockParam(uri, name, scope)
+      : this.#paramGuess(uri, name);
+  }
+
+  /** What `local` holds after `assignment`. The class is "" where a YARD tag
+   * names one the project does not have. */
+  #typeLocalWrite(local: Local, assignment: Node): TypeGuess | null {
+    const { uri, name, flow } = local;
+    const write = variableWrite(
+      uri,
+      assignment,
+      localWrite(assignment, name.text)!,
+    );
+    if (isBinding(assignment)) return this.#typeBinding(write);
+    const tag = this.#ws.typeTag(uri, assignment.startPosition.row);
+    if (tag) {
+      if (tag.name === name.text) {
+        return this.#yardGuess(tag.type, this.enclosingNamespace(name));
+      }
+      if (tag.name) return { class: "", source: "yard" };
+      // An unnamed tag does not cover `a, b =`.
+      return assignment.childForFieldName("left")?.type ===
+          "left_assignment_list"
+        ? null
+        : this.#yardGuess(tag.type, this.enclosingNamespace(name));
+    }
+    const before = flow.before.get(assignment);
+    const either = isEither(assignment);
+    if (!before || (!either && !write.operator)) return this.#typeWrite(write);
+    return this.#once(
+      `after:${placeOf(local)}:${assignment.startIndex}`,
+      () => {
+        if (either) return this.#typeEither(local, write, before);
+        const on = before.writes.length > 0
+          ? this.#held(local, before)
+          : local.isParam
+          ? this.#typeParam(local)
+          : null;
+        // A type that has no such operator is taken to be out of date.
+        const sum = on && this.#operated(on, write);
+        if (sum || (on && this.nearestMethod(on.class, write.operator!))) {
+          return sum;
+        }
+        // Of the core classes, only a number takes a number after `+` or `-`.
+        const value = write.value && nodeClass(write.value);
+        return value === "Numeric" && /^[+-]$/.test(write.operator!)
+          ? { class: value, source: "literal" }
+          : null;
+      },
+    );
+  }
+
+  /** What `x ||= value` and `x &&= value` leave in `x`. */
+  #typeEither(
+    local: Local,
+    write: FieldWrite,
+    before: Reach,
+  ): TypeGuess | null {
+    const isOr = write.assignment.childForFieldName("operator")?.text === "||=";
+    const value = this.#typeWrite(write);
+    let out: TypeGuess | null | undefined;
+    /** Adds what is left where `x` held `on`. `made` by a literal or `new`, it
+     * is not nil; a `@return [Player]` or `list.first` can be. */
+    const add = (on: TypeGuess | null, made: boolean) => {
+      const isFalse = on?.class === "NilClass" || on?.class === "FalseClass";
+      const held = !on?.class ? null : isFalse || made
+        // `x ||= 1` keeps what is true, `x &&= 1` what is not.
+        ? isFalse === isOr ? value : on
+        : mergeElements(on, value);
+      out = mergeElements(out, held);
+    };
+    if (before.entry) add(local.isParam ? this.#typeParam(local) : NIL, false);
+    for (const w of before.writes) {
+      // In a loop it finds what it left itself.
+      if (w === write.assignment) continue;
+      const given = w.type === "assignment" || isEither(w)
+        ? soleValue(w.childForFieldName("right"))
+        : null;
+      const made = !!given && w.childForFieldName("operator")?.text !== "&&=" &&
+        (!!nodeClass(given) || !!this.#newClass(given));
+      add(this.#typeLocalWrite(local, w), made);
+    }
+    return out ?? null;
+  }
+
+  // Rule 1 (literal) + rule 2 (`Klass.new`): what the assignments of this
+  // local that can have run last agree on. `+=` / `||=` / `&&=` and `a, b =`
+  // count. Before any of them, a parameter is its `@param`.
   #typeLocal(uri: string, receiver: Node): TypeGuess | null {
-    const name = receiver.text;
-    const scope = localScope(receiver, name);
+    const scope = localScope(receiver, receiver.text);
     if (!scope) return null;
-    const blocked = isBlockNode(scope) || scope.type === "lambda";
-    const { nearest: assignment, writes } = this.#localWrites(scope, receiver);
-    if (assignment && isBinding(assignment)) {
-      return this.#localGuess(uri, receiver, scope)?.guess ?? null;
+    const local = this.#localGuess(uri, receiver, scope);
+    if (local) return local.guess;
+    // A block parameter is not the method's `@param`.
+    if (isBlockNode(scope) || scope.type === "lambda") {
+      return this.#typeBlockParam(uri, receiver, scope);
     }
-    if (assignment) {
-      const tag = this.#ws.typeTag(uri, assignment.startPosition.row);
-      const listed = assignment.childForFieldName("left")?.type ===
-        "left_assignment_list";
-      if (listed) {
-        // A named tag binds that name only. An unnamed tag names nobody.
-        if (tag?.name === name) {
-          return this.#yardGuess(tag.type, this.enclosingNamespace(receiver));
-        }
-        if (tag?.name) return { class: "", source: "yard" };
-        return tag
-          ? null
-          : this.#localGuess(uri, receiver, scope)?.guess ?? null;
-      }
-      if (tag) {
-        if (tag.name && tag.name !== name) {
-          return { class: "", source: "yard" };
-        }
-        return this.#yardGuess(tag.type, this.enclosingNamespace(receiver));
-      }
-    }
-
-    const rhs = unwrapParens(assignment?.childForFieldName("right"));
-    // A block parameter is not the method's `@param`. An assignment with no
-    // usable RHS still ends the param binding. A later assignment of the name
-    // means there is a local, so a paren-less call must not use `@return`.
-    if (!rhs) {
-      // `@param` holds until a preceding assignment. A later write still
-      // means the bare name is a local, so it must not use `@return`.
-      if (blocked && !assignment) {
-        return this.#typeBlockParam(uri, receiver, scope);
-      }
-      if (assignment) return null;
-      if (this.#isMethodParam(receiver)) return this.#paramGuess(uri, receiver);
-      if (writes.length > 0) return null;
-      return this.#bareMethodReturn(receiver.text);
-    }
-
-    const operator = compoundOperator(assignment!);
-    const core = nodeClass(rhs);
-    if (operator) {
-      const guess = this.#localGuess(uri, receiver, scope)?.guess;
-      // Of the core classes, only a number takes a number after `+` or `-`.
-      return guess ??
-        (core === "Numeric" && (operator === "+" || operator === "-")
-          ? { class: core, source: "literal" }
-          : null);
-    }
-    if (core === "Array") {
-      return this.#withAdded(uri, scope, receiver, this.#typeValue(uri, rhs));
-    }
-    if (core) {
-      const keys = rhs.type === "hash" ? hashLiteralKeys(rhs) : undefined;
-      return {
-        class: core,
-        source: "literal",
-        ...(keys?.length ? { keys } : {}),
-      };
-    }
-
-    const built = this.#newClass(rhs);
-    if (built === "untyped") return null;
-    if (built && built !== "Array") return { class: built, source: "new" };
-    return this.#localGuess(uri, receiver, scope)?.guess ?? null;
+    return this.#isMethodParam(receiver)
+      ? this.#paramGuess(uri, receiver)
+      : this.#bareMethodReturn(receiver.text);
   }
 
   #isMethodParam(receiver: Node): boolean {
@@ -3053,11 +3057,12 @@ export class Resolver implements ConstResolver {
         ? this.#yardGuess(tag.type, this.enclosingNamespace(nearest.name))
         : { class: "", source: "yard" };
     }
-    const guess = this.#agreed(`stored:${owner}:${name}`, () => ({
-      writes: assigned.filter((site) => {
+    const key = `stored:${owner}:${name}`;
+    const guess = this.#agreed(key, () => ({
+      values: assigned.filter((site) => {
         const own = tagOf(site);
         return !own || (own.name && own.name !== name);
-      }),
+      }).map((site) => () => this.#typeFieldWrite(key, site)),
       added: (this.#additions.variables.get(name) ?? [])
         .filter(({ at, added }) => isSame(added[0]?.uri ?? "", at))
         .flatMap(({ added }) => added),

@@ -218,7 +218,8 @@ describe("YARD tags as types", () => {
     assertEquals(labelsAt(ctx, u, src, "anim.play", "anim"), anim);
     assertEquals(labelsAt(ctx, u, src, "anim.stop", "anim"), []);
     assertEquals(labelsAt(ctx, u, src, "clip.play", "clip"), anim);
-    assertEquals(labelsAt(ctx, u, src, "anim.before", "anim"), anim);
+    // The block may run twice, and then finds what it assigned.
+    assertEquals(labelsAt(ctx, u, src, "anim.before", "anim"), []);
     assertEquals(labelsAt(ctx, u, src, "anim.after", "anim"), []);
     expectSig(
       ctx,
@@ -395,7 +396,8 @@ describe("YARD tags as types", () => {
     assertEquals(labelsAt(ctx, u, src, "anim.after_mass", "anim"), plus);
     assertEquals(labelsAt(ctx, u, src, "anim.inside", "anim"), []);
     assertEquals(labelsAt(ctx, u, src, "anim.after_block", "anim"), play);
-    assertEquals(labelsAt(ctx, u, src, "anim.before_leak", "anim"), play);
+    // The block may run twice, and then finds what it assigned.
+    assertEquals(labelsAt(ctx, u, src, "anim.before_leak", "anim"), []);
     assertEquals(labelsAt(ctx, u, src, "anim.after_leak", "anim"), []);
     assertEquals(labelsAt(ctx, u, src, "anim.later", "anim"), []);
     assertEquals(labelsAt(ctx, u, src, "(anim).play", "(anim)"), play);

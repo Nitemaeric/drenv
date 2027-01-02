@@ -1580,10 +1580,8 @@ describe("Resolver.receiverType — assignment shapes", () => {
       class: "Animation",
       source: "yard",
     });
-    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "before_leak")), {
-      class: "Animation",
-      source: "yard",
-    });
+    // The block may run twice, and then finds what it assigned.
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "before_leak")), null);
     assertEquals(r.receiverType(uri, receiverOf(ws, uri, "after_leak")), null);
     assertEquals(r.receiverType(uri, receiverOf(ws, uri, "later")), null);
     assertEquals(
