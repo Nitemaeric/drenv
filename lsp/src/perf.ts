@@ -1,4 +1,4 @@
-import type { Node } from "./ruby.ts";
+import type { Node, Tree } from "./ruby.ts";
 import { nodeRange } from "./analyze.ts";
 import type { Workspace } from "./workspace.ts";
 
@@ -314,12 +314,70 @@ export const unusedMapRule = (node: Node, out: unknown[], sev: SeverityAt) => {
   });
 };
 
+/** The name of the method `node` is written in, or of `node` itself. */
+export const enclosingDefName = (node: Node): string | undefined => {
+  for (let p: Node | null = node; p; p = p.parent) {
+    if (p.type === "method" || p.type === "singleton_method") {
+      return p.childForFieldName("name")?.text;
+    }
+  }
+  return undefined;
+};
+
+/** One def's part of the call graph: every name it may call. Which of them
+ * are methods depends on the whole workspace, so that is decided later. */
+type MethodCalls = { name: string; targets: Set<string> };
+
+// A file's calls change only when it is parsed again, which makes a new tree.
+const callsByTree = new WeakMap<Tree, MethodCalls[]>();
+
+const methodCalls = (tree: Tree): MethodCalls[] => {
+  const cached = callsByTree.get(tree);
+  if (cached) return cached;
+  const found: MethodCalls[] = [];
+
+  const addMethod = (methodNode: Node) => {
+    const name = methodNode.childForFieldName("name")?.text;
+    const body = methodNode.childForFieldName("body");
+    if (!name || !body) return;
+    const locals = localNamesIn(methodNode);
+    const targets = new Set<string>();
+
+    const scan = (n: Node) => {
+      if (n.type === "call") {
+        const recv = n.childForFieldName("receiver");
+        const m = n.childForFieldName("method")?.text;
+        if (m && (recv === null || recv.type === "self")) targets.add(m);
+      } else if (n.type === "identifier") {
+        const p = n.parent;
+        const isMethodName = p?.type === "call" &&
+          p.childForFieldName("method")?.id === n.id;
+        if (!isMethodName && !locals.has(n.text)) targets.add(n.text);
+      }
+      for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
+    };
+    scan(body);
+    found.push({ name, targets });
+  };
+
+  const walkMethods = (n: Node) => {
+    if (n.type === "method" || n.type === "singleton_method") addMethod(n);
+    for (let i = 0; i < n.namedChildCount; i++) walkMethods(n.namedChild(i)!);
+  };
+  walkMethods(tree.rootNode);
+  callsByTree.set(tree, found);
+  return found;
+};
+
 /** Name-keyed tick call graph over the workspace def index. Roots are every
  * method named `tick`; edges follow self-calls (receiver-less / `self.` / bare
  * identifier) by name. Name-level resolution deliberately over-links, which
  * only widens reachability — the conservative direction (keeps more hints at
- * Information rather than softening them). Computed once per diagnostics pass. */
-export const tickReachability = (ws: Workspace): SeverityAt => {
+ * Information rather than softening them). Only a file that changed is walked
+ * again. Returns the severity of a firing in the method of that name. */
+export const tickGraph = (
+  ws: Workspace,
+): (method: string | undefined) => Severity => {
   const defNames = new Set<string>();
   for (const [name, locs] of ws.defs) {
     if (locs.some((l) => l.kind === "method")) defNames.add(name);
@@ -328,44 +386,18 @@ export const tickReachability = (ws: Workspace): SeverityAt => {
   const edges = new Map<string, Set<string>>();
   const called = new Set<string>();
 
-  const addMethod = (methodNode: Node) => {
-    const name = methodNode.childForFieldName("name")?.text;
-    const body = methodNode.childForFieldName("body");
-    if (!name || !body) return;
-    const locals = localNamesIn(methodNode);
-    const targets = edges.get(name) ?? new Set<string>();
-
-    const scan = (n: Node) => {
-      let target: string | null = null;
-      if (n.type === "call") {
-        const recv = n.childForFieldName("receiver");
-        const m = n.childForFieldName("method")?.text;
-        if (m && (recv === null || recv.type === "self")) target = m;
-      } else if (n.type === "identifier") {
-        const p = n.parent;
-        const isMethodName = p?.type === "call" &&
-          p.childForFieldName("method")?.id === n.id;
-        if (!isMethodName && defNames.has(n.text) && !locals.has(n.text)) {
-          target = n.text;
-        }
-      }
-      if (target && defNames.has(target)) {
-        targets.add(target);
-        called.add(target);
-      }
-      for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
-    };
-    scan(body);
-    edges.set(name, targets);
-  };
-
-  const walkMethods = (n: Node) => {
-    if (n.type === "method" || n.type === "singleton_method") addMethod(n);
-    for (let i = 0; i < n.namedChildCount; i++) walkMethods(n.namedChild(i)!);
-  };
   for (const uri of ws.fileUris()) {
     const tree = ws.fileTree(uri);
-    if (tree) walkMethods(tree.rootNode);
+    if (!tree) continue;
+    for (const { name, targets } of methodCalls(tree)) {
+      const edge = edges.get(name) ?? new Set<string>();
+      for (const target of targets) {
+        if (!defNames.has(target)) continue;
+        edge.add(target);
+        called.add(target);
+      }
+      edges.set(name, edge);
+    }
   }
 
   const reachable = new Set<string>();
@@ -383,17 +415,15 @@ export const tickReachability = (ws: Workspace): SeverityAt => {
     }
   }
 
-  return (node: Node): Severity => {
-    let name: string | undefined;
-    for (let p: Node | null = node; p; p = p.parent) {
-      if (p.type === "method" || p.type === "singleton_method") {
-        name = p.childForFieldName("name")?.text;
-        break;
-      }
-    }
+  return (name) => {
     if (name === undefined) return 3; // top-level firing — it runs
     if (reachable.has(name)) return 3; // hot path
     if (called.has(name)) return 4; // invoked, not provably per-frame — soften
     return 3; // no known callers — cannot prove cold
   };
+};
+
+export const tickReachability = (ws: Workspace): SeverityAt => {
+  const severity = tickGraph(ws);
+  return (node) => severity(enclosingDefName(node));
 };

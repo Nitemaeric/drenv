@@ -89,6 +89,25 @@ describe("extractParams", () => {
     assertEquals(extractParams(method)[0].shape, undefined);
   });
 
+  it("leaves out an attr the method only probes", async () => {
+    const ruby = await Ruby.init();
+    const method = firstMethod(
+      ruby,
+      `
+def center(rect)
+  if rect.is_a?(Hash) && (rect.anchor_x || rect.anchor_y)
+    shift = rect.w * rect.anchor_x
+  end
+  shift = 0.5 - (rect.radius || 0) if !rect.x2
+  { x: rect.x + rect.y }
+rescue => e
+  raise "\#{rect.x || 'nil'} \#{rect.y || 'nil'}"
+end
+`,
+    );
+    assertEquals(extractParams(method)[0].shape, ["w", "x", "y"]);
+  });
+
   it("drops the shape when the parameter is reassigned", async () => {
     const ruby = await Ruby.init();
     const method = firstMethod(

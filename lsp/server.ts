@@ -27,6 +27,9 @@ import {
 } from "./src/handlers/manifest.ts";
 import type { Pos } from "./src/types.ts";
 
+/** How long the editor must be quiet before diagnostics follow an edit. */
+const DEBOUNCE_MS = 150;
+
 /** LSP `exit` status: 0 after `shutdown`, 1 if `exit` arrives first. */
 export const exitStatus = (shutdownReceived: boolean): number =>
   shutdownReceived ? 0 : 1;
@@ -124,11 +127,45 @@ export default async function lsp() {
   const locsToClient = (locs: { uri: string }[]) =>
     locs.map((loc) => ({ ...loc, uri: toClient(loc.uri) }));
 
-  const publishDiagnostics = (uri: string) =>
-    conn.notify("textDocument/publishDiagnostics", {
+  // What was last sent for each open Ruby buffer.
+  const published = new Map<string, string>();
+  const publishDiagnostics = async (uri: string, onlyIfChanged = false) => {
+    const found = ctx ? diagnostics(ctx, uri) : [];
+    const sent = JSON.stringify(found);
+    if (onlyIfChanged && published.get(uri) === sent) return;
+    published.set(uri, sent);
+    await conn.notify("textDocument/publishDiagnostics", {
       uri: toClient(uri),
-      diagnostics: ctx ? diagnostics(ctx, uri) : [],
+      diagnostics: found,
     });
+  };
+
+  // Edited buffers waiting for the editor to be quiet. The next edit starts
+  // the wait over.
+  const edited = new Set<string>();
+  let waiting: ReturnType<typeof setTimeout> | undefined;
+  const publishEdited = async () => {
+    const now = [...edited];
+    edited.clear();
+    for (const u of now) {
+      if (openUris.has(u)) await publishDiagnostics(u);
+    }
+    for (const u of openUris) {
+      if (!now.includes(u)) await publishDiagnostics(u, true);
+    }
+  };
+  const publishSoon = (uri?: string) => {
+    if (uri !== undefined) edited.add(uri);
+    clearTimeout(waiting);
+    // A timer is outside the dispatch loop's catch.
+    waiting = setTimeout(
+      () =>
+        publishEdited().catch((e) =>
+          console.error("drenv-lsp:", e instanceof Error ? e.stack : e)
+        ),
+      DEBOUNCE_MS,
+    );
+  };
 
   const publishManifest = (uri: string) =>
     conn.notify("textDocument/publishDiagnostics", {
@@ -199,6 +236,8 @@ export default async function lsp() {
             { globPattern: "**/*.rb" },
             { globPattern: "**/drenv.lock" },
             { globPattern: "**/drenv.toml" },
+            // Deletions only: a deleted directory matches none of the above.
+            { globPattern: "**/*", kind: 4 },
           ],
         },
       }],
@@ -210,6 +249,13 @@ export default async function lsp() {
     for (const ev of params?.changes ?? []) {
       const uri = toKey(ev.uri);
       const type: number = ev.type; // 1 Created, 2 Changed, 3 Deleted
+      // A deleted directory arrives as one event for the directory itself.
+      if (type === 3) {
+        const inside = uri.endsWith("/") ? uri : `${uri}/`;
+        for (const u of [...ctx.ws.fileUris()]) {
+          if (u.startsWith(inside) && !openUris.has(u)) ctx.ws.removeFile(u);
+        }
+      }
       if (uri.endsWith(".rb")) {
         // An open buffer's overlay is authoritative over disk; skip every watch
         // event for it, including deletes — dropping a live overlay would leave
@@ -352,6 +398,7 @@ export default async function lsp() {
           openUris.add(uri);
           ctx?.ws.indexFile(uri, params.textDocument.text);
           await publishDiagnostics(uri);
+          publishSoon();
         }
         // These are notifications. A client that sends an id still needs a reply.
         if (id !== undefined) await conn.respond(id, null);
@@ -375,7 +422,7 @@ export default async function lsp() {
           } else {
             ctx.ws.applyEdits(uri, changes);
           }
-          await publishDiagnostics(uri);
+          publishSoon(uri);
         }
         if (id !== undefined) await conn.respond(id, null);
         return;
@@ -403,7 +450,19 @@ export default async function lsp() {
           }
           clientUris.delete(uri);
         } else {
+          const wasOpen = openUris.has(uri);
           await didClose(uri);
+          // Nothing republishes a closed file, so what it was told would stay.
+          if (wasOpen) {
+            published.delete(uri);
+            await conn.notify("textDocument/publishDiagnostics", {
+              uri: sentUri,
+              diagnostics: [],
+            });
+            // An edit can change what another open file is told: which
+            // methods a module has, and whether a method runs from `tick`.
+            publishSoon();
+          }
         }
         if (id !== undefined) await conn.respond(id, null);
         return;
@@ -490,4 +549,5 @@ export default async function lsp() {
       }
     }
   }
+  clearTimeout(waiting);
 }

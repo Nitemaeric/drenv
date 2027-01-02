@@ -638,7 +638,10 @@ the only pre-loop setup. With no project markers the server goes dormant:
 respond with empty `capabilities` and a `serverInfo.version` whose string
 contains `"dormant"` (client-test asserts on it). didOpen/didChange reindex +
 publish diagnostics for a Ruby document only (`languageId` `ruby` or a `.rb`
-path); any other non-manifest document (a README) is ignored. didClose (new
+path); any other non-manifest document (a README) is ignored. After a
+`didChange` they are published once the editor has been quiet for 150 ms; the
+next edit starts the wait over. Other open files are published again when what
+they are told changed, and a closed file is sent an empty list. didClose (new
 behavior, not in the spike) re-reads the uri from disk and re-indexes it if it
 still exists and `wouldScan` accepts it, calling `removeFile` otherwise —
 closing a still-on-disk file must not drop its defs or `fileText` (references
@@ -964,8 +967,11 @@ from roots. For a rule firing in method `M`:
   cold — may be an unmodelled entrypoint or dynamically dispatched).
 - A rule firing at top level (outside any method) → **Information** (it runs).
 
-The graph/reachability set is cached against `ws.generation` and computed once
-per diagnostics pass. Cache invalidation is the existing generation bump.
+Each file's part of the graph is cached against its tree, so a pass walks only
+the files parsed since the last one; the reachability set is rebuilt from those
+parts once per pass. `diagnostics.ts` caches its own walk of a file the same
+way, and decides per pass what depends on other files (severity, and whether the
+project defines the method) or on the cursor.
 
 **fx_demo lock verification (checked against `lsp/client-test.ts`).** In `MAIN`,
 `fx_demo` is a top-level `def` that nothing calls (only `spawn_enemy` and

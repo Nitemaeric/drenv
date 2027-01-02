@@ -1,15 +1,16 @@
-import type { Node } from "../ruby.ts";
-import type { Param } from "../types.ts";
+import type { Node, Tree } from "../ruby.ts";
+import type { Param, Pos } from "../types.ts";
 import { nodeRange } from "../analyze.ts";
 import { MODULE_ANSWERS, NATIVE_MODULE_METHODS } from "../engine/core.ts";
 import { enclosingMethod } from "../resolve.ts";
 import {
   arrayPrimitivesRule,
   bulkConcatRule,
+  enclosingDefName,
   mutationDuringIteration,
   recursionRule,
   type SeverityAt,
-  tickReachability,
+  tickGraph,
   unusedMapRule,
 } from "../perf.ts";
 import type { Ctx } from "./ctx.ts";
@@ -152,6 +153,154 @@ const literalSplatHash = (node: Node): Node | null => {
 const isSplat = (node: Node): boolean =>
   node.type === "splat_argument" || node.type === "forward_argument";
 
+/** The opening brackets each closer ends. `%w(` and `#{` end with theirs. */
+const OPENERS = new Map([[")", "("], ["]", "["], ["}", "{"]]);
+
+/** The bracket never closed, for each closer the parser had to assume among
+ * `node`'s own tokens. The tokens are anonymous: the walk below, over named
+ * children, does not reach them. */
+const unclosedBrackets = (node: Node, out: unknown[]) => {
+  if (!node.hasError) return;
+  for (let i = 0; i < node.childCount; i++) {
+    const closer = node.child(i)!;
+    if (closer.isNamed || !closer.isMissing) continue;
+    const opener = OPENERS.get(closer.type);
+    if (!opener) continue;
+    let open = closer;
+    for (let j = i - 1; j >= 0; j--) {
+      const child = node.child(j)!;
+      if (!child.isNamed && child.type.endsWith(opener)) {
+        open = child;
+        break;
+      }
+    }
+    out.push({
+      range: nodeRange(open),
+      severity: 1,
+      source: "drenv",
+      message: `syntax error: missing \`${closer.type}\``,
+    });
+  }
+};
+
+/** What one tree says by itself. The rest of the workspace, and where the
+ * cursor is, decide later whether and how it is said. */
+type Found = {
+  diagnostic: Record<string, unknown>;
+  /** Said only while the receiver is the engine's module and the project does
+   * not define this method on it. */
+  engineMethod?: { module: string; name: string; scope: string | null };
+  /** Held back while the name ending here is still being typed. */
+  typedName?: Pos;
+  /** What is said about a call's arguments, held back while they are still
+   * being written. */
+  call?: { start: Pos; named: Pos; end: Pos; closed: boolean };
+  /** A perf hint: its severity depends on whether this method runs. */
+  runsIn?: { method: string | undefined };
+};
+
+const before = (a: Pos, b: Pos): boolean =>
+  a.line < b.line || (a.line === b.line && a.character < b.character);
+
+/** The cursor is writing this call's arguments: it is past the name and not
+ * past the closing paren, or, with none, still on the call's last line. */
+const writing = (
+  { named, end, closed }: NonNullable<Found["call"]>,
+  cursor: Pos,
+): boolean =>
+  !before(cursor, named) &&
+  (closed ? before(cursor, end) : cursor.line <= end.line);
+
+const ENGINE_MODULES = new Set(["Geometry", "Easing"]);
+
+const moduleName = (node: Node | null): string | null => {
+  const name = node?.text.replace(/^::/, "");
+  return name && ENGINE_MODULES.has(name) ? name : null;
+};
+
+const addedByTree = new WeakMap<Tree, Set<string>>();
+
+/** `Module.name` for what a file adds to an engine module in the forms the def
+ * index does not hold: `def Geometry.x`, `class << Geometry` and aliases. */
+const addedTo = (tree: Tree): Set<string> => {
+  const cached = addedByTree.get(tree);
+  if (cached) return cached;
+  const added = new Set<string>();
+  // `opened` is the engine module whose body this is. `nested` is set inside a
+  // namespace, where `module Geometry` is another module.
+  const stack = [{
+    node: tree.rootNode,
+    opened: null as string | null,
+    nested: false,
+  }];
+  while (stack.length > 0) {
+    let { node, opened, nested } = stack.pop()!;
+    const add = (module: string | null, name: Node | null | undefined) => {
+      if (module && name) added.add(`${module}.${name.text.replace(/^:/, "")}`);
+    };
+    if (node.type === "module" || node.type === "class") {
+      const name = node.childForFieldName("name");
+      opened = !nested || name?.text.startsWith("::") ? moduleName(name) : null;
+      nested = true;
+    } else if (node.type === "singleton_class") {
+      const value = node.childForFieldName("value");
+      if (value?.type !== "self") opened = moduleName(value);
+    } else if (node.type === "singleton_method") {
+      const object = node.childForFieldName("object");
+      add(moduleName(object), node.childForFieldName("name"));
+      continue;
+    } else if (node.type === "method") {
+      add(opened, node.childForFieldName("name"));
+      continue;
+    } else if (node.type === "alias") {
+      add(opened, node.childForFieldName("name"));
+    } else if (
+      node.type === "call" &&
+      node.childForFieldName("method")?.text === "alias_method"
+    ) {
+      const receiver = node.childForFieldName("receiver");
+      const module = !receiver || receiver.type === "self"
+        ? opened
+        : moduleName(
+          receiver.childForFieldName("method")?.text === "singleton_class"
+            ? receiver.childForFieldName("receiver")
+            : receiver,
+        );
+      add(module, node.childForFieldName("arguments")?.namedChild(0));
+    }
+    for (let i = 0; i < node.namedChildCount; i++) {
+      stack.push({ node: node.namedChild(i)!, opened, nested });
+    }
+  }
+  addedByTree.set(tree, added);
+  return added;
+};
+
+/** The call is the project's business: its own `Game::Geometry` is what the
+ * name means there, or it defines the method on the engine's module. `scope` is
+ * the namespace the call is written in, null for `::Geometry`. */
+const projects = (
+  ctx: Ctx,
+  { module, name, scope }: NonNullable<Found["engineMethod"]>,
+): boolean => {
+  const path = scope ? scope.split("::") : [];
+  const own = (ctx.ws.defs.get(module) ?? []).some((d) =>
+    (d.kind === "module" || d.kind === "class") && d.container &&
+    path.slice(0, d.container.split("::").length).join("::") === d.container
+  );
+  if (own || definedInWorkspace(ctx, module, name)) return true;
+  for (const uri of ctx.ws.fileUris()) {
+    // Most files never name the module, so most are not walked.
+    if (!ctx.ws.fileText(uri)?.includes(module)) continue;
+    const tree = ctx.ws.fileTree(uri);
+    if (tree && addedTo(tree).has(`${module}.${name}`)) return true;
+  }
+  return false;
+};
+
+// A file's own findings change only when it is parsed again.
+const foundByTree = new WeakMap<Tree, { ctx: Ctx; found: Found[] }>();
+
 export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return [];
@@ -171,7 +320,6 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
     }];
   }
   const out: unknown[] = [];
-  const severityAt: SeverityAt = tickReachability(ctx.ws);
 
   // Half-typed code is blanked or closed in the tree so the rest of the file
   // still parses. The error is that text, not everything it swallowed.
@@ -191,12 +339,64 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
     });
   }
 
+  let cached = foundByTree.get(tree);
+  if (cached?.ctx !== ctx) {
+    cached = { ctx, found: findIn(ctx, tree) };
+    foundByTree.set(tree, cached);
+  }
+
   // `Geometry.d` on the way to `distance` is not an unknown method yet. The
   // next edit elsewhere, or a save, ends the name.
   const typing = ctx.ws.typing?.uri === uri ? ctx.ws.typing.pos : null;
-  const stillTyped = (name: Node) => {
-    const { end } = nodeRange(name);
-    return end.line === typing?.line && end.character === typing.character;
+  const severity = tickGraph(ctx.ws);
+  const repairs = ctx.ws.fileRepairs(uri);
+  for (const found of cached.found) {
+    const { diagnostic, engineMethod, typedName, call, runsIn } = found;
+    // A call the repair closed or cut is reported as a syntax error.
+    if (
+      call &&
+      ((typing && writing(call, typing)) ||
+        repairs.some((r) =>
+          !before(call.end, r.start) && !before(r.end, call.start)
+        ))
+    ) continue;
+    if (engineMethod && projects(ctx, engineMethod)) continue;
+    if (
+      typedName && typedName.line === typing?.line &&
+      typedName.character === typing.character
+    ) continue;
+    out.push(
+      runsIn
+        ? { ...diagnostic, severity: severity(runsIn.method) }
+        : diagnostic,
+    );
+  }
+  return out;
+};
+
+const findIn = (ctx: Ctx, tree: Tree): Found[] => {
+  const out: Record<string, unknown>[] = [];
+  const conditions = new Map<unknown, Omit<Found, "diagnostic">>();
+  /** Puts a condition on everything pushed since `from`. */
+  const onlyIf = (from: number, condition: Omit<Found, "diagnostic">) => {
+    for (const diagnostic of out.slice(from)) {
+      conditions.set(diagnostic, {
+        ...conditions.get(diagnostic),
+        ...condition,
+      });
+    }
+  };
+  // The perf rules ask for a severity as they fire. Note whose it is.
+  let asked: { method: string | undefined } | undefined;
+  const severityAt: SeverityAt = (node) => {
+    asked = { method: enclosingDefName(node) };
+    return 3;
+  };
+  const perf = (rule: typeof recursionRule, node: Node) => {
+    const from = out.length;
+    asked = undefined;
+    rule(node, out, severityAt);
+    if (asked) onlyIf(from, { runsIn: asked });
   };
 
   const visit = (node: Node) => {
@@ -210,6 +410,8 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
           : "syntax error",
       });
     }
+    unclosedBrackets(node, out);
+    const before = out.length;
 
     // Method validity — only asserted for receivers whose complete surface
     // we own (engine modules). `Array` etc. have core class methods beyond
@@ -225,14 +427,13 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
       const known = engineName !== null &&
         ctx.engine.validityReceivers.has(engineName) &&
         !dotEndsLine(node) &&
-        !(method && definedInWorkspace(ctx, engineName, method.text)) &&
         ctx.engine.api.get(engineName);
+      const from = out.length;
       if (known && method && !known.some((e) => e.label === method.text)) {
         // `Geometry.constants`, `Geometry.respond_to?(:x)`: mruby's own.
         if (
           !MODULE_ANSWERS.has(method.text) &&
-          !NATIVE_MODULE_METHODS.get(engineName)?.has(method.text) &&
-          !stillTyped(method)
+          !NATIVE_MODULE_METHODS.get(engineName)?.has(method.text)
         ) {
           out.push({
             range: nodeRange(method),
@@ -241,6 +442,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             message:
               `\`${method.text}\` is not a method on ${engineName} (DragonRuby ${ctx.engine.label})`,
           });
+          onlyIf(from, { typedName: nodeRange(method).end });
         }
       } else if (known && method) {
         const matches = known.filter((e) => e.label === method.text);
@@ -251,7 +453,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
         // Paren-less `Geometry.dot` and `Geometry.dot { }` have no argument
         // list. A block is not a positional. `*xs` and `...` are any number
         // of positionals; `**opts` is one where no keyword takes it.
-        if (entry?.params) {
+        if (entry?.params && !argsNode?.hasError) {
           const all: Node[] = [];
           let hashSplat = false;
           // The call passes at least the arguments counted, perhaps more.
@@ -515,14 +717,51 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
       }
     }
 
+    // Only an unknown method is about the name. The rest is about arguments.
+    const named = node.type === "call"
+      ? node.childForFieldName("method")
+      : null;
+    if (named) {
+      const args = node.childForFieldName("arguments");
+      const end = nodeRange(args ?? named).end;
+      const closed = args?.child(args.childCount - 1)?.type === ")";
+      for (const diagnostic of out.slice(before)) {
+        if (conditions.get(diagnostic)?.typedName) continue;
+        conditions.set(diagnostic, {
+          call: {
+            start: nodeRange(node).start,
+            named: nodeRange(named).end,
+            end,
+            closed,
+          },
+        });
+      }
+    }
+
+    // A method the project defines on the module silences all of the above.
+    const receiver = node.type === "call"
+      ? node.childForFieldName("receiver")
+      : null;
+    const engineCall = engineConstant(receiver);
+    const name = node.childForFieldName("method")?.text;
+    if (engineCall && name && out.length > before) {
+      const scope = receiver!.text.startsWith("::")
+        ? null
+        : ctx.resolver.enclosingNamespace(node);
+      onlyIf(before, { engineMethod: { module: engineCall, name, scope } });
+    }
+
     mutationDuringIteration(node, out);
-    arrayPrimitivesRule(node, out, severityAt);
-    bulkConcatRule(node, out, severityAt);
-    recursionRule(node, out, severityAt);
-    unusedMapRule(node, out, severityAt);
+    perf(arrayPrimitivesRule, node);
+    perf(bulkConcatRule, node);
+    perf(recursionRule, node);
+    perf(unusedMapRule, node);
 
     for (let i = 0; i < node.namedChildCount; i++) visit(node.namedChild(i)!);
   };
   visit(tree.rootNode);
-  return out;
+  return out.map((diagnostic) => ({
+    diagnostic,
+    ...conditions.get(diagnostic),
+  }));
 };

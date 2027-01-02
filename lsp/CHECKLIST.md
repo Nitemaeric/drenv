@@ -234,7 +234,9 @@ Warn only where the server owns the whole surface.
 - [x] Unknown method, arity, keywords, and duck shapes for `Geometry` and
       `Easing` only. A method the project defines on either module is never
       warned, and completes after `Geometry.`. Nor is a name still being typed,
-      until the next edit elsewhere or a save. `shipped`
+      until the next edit elsewhere or a save; nor are the arguments of a call
+      still being written. A shape leaves out what the method only probes
+      (`rect.anchor_x || 0`). `shipped`
 - [x] Performance hints from the engine guide, at Information. `shipped`
 - [x] `drenv.toml` keys and unknown keys. `shipped`
 - [ ] Core classes (`Array`, `String`, …) never get those warnings. They have

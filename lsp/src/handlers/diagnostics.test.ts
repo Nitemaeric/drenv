@@ -224,6 +224,28 @@ describe("diagnostics — syntax errors", () => {
     );
   });
 
+  it("reports an unclosed bracket in a file that still parses, once, at the bracket", () => {
+    const cases: [string, string, number, number, number][] = [
+      ["def tick args\n  x = (1 + 2\n  y = 3\nend\n", ")", 1, 6, 1],
+      ["def f(a, b\n  a\nend\n", ")", 0, 5, 1],
+      // The grammar takes the inner one for unclosed, not the call's.
+      ["a = foo((1, 2)\nb = 1\n", ")", 0, 8, 1],
+      ["x = %w(a b\ny\n", ")", 0, 4, 3],
+    ];
+    for (const [text, closer, line, character, width] of cases) {
+      const errors = (run(engine, text) as (Diag & { range: unknown })[])
+        .filter((d) => d.severity === 1);
+      assertEquals(
+        errors.map((d) => [d.message, d.range]),
+        [[`syntax error: missing \`${closer}\``, {
+          start: { line, character },
+          end: { line, character: character + width },
+        }]],
+        text,
+      );
+    }
+  });
+
   it("shows a parse failure on the first line", () => {
     // The parser throws on a heredoc identifier this long.
     const id = "A".repeat(300);
@@ -1012,5 +1034,136 @@ describe("diagnostics — symbol keys, splats, and shape reads", () => {
       ),
       messages(diags).join(" | "),
     );
+  });
+});
+
+describe("diagnostics — a file that did not change is not walked again", () => {
+  it("still answers for what changed elsewhere", () => {
+    const ctx = makeCtx(engine);
+    const a = "file:///a.rb";
+    const b = "file:///b.rb";
+    ctx.ws.indexFile(a, "def spin\n  spin\n  Geometry.nope\nend\n");
+    ctx.ws.indexFile(b, "\n");
+    const severities = () =>
+      (diagnostics(ctx, a) as Diag[]).map((d) => d.severity).sort();
+    assertEquals(severities(), [2, 4]);
+
+    const tree = ctx.ws.fileTree(a)!;
+    const root = tree.rootNode;
+    let walks = 0;
+    Object.defineProperty(tree, "rootNode", {
+      get: () => (walks++, root),
+    });
+    // `tick` reaches `spin`, and the project now has `Geometry.nope`.
+    ctx.ws.indexFile(
+      b,
+      "def tick args\n  spin\nend\nmodule Geometry\n  def self.nope\n  end\nend\n",
+    );
+    assertEquals(severities(), [3]);
+    ctx.ws.indexFile(b, "\n");
+    assertEquals(severities(), [2, 4]);
+    assertEquals(walks, 0);
+  });
+});
+
+describe("diagnostics — a call still being typed", () => {
+  const uri = "file:///typing.rb";
+  const warnings = (ctx: Ctx): string[] =>
+    messages(
+      (diagnostics(ctx, uri) as Diag[]).filter((d) => d.severity === 2),
+    );
+  const insert = (ctx: Ctx, character: number, text: string) => {
+    const position = { line: 1, character };
+    ctx.ws.applyEdits(uri, [{
+      range: { start: position, end: position },
+      text,
+    }]);
+  };
+
+  /** Types `text` on an empty line of a method, one key at a time. With
+   * `pairs`, the editor adds and steps over closers as editors do. */
+  const typed = (text: string, pairs: boolean) => {
+    const ctx = makeCtx(engine);
+    ctx.ws.indexFile(uri, "def go\n  \nend\n");
+    const closers: Record<string, string> = { "(": ")", "{": " }" };
+    const added: string[] = [];
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i]!;
+      if (pairs && added.length && (ch === ")" || ch === "}")) {
+        added.pop();
+      } else {
+        const closer = pairs ? closers[ch] : undefined;
+        if (closer) added.push(closer);
+        insert(ctx, 2 + i, ch + (closer?.trim() ?? ""));
+        if (closer) {
+          // The cursor stays between the pair.
+          ctx.ws.typing = { uri, pos: { line: 1, character: 3 + i } };
+        }
+      }
+      if (i < text.length - 1) {
+        assertEquals(warnings(ctx), [], text.slice(0, i + 1));
+      }
+    }
+    return ctx;
+  };
+
+  const GOOD = "d = Geometry.place({ x: 1, y: 2 }, at: { x: 3, y: 4 })";
+
+  for (const pairs of [false, true]) {
+    it(`says nothing while a good call is typed (pairs: ${pairs})`, () => {
+      assertEquals(warnings(typed(GOOD, pairs)), []);
+    });
+  }
+
+  it("warns about a wrong call once it is closed", () => {
+    const ctx = typed("Geometry.dot(1)", false);
+    assertEquals(warnings(ctx).length, 1);
+  });
+
+  it("holds a paren-less call until the typing stops", () => {
+    const ctx = typed("Geometry.dot 1", false);
+    assertEquals(warnings(ctx), []);
+    ctx.ws.typing = null; // a save
+    assertEquals(warnings(ctx).length, 1);
+  });
+
+  it("says only that an unclosed call is unclosed", () => {
+    const found = run(engine, "def go\n  Geometry.dot(1\n  x = 2\nend\n");
+    assert(found.length > 0);
+    assert(found.every((d) => d.severity === 1), messages(found).join());
+  });
+});
+
+describe("diagnostics — project code on an engine module's name", () => {
+  const warned = (text: string) =>
+    messages(run(engine, text).filter((d) => d.severity === 2));
+
+  for (
+    const text of [
+      "def Geometry.mine; end\nGeometry.mine\n",
+      "def Geometry.dot(a); end\nGeometry.dot(1)\n",
+      "class << Geometry\n  def mine; end\nend\nGeometry.mine\n",
+      "module Geometry\n  class << self\n    alias mine dot\n  end\nend\nGeometry.mine\n",
+      "module Geometry\n  alias_method :mine, :dot\nend\nGeometry.mine\n",
+      "Geometry.singleton_class.alias_method :mine, :dot\nGeometry.mine\n",
+      "module Game\n  module Geometry\n    def self.area(a); end\n  end\n  def self.go\n    Geometry.area(1)\n    Geometry.mine\n  end\nend\n",
+      "module Game\n  module Geometry; end\n  class Hero\n    def go\n      Geometry.dot(1)\n    end\n  end\nend\n",
+    ]
+  ) {
+    it(`does not check ${JSON.stringify(text)}`, () => {
+      assertEquals(warned(text), []);
+    });
+  }
+
+  it("still checks the engine's module beside the project's own", () => {
+    for (
+      const text of [
+        "module Game\n  module Geometry; end\n  ::Geometry.nope\nend\n",
+        "module Game\n  module Geometry; end\nend\nGeometry.nope\n",
+        "module Game\n  def Other.nope; end\nend\nGeometry.nope\n",
+      ]
+    ) {
+      assertEquals(warned(text).length, 1, text);
+    }
   });
 });
