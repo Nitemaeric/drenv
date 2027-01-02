@@ -1,5 +1,6 @@
 import type { Node } from "./ruby.ts";
 import { nodeRange } from "./analyze.ts";
+import { walk } from "./walk.ts";
 import type { Workspace } from "./workspace.ts";
 
 // --- performance hints (from the engine's troubleshoot-performance guide) ---
@@ -112,9 +113,8 @@ export const mutationDuringIteration = (node: Node, out: unknown[]) => {
         flag(n, "appended to (`<<`)");
       }
     }
-    for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
   };
-  scan(block);
+  walk(block, scan);
 };
 
 // `args.outputs.<layer>` — a `call` whose method is a render layer and whose
@@ -225,14 +225,13 @@ const localNamesIn = (method: Node): Set<string> => {
     }
     // A nested `def` is not this method's body. Operator assignment
     // (`f ||= 1`, `f += 1`) is a write of the name, same as `f = 1`.
-    if (n.type === "method" || n.type === "singleton_method") return;
+    if (n.type === "method" || n.type === "singleton_method") return false;
     if (n.type === "assignment" || n.type === "operator_assignment") {
       const left = n.childForFieldName("left");
       if (left?.type === "identifier") locals.add(left.text);
     }
-    for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
   };
-  if (body) scan(body);
+  if (body) walk(body, scan);
   return locals;
 };
 
@@ -240,32 +239,37 @@ const localNamesIn = (method: Node): Set<string> => {
 // `self.name` call, or the zero-arg bare-identifier form). `locals` shadows the
 // bare-identifier form. Returns the node, else null.
 const selfCallNode = (
-  n: Node,
+  root: Node,
   name: string,
   locals: Set<string>,
 ): Node | null => {
-  // `def g; f; end` nested in `def f` is g's call, not f recursing.
-  if (n.type === "method" || n.type === "singleton_method") return null;
+  let hit: Node | null = null;
+  walk(root, (n) => {
+    if (hit) return false;
+    // `def g; f; end` nested in `def f` is g's call, not f recursing.
+    if (n.type === "method" || n.type === "singleton_method") return false;
+    if (isSelfCall(n, name, locals)) hit = n;
+  });
+  return hit;
+};
+
+const isSelfCall = (n: Node, name: string, locals: Set<string>): boolean => {
   if (n.type === "call") {
     const recv = n.childForFieldName("receiver");
     if (
       n.childForFieldName("method")?.text === name &&
       (recv === null || recv.type === "self")
     ) {
-      return n;
+      return true;
     }
   }
   if (n.type === "identifier" && n.text === name && !locals.has(name)) {
     const p = n.parent;
     const isMethodName = p?.type === "call" &&
       p.childForFieldName("method")?.id === n.id;
-    if (!isMethodName) return n;
+    if (!isMethodName) return true;
   }
-  for (let i = 0; i < n.namedChildCount; i++) {
-    const hit = selfCallNode(n.namedChild(i)!, name, locals);
-    if (hit) return hit;
-  }
-  return null;
+  return false;
 };
 
 /** A method that directly calls itself. Note the 60fps mruby-stack risk. Gate:
@@ -353,19 +357,17 @@ export const tickReachability = (ws: Workspace): SeverityAt => {
         targets.add(target);
         called.add(target);
       }
-      for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
-    scan(body);
+    walk(body, scan);
     edges.set(name, targets);
   };
 
   const walkMethods = (n: Node) => {
     if (n.type === "method" || n.type === "singleton_method") addMethod(n);
-    for (let i = 0; i < n.namedChildCount; i++) walkMethods(n.namedChild(i)!);
   };
   for (const uri of ws.fileUris()) {
     const tree = ws.fileTree(uri);
-    if (tree) walkMethods(tree.rootNode);
+    if (tree) walk(tree.rootNode, walkMethods);
   }
 
   const reachable = new Set<string>();

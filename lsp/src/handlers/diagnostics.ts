@@ -1,6 +1,7 @@
 import type { Node } from "../ruby.ts";
 import type { Param } from "../types.ts";
 import { nodeRange } from "../analyze.ts";
+import { walk } from "../walk.ts";
 import { MODULE_ANSWERS, NATIVE_MODULE_METHODS } from "../engine/core.ts";
 import { enclosingMethod } from "../resolve.ts";
 import {
@@ -199,7 +200,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
     return end.line === typing?.line && end.character === typing.character;
   };
 
-  const visit = (node: Node) => {
+  const check = (node: Node) => {
     if (node.type === "ERROR" || node.isMissing) {
       out.push({
         range: nodeRange(node),
@@ -520,9 +521,16 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
     bulkConcatRule(node, out, severityAt);
     recursionRule(node, out, severityAt);
     unusedMapRule(node, out, severityAt);
-
-    for (let i = 0; i < node.namedChildCount; i++) visit(node.namedChild(i)!);
   };
-  visit(tree.rootNode);
+  let failed = false;
+  walk(tree.rootNode, (node) => {
+    try {
+      check(node);
+    } catch (error) {
+      // What the other nodes report is still published.
+      if (!failed) console.error(`drenv-lsp: could not check ${uri}:`, error);
+      failed = true;
+    }
+  });
   return out;
 };

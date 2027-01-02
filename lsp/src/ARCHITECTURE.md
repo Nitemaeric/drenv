@@ -152,6 +152,13 @@ Handlers are synchronous and ask `fileTree` afresh on every request; nothing
 keeps a node across requests (`Def` holds ranges, not nodes). No `Query` or
 `TreeCursor` is used.
 
+A tree is as deep as the text makes it: a level per term of `a + b + …`, one per
+statement below an unclosed `(`. The index, the diagnostics, the repair and the
+scope scans therefore use `walk` (`walk.ts`, an explicit stack), not a visitor
+that calls itself. A statement the indexer or a node the diagnostics fail on is
+logged and skipped; the rest of the file still counts. If the repair throws, the
+unrepaired tree is used.
+
 **A parse that fails.** `parse` throws when the parser throws or returns no
 tree. Before rethrowing it restores the C stack pointer (a throw skips the wasm
 frames that would pop it; 75 such parses used to overrun the stack for good),

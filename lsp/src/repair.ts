@@ -1,6 +1,7 @@
 // Repair of half-typed Ruby for `Ruby.parseRepaired`. See "Parse repair" in
 // ARCHITECTURE.md.
 import type { Node, Tree } from "./ruby.ts";
+import { walk } from "./walk.ts";
 
 /** What `parseRepaired` changed in the text it parsed. `blank`: `token` is
  * real text from `start` to `end` that the tree holds as spaces. `insert`:
@@ -50,29 +51,29 @@ export type Fix = { lines: string[]; repairs: Repair[] };
 /** Parses or returns null when the budget is spent. The caller frees. */
 export type BudgetParse = (text: string) => Tree | null;
 
+/** Each `end` with nothing left to close. */
+const looseEnds = (root: Node): Node[] =>
+  root.namedChildren.filter((child) =>
+    child?.type === "identifier" && child.text === "end"
+  ) as Node[];
+
 /** Characters under ERROR nodes, plus one per ERROR and per missing node. An
  * `end` with nothing left to close is not an ERROR: tree-sitter reads it as
  * an identifier at the top level. It counts too. */
 export const errorWeight = (tree: Tree, root = tree.rootNode): number => {
   let weight = 0;
-  const visit = (node: Node) => {
+  walk(root, (node) => {
     if (node.isMissing) {
       weight++;
-      return;
+      return false;
     }
     if (node.type === "ERROR") {
       weight += node.endIndex - node.startIndex + 1;
-      return;
+      return false;
     }
-    if (!node.hasError) return;
-    for (let i = 0; i < node.childCount; i++) visit(node.child(i)!);
-  };
-  visit(root);
-  for (let i = 0; i < root.namedChildCount; i++) {
-    const child = root.namedChild(i)!;
-    if (child.type === "identifier" && child.text === "end") weight++;
-  }
-  return weight;
+    return node.hasError;
+  }, true);
+  return weight + looseEnds(root).length;
 };
 
 /** A space before `::` is Ruby (`class A < (B) ::C`, `module (B) ::C`), and
@@ -93,41 +94,38 @@ const tolerated = (node: Node): boolean => {
  * `end`, or an `end` left over at the top level. Such a tree has lost the
  * structure around the error. Any other error stays where it is. */
 export const collapsed = (tree: Tree): boolean => {
-  const visit = (node: Node): boolean => {
-    if (node.isMissing) return node.type === "end";
-    if (node.type === "ERROR") {
-      if (node.endPosition.row > node.startPosition.row) return true;
-      for (let i = 0; i < node.childCount; i++) {
-        if (/^(?:class|module|def|end)$/.test(node.child(i)!.type)) return true;
-      }
+  const root = tree.rootNode;
+  if (looseEnds(root).length > 0) return true;
+  let found = false;
+  walk(root, (node) => {
+    if (found) return false;
+    if (node.isMissing) {
+      found = node.type === "end";
       return false;
     }
-    if (!node.hasError) return false;
-    for (let i = 0; i < node.childCount; i++) {
-      if (visit(node.child(i)!)) return true;
+    if (node.type === "ERROR") {
+      found = node.endPosition.row > node.startPosition.row ||
+        node.children.some((child) =>
+          /^(?:class|module|def|end)$/.test(child!.type)
+        );
+      return false;
     }
-    return false;
-  };
-  const root = tree.rootNode;
-  for (let i = 0; i < root.namedChildCount; i++) {
-    const child = root.namedChild(i)!;
-    if (child.type === "identifier" && child.text === "end") return true;
-  }
-  return visit(root);
+    return node.hasError;
+  }, true);
+  return found;
 };
 
 /** `errorWeight` without what is `tolerated`. */
 const repairWeight = (tree: Tree, root = tree.rootNode): number => {
   let weight = errorWeight(tree, root);
   if (weight === 0) return 0;
-  const visit = (node: Node) => {
+  walk(root, (node) => {
     if (tolerated(node)) {
       weight -= node.isMissing ? 1 : node.endIndex - node.startIndex + 1;
-    } else if (node.hasError && node.type !== "ERROR") {
-      for (let i = 0; i < node.childCount; i++) visit(node.child(i)!);
+      return false;
     }
-  };
-  visit(root);
+    return node.hasError && node.type !== "ERROR";
+  }, true);
   return weight;
 };
 
@@ -346,8 +344,7 @@ export const segmentsOf = (
     try {
       const byRow = new Map<number, Node>();
       const root = batch.rootNode;
-      for (let i = 0; i < root.namedChildCount; i++) {
-        const child = root.namedChild(i)!;
+      for (const child of root.namedChildren as Node[]) {
         byRow.set(child.startPosition.row, child);
       }
       unknown.forEach((h, i) => {
@@ -475,23 +472,17 @@ const unclosed = (text: string): string => {
  * top level. */
 const problemsOf = (tree: Tree): Node[] => {
   const out: Node[] = [];
-  const visit = (node: Node) => {
-    if (node.isMissing || node.type === "ERROR") {
-      if (!tolerated(node)) out.push(node);
-      return;
-    }
-    if (!node.hasError) return;
-    for (let i = 0; i < node.childCount; i++) visit(node.child(i)!);
-  };
   const root = tree.rootNode;
-  if (root.type === "ERROR") out.push(root);
-  else {
-    for (let i = 0; i < root.childCount; i++) {
-      const child = root.child(i)!;
-      if (child.type === "identifier" && child.text === "end") out.push(child);
-      else visit(child);
+  if (root.type === "ERROR") return [root];
+  const loose = new Set(looseEnds(root).map((node) => node.id));
+  walk(root, (node) => {
+    if (loose.has(node.id)) out.push(node);
+    else if (node.isMissing || node.type === "ERROR") {
+      if (!tolerated(node)) out.push(node);
+      return false;
     }
-  }
+    return node.hasError || node.id === root.id;
+  }, true);
   return out;
 };
 
@@ -502,7 +493,7 @@ const openHeredocs = (tree: Tree): Node[] => {
   const beginnings: Node[] = [];
   const closed = new Set<number>();
   let bodies = 0;
-  const visit = (node: Node) => {
+  walk(tree.rootNode, (node) => {
     if (node.type === "heredoc_beginning") beginnings.push(node);
     else if (node.type === "heredoc_body") {
       const end = node.lastChild;
@@ -510,11 +501,9 @@ const openHeredocs = (tree: Tree): Node[] => {
         closed.add(bodies);
       }
       bodies++;
-      return;
+      return false;
     }
-    for (let i = 0; i < node.childCount; i++) visit(node.child(i)!);
-  };
-  visit(tree.rootNode);
+  }, true);
   return beginnings.filter((_, i) => !closed.has(i));
 };
 
@@ -533,8 +522,7 @@ const closerFor = (missing: Node): string | undefined => {
  * every row when it has none. Whole expressions inside it are kept. */
 const looseRows = (error: Node): number[] => {
   const rows = new Set<number>();
-  for (let i = 0; i < error.childCount; i++) {
-    const child = error.child(i)!;
+  for (const child of error.children as Node[]) {
     if (child.childCount > 0 && child.type !== "ERROR") continue;
     for (let r = child.startPosition.row; r <= child.endPosition.row; r++) {
       rows.add(r);

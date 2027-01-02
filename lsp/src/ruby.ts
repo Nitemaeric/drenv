@@ -263,8 +263,9 @@ export class Ruby {
         weight === 0 ? dangling.filter((d) => d.tie) : dangling,
       );
     } catch (error) {
-      plain.delete();
-      throw error;
+      // The text did parse: its own tree, unrepaired, is worth more than none.
+      console.error("drenv-lsp: could not repair a file:", error);
+      return plain;
     }
   }
 

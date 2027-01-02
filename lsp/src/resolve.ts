@@ -27,6 +27,7 @@ import {
 import { chainPath, dotEndsLine } from "./chain.ts";
 import type { Node, Tree } from "./ruby.ts";
 import type { ConstResolver, Def, Pos } from "./types.ts";
+import { walk } from "./walk.ts";
 import type { Workspace } from "./workspace.ts";
 import { armPaths, typeArms } from "./yard.ts";
 
@@ -601,17 +602,13 @@ const paramPlace = (
 const numberedNode = (block: Node, name: string): Node | null => {
   if (!NUMBERED_PARAM.test(name)) return null;
   let found: Node | null = null;
-  const walk = (n: Node) => {
+  const scan = (n: Node) => {
     if (found || (n !== block && (isBlockNode(n) || n.type === "lambda"))) {
-      return;
+      return false;
     }
-    if (n.type === "identifier" && n.text === name) {
-      found = n;
-      return;
-    }
-    for (let i = 0; i < n.namedChildCount; i++) walk(n.namedChild(i)!);
+    if (n.type === "identifier" && n.text === name) found = n;
   };
-  walk(block);
+  walk(block, scan);
   return found;
 };
 
@@ -1084,17 +1081,14 @@ export class Resolver implements ConstResolver {
 
     let local: Node | null = null;
     const scan = (n: Node) => {
-      if (local) return;
-      if (n !== method && isBlockNode(n) && blockBinds(n, word)) return;
-      if (n !== method && n.type === "lambda" && lambdaBinds(n, word)) return;
-      const written = localWrite(n, word);
-      if (written) {
-        local = written;
-        return;
+      if (local) return false;
+      if (n !== method && isBlockNode(n) && blockBinds(n, word)) return false;
+      if (n !== method && n.type === "lambda" && lambdaBinds(n, word)) {
+        return false;
       }
-      for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
+      local = localWrite(n, word);
     };
-    scan(method);
+    walk(method, scan);
     return local
       ? { role: "local variable", node: local, method, methodLabel }
       : null;
@@ -1127,13 +1121,12 @@ export class Resolver implements ConstResolver {
       if (p === scope) break;
     }
     const scan = (n: Node) => {
-      if (hidesInnerScope(scope, n)) return;
+      if (hidesInnerScope(scope, n)) return false;
       for (const id of writtenLocals(n)) {
         if (!this.#hiddenBinding(n, id.text, scope, node)) names.add(id.text);
       }
-      for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
-    scan(scope);
+    walk(scope, scan);
     return [...names];
   }
 
@@ -1168,13 +1161,12 @@ export class Resolver implements ConstResolver {
     const params = parametersOf(node);
     if (params) { for (const id of paramIdents(params)) names.push(id.text); }
     const numbered = (n: Node) => {
-      if (n !== node && (isBlockNode(n) || n.type === "lambda")) return;
+      if (n !== node && (isBlockNode(n) || n.type === "lambda")) return false;
       if (n.type === "identifier" && NUMBERED_PARAM.test(n.text)) {
         names.push(n.text);
       }
-      for (let i = 0; i < n.namedChildCount; i++) numbered(n.namedChild(i)!);
     };
-    numbered(node);
+    walk(node, numbered);
     const parent = node.parent;
     if (parent?.type === "lambda") {
       const lp = parametersOf(parent);
@@ -2681,7 +2673,7 @@ export class Resolver implements ConstResolver {
     const scan = (n: Node) => {
       // A block parameter shadows the method local; writes inside it do not
       // reassign or mutate the outer name.
-      if (n !== method && isBlockNode(n) && blockBinds(n, name)) return;
+      if (n !== method && isBlockNode(n) && blockBinds(n, name)) return false;
       if (assignmentWrites(n, name)) assignments.push(n);
       else if (elementMutates(n, name)) mutated = true;
       if (n.type === "call") {
@@ -2694,9 +2686,8 @@ export class Resolver implements ConstResolver {
           mutated = true;
         }
       }
-      for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
-    scan(method);
+    walk(method, scan);
 
     if (assignments.length !== 1 || mutated) return null;
     const only = assignments[0];
@@ -2733,13 +2724,14 @@ export class Resolver implements ConstResolver {
     const name = receiver.text;
     const writes: Node[] = [];
     const scan = (n: Node) => {
-      if (n !== scope && isBlockNode(n) && blockBinds(n, name)) return;
-      if (n !== scope && n.type === "lambda" && lambdaBinds(n, name)) return;
-      if (hidesInnerScope(scope, n)) return;
+      if (n !== scope && isBlockNode(n) && blockBinds(n, name)) return false;
+      if (n !== scope && n.type === "lambda" && lambdaBinds(n, name)) {
+        return false;
+      }
+      if (hidesInnerScope(scope, n)) return false;
       if (localWrite(n, name)) writes.push(n);
-      for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!);
     };
-    scan(scope);
+    walk(scope, scan);
     // `x = x.foo` reads the `x` before it, not itself.
     const nearest = writes.findLast((w) => writtenAt(w) <= at) ?? null;
     return { nearest, writes };
