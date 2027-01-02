@@ -1,10 +1,18 @@
 import {
   commentAbove,
   literalName,
+  literalNames,
   nodeRange,
   writtenParams,
 } from "../analyze.ts";
-import { constantPath, factoryOf, madeIn, unwrapParens } from "../resolve.ts";
+import {
+  constantPath,
+  factoryOf,
+  isAssignNode,
+  isBlockNode,
+  madeIn,
+  unwrapParens,
+} from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Def } from "../types.ts";
 import { tagsOf } from "../yard.ts";
@@ -188,17 +196,33 @@ const subject = (
   return { target: typed, own: "instance", inst: "instance" };
 };
 
-/** True for a top-level `def`, which is on every object. One in a block that
- * runs in a class (`K.class_eval do def x`) is that class's. */
-export const isTopLevel = (ctx: Ctx, def: Def): boolean => {
-  if (def.kind !== "method" || def.singleton || def.container) return false;
-  let node = ctx.ws.fileTree(def.uri)?.rootNode.descendantForPosition({
+/** The names in `*FIELDS`, where that constant is a list written out. */
+const splatNames = (ctx: Ctx, arg: Node): string[] | null => {
+  const value = arg.type === "splat_argument" ? arg.namedChild(0) : null;
+  const path = value && constantPath(value);
+  if (!path) return literalNames(value);
+  const { resolver, ws } = ctx;
+  const def = resolver.resolveConst(path, resolver.lexicalScopes(arg));
+  if (def?.kind !== "constant") return null;
+  const name = path.split("::").pop()!;
+  const writes = (ws.defs.get(name) ?? []).filter((d) =>
+    d.kind !== "method" && d.container === def.container
+  );
+  let node = ws.fileTree(def.uri)?.rootNode.descendantForPosition({
     row: def.range.start.line,
     column: def.range.start.character,
   }) ?? null;
-  while (node && node.type !== "method") node = node.parent;
-  return !node || scopeOf(node) === null;
+  if (node?.parent?.type === "scope_resolution") node = node.parent;
+  const assignment = node?.parent;
+  return writes.length === 1 && assignment && isAssignNode(assignment)
+    ? literalNames(assignment.childForFieldName("right"))
+    : null;
 };
+
+/** True for a top-level `def`, which is on every object. One in a block that
+ * runs in a class (`K.class_eval do def x`) is that class's. */
+export const isTopLevel = (def: Def): boolean =>
+  def.kind === "method" && !def.singleton && !def.container && !def.elsewhere;
 
 /** What adds `word` (any method when null) to a class from a place the def index does not read as
  * that class: `K.include M`, `obj.extend(M)`, a top-level `include`, `def K.x`,
@@ -265,6 +289,7 @@ export const additions = (
         range,
         kind: "method",
         name,
+        elsewhere: undefined,
         container: of.target ?? undefined,
         singleton: side === "class" ? true : undefined,
       };
@@ -291,6 +316,13 @@ export const additions = (
     ) =>
       about(of, side, (add) => {
         for (const arg of args) {
+          const list = arg ? splatNames(ctx, arg) : null;
+          if (list) {
+            for (const name of list.flatMap(names).filter(wanted)) {
+              add(defAt(of!, side!, arg!, name, params(name)));
+            }
+            continue;
+          }
           const name = literalName(arg);
           if (name === null || arg!.type === "identifier") out.open = true;
           else {
@@ -309,7 +341,11 @@ export const additions = (
         ? unwrapParens(parent.childForFieldName("object"))
         : null;
       const name = parent?.childForFieldName("name");
-      if (!object || object.type === "self" || !wanted(name?.text)) return;
+      if (!object || !wanted(name?.text)) return;
+      // The index has `def self.x`, but for a block that runs elsewhere.
+      if (
+        object.type === "self" && !isBlockNode(scopeOf(parent!) ?? parent!)
+      ) return;
       const of = subject(ctx, uri, object, parent!);
       about(
         of,

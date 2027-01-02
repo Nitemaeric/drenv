@@ -94,6 +94,8 @@ export type Def = Loc & {
   //                       `include A, B` is stored `B`, `A` (`include B; include A`)
   extends?: string[]; // `extend X`, ordered like `includes`
   prepends?: string[]; // `prepend X`, ordered like `includes`
+  removed?: {…}[]; // `undef_method` / `remove_method` names in this body
+  elsewhere?: boolean; // in a block that runs in a class that is not certain
   singletonPrepends?: string[]; // `prepend X` inside `class << self`
   made?: "Struct" | "Data" | "Class" | "Module"; // by `X = Struct.new(:a)` etc.
 };
@@ -335,7 +337,9 @@ export class Workspace {
    * at top level; kind `constant`, resolved like a class by `resolveConst`),
    * attr_reader/writer/accessor defs, `alias`, `alias_method` and
    * `define_method` with a literal name, `def K.x` and `class << K` in the
-   * body of `K` or at top level, superclass capture, `include`/
+   * body of `K` or at top level (`K.class_eval do` too; where the class is not
+   * certain the method is `elsewhere`, neither its nor top-level), superclass
+   * capture, `include`/
    * `extend`/`prepend` module-name capture on the enclosing namespace,
    * `X = Struct.new(:a) do … end` / `X = Class.new(Base) do … end` as class
    * bodies of the constant `X`, as for `Data.define` and `Module.new` (Struct

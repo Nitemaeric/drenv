@@ -12,6 +12,7 @@ import { parseWith } from "../grammar-gaps.ts";
 import type { Node } from "../ruby.ts";
 import type { ApiEntry, Def, Pos, YardSig } from "../types.ts";
 import { typeArms } from "../yard.ts";
+import { isTopLevel } from "./additions.ts";
 import { constructors } from "./constructor.ts";
 import type { Ctx } from "./ctx.ts";
 import { engineChain } from "./engine-receiver.ts";
@@ -582,9 +583,7 @@ const paramKind = (label: string): ParamKind => {
 const reads = (ctx: Ctx, uri: string, pos: Pos) => (word: Node): boolean =>
   ctx.resolver.localsInScope(uri, pos).includes(word.text) ||
   ownMethods(ctx, word, word.text).length > 0 ||
-  !!ctx.ws.defs.get(word.text)?.some((d) =>
-    d.kind === "method" && !d.container && !d.singleton
-  ) ||
+  !!ctx.ws.defs.get(word.text)?.some(isTopLevel) ||
   !!engineChain(ctx, uri, word);
 
 /** The parameters positional arguments fill, and the one the `n`th (from 0)
@@ -720,6 +719,9 @@ const selfMethod = (
   method: string,
 ): Def | undefined => {
   if (selfKind(call) === "skip") return undefined;
+  const ns = ctx.resolver.enclosingNamespace(call);
+  const singleton = selfKind(call) === "singleton";
+  if (ns && ctx.resolver.undefines(ns, method, singleton)) return undefined;
   // A class answers `new` itself, before any top-level def of that name.
   const made = constructors(ctx, uri, call);
   if (made) return settled(made, uri);
@@ -727,8 +729,8 @@ const selfMethod = (
   if (own.length > 0) return settled(own, uri);
   const added = reachable(
     ctx,
-    ctx.resolver.enclosingNamespace(call) || "Object",
-    selfKind(call) === "singleton",
+    ns || "Object",
+    singleton,
     method,
   );
   if (added.length > 0) {
@@ -737,9 +739,7 @@ const selfMethod = (
       uri,
     );
   }
-  const top = (ctx.ws.defs.get(method) ?? []).filter((d) =>
-    d.kind === "method" && !d.container && !d.singleton
-  );
+  const top = (ctx.ws.defs.get(method) ?? []).filter(isTopLevel);
   const here = top.filter((d) => d.uri === uri);
   // A later def in the same file replaces an earlier one.
   if (here.length > 0) return here.at(-1);

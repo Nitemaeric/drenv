@@ -11,6 +11,7 @@ import {
 import { attrGtkMethods } from "../chain.ts";
 import type { Node, Tree } from "../ruby.ts";
 import type { Def, Pos } from "../types.ts";
+import { isTopLevel } from "./additions.ts";
 import type { Ctx } from "./ctx.ts";
 import {
   engineChain,
@@ -306,6 +307,15 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         objectGroup(),
       ], typed);
     }
+    // `self.class.`, `player.class.`
+    const made = resolver.receiverClass(uri, recv);
+    if (made?.singleton) {
+      return ranked([
+        { origin: "user", items: methodCompletions(ctx, uri, made.cls, true) },
+        constantGroup(ctx, made.cls) ?? moduleGroup("class"),
+        objectGroup(),
+      ], typed);
+    }
     // A receiver we can't type is still an object, and answers what every
     // object does. Never the bare-identifier list below (every class/method
     // name), which is meaningless after a dot.
@@ -323,10 +333,12 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // Class methods, the eigenclass, and the class body call singleton methods.
   // Instance methods keep the instance list. `class << other` reaches neither.
   const kind = node ? selfKind(node) : "instance";
-  const selfAncestors = node && kind === "instance"
-    ? resolver.ancestors(resolver.enclosingNamespace(node))
-    : [];
-  const selfChain = new Set(selfAncestors);
+  // Each method of `self`, with its place in Ruby's lookup order.
+  const ownOrder = new Map<Def, number>(
+    (node && kind === "instance"
+      ? resolver.methodsOf(resolver.enclosingNamespace(node))
+      : []).map((def, i) => [def, i]),
+  );
 
   const items: { label: string; [k: string]: unknown }[] = resolver
     .localsInScope(uri, pos).map((
@@ -343,10 +355,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     const isConst = locs.some((l) => l.kind === "class" || l.kind === "module");
     const isValue = locs.some((l) => l.kind === "constant");
     const reachableMethod = kind === "instance" &&
-      locs.some((l) =>
-        l.kind === "method" && !l.singleton &&
-        (!l.container || selfChain.has(l.container))
-      );
+      locs.some((l) => isTopLevel(l) || ownOrder.has(l));
     if (!isConst && !isValue && !reachableMethod) continue;
 
     // Only what the name means here: another class's `hp`, or a `Door` in
@@ -361,7 +370,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       });
       continue;
     }
-    const meant = reachableMethods(locs, selfAncestors);
+    const meant = reachableMethods(locs, ownOrder);
     items.push({
       label: name,
       kind: 3, // Function
@@ -486,14 +495,12 @@ const keywordsAt = (prefix: string, typed: string): unknown[] => {
 const byLabel = (a: { label: string }, b: { label: string }): number =>
   a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
 
-/** The defs of a method called bare, nearest class in `ancestors` first, else
- * the top-level ones. */
-const reachableMethods = (locs: Def[], ancestors: string[]): Def[] => {
-  const methods = locs.filter((l) => l.kind === "method" && !l.singleton);
-  const owned = ancestors.flatMap((ns) =>
-    methods.filter((l) => l.container === ns)
-  );
-  return owned.length > 0 ? owned : methods.filter((l) => !l.container);
+/** The defs of a method called bare: those in `order`, nearest class first,
+ * else the top-level ones. */
+const reachableMethods = (locs: Def[], order: Map<Def, number>): Def[] => {
+  const owned = locs.filter((l) => order.has(l))
+    .sort((a, b) => order.get(a)! - order.get(b)!);
+  return owned.length > 0 ? owned : locs.filter(isTopLevel);
 };
 
 /** The defs of a constant written bare at `node`: those Ruby's lookup finds,

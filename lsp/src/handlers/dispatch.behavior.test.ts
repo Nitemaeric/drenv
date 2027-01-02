@@ -508,3 +508,109 @@ describe("the order of mixins", () => {
     );
   });
 });
+
+describe("methods a list, a block or `undef` adds and takes away", () => {
+  const OTHER = "class Other; def hp(z); end; def go(z); end; end\n";
+  const at = (hover: string, line: string, sign: string) => ({
+    hover,
+    def: [line],
+    menu: true,
+    sign,
+  });
+
+  it("`attr_reader(*FIELDS)` with a list written out", async () => {
+    for (
+      const list of [
+        "FIELDS = [:mp, :hp]",
+        "FIELDS = %i[mp hp].freeze",
+        'FIELDS = ["mp", "hp"]',
+      ]
+    ) {
+      assertEquals(
+        await ask(
+          `${OTHER}class K\n  ${list}\n  attr_reader(*FIELDS)\nend\nK.new.‸hp`,
+        ),
+        at("K#hp", "4", "K.new.hp()"),
+        list,
+      );
+    }
+    // Every name is known, so no other class's method stands in.
+    assertEquals(
+      await ask(
+        `${OTHER}FIELDS = [:mp]\nclass K; attr_reader(*FIELDS); end\nK.new.‸hp`,
+      ),
+      NOTHING,
+    );
+    assertEquals(
+      await ask({
+        "app/fields.rb": "FIELDS = [:hp]\n",
+        [MAIN]: `${OTHER}class K; attr_reader(*FIELDS); end\nK.new.‸hp`,
+      }),
+      at("K#hp", "2", "K.new.hp()"),
+    );
+  });
+
+  it("a def in `K.class_eval` is `K`'s, not a top-level one", async () => {
+    const src =
+      `${OTHER}class K; end\nK.class_eval do\n  def go(a); end\nend\n`;
+    assertEquals(await ask(`${src}‸go`), NOTHING);
+    assertEquals(await ask(`${src}class P; def t; ‸go; end; end`), NOTHING);
+    assertEquals(await ask(`${src}K.new.‸go`), at("K#go", "4", "K.new.go(a)"));
+    assertEquals(
+      await ask(`${src}class K; def t; ‸go; end; end`),
+      at("K#go", "4", "go(a)"),
+    );
+    // Of a class that is not known: by name only, and not in the menu.
+    const some =
+      "def patch(k)\n  k.class_eval do\n    def go(a); end\n  end\nend\n";
+    assertEquals((await ask(`${some}‸go`)).menu, false);
+    assertEquals((await ask(`${some}thing.‸go`)).def, ["3"]);
+  });
+
+  it("`undef_method` and `undef` end the lookup", async () => {
+    const base = `${OTHER}def go(t); end\nclass Base; def go(b); end; end\n`;
+    for (const gone of ["undef_method :go", "undef go"]) {
+      const kid = `${base}class Kid < Base; ${gone}; end\n`;
+      assertEquals(await ask(`${kid}Kid.new.‸go`), NOTHING, gone);
+      assertEquals((await ask(`${kid}Base.new.‸go`)).def, ["3"], gone);
+    }
+    assertEquals(
+      await ask(
+        `${base}class Kid < Base\n  undef_method :go\n  def go(k); end\nend\n` +
+          "Kid.new.‸go",
+      ),
+      at("Kid#go", "6", "Kid.new.go(k)"),
+    );
+    assertEquals(
+      await ask(
+        `${OTHER}class K\n  def self.go(s); end\n` +
+          "  class << self; undef_method :go; end\nend\nK.‸go",
+      ),
+      NOTHING,
+    );
+  });
+
+  it("`remove_method` uncovers the inherited one", async () => {
+    assertEquals(
+      await ask(
+        `${OTHER}class Base; def go(b); end; end\n` +
+          "class Kid < Base\n  def go(k); end\n  remove_method :go\nend\n" +
+          "Kid.new.‸go",
+      ),
+      at("Base#go", "2", "Kid.new.go(b)"),
+    );
+  });
+
+  it("`self.class.x` and `k.class.x` are calls on the class", async () => {
+    const src = `${OTHER}class K\n  def self.go(s); end\n  def go(i); end\n` +
+      "  def t; BODY; end\nend\n";
+    assertEquals(
+      await ask(src.replace("BODY", "self.class.‸go")),
+      at("K.go", "3", "self.class.go(s)"),
+    );
+    assertEquals(
+      await ask(`${src}k = K.new\nk.class.‸go`),
+      at("K.go", "3", "k.class.go(s)"),
+    );
+  });
+});

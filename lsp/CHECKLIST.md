@@ -210,6 +210,10 @@ Show every method the engine or the project can actually reach.
       in `def self.included(base)`. Hover, definition, completion and signature
       help agree. Two are not in the menu after a dot: a top-level `def`, and an
       addition to a receiver that does not type. `shipped`
+- [x] `attr_reader(*FIELDS)` adds the names where `FIELDS` is a list written
+      out. `undef_method :x` and `undef x` end the lookup, `remove_method :x`
+      uncovers the inherited one. `self.class.x` is a call on the class.
+      `shipped`
 - [x] Operators are calls on their receiver: `v + w`, `v += w`, `-v`, `v[0]`,
       `v[0] = 1` and `v != w` (`==`) hover and jump to the def in `v`'s class,
       or to nothing. On a receiver that does not type, a binary or unary

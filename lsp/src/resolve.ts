@@ -536,7 +536,7 @@ const enclosingClass = (node: Node): Node | null => {
   return null;
 };
 
-const isAssignNode = (n: Node): boolean =>
+export const isAssignNode = (n: Node): boolean =>
   n.type === "assignment" || n.type === "operator_assignment";
 
 /** The statements `additionTo` reads. */
@@ -824,6 +824,13 @@ export const unwrapParens = (node: Node | null | undefined): Node | null => {
   return cur;
 };
 
+/** The `x` of `x.class`, out of its parentheses. */
+export const classCall = (node: Node): Node | null =>
+  node.type === "call" && node.childForFieldName("method")?.text === "class" &&
+    !node.childForFieldName("arguments")
+    ? unwrapParens(node.childForFieldName("receiver"))
+    : null;
+
 /** Constant path text, or null when a segment is a call.
  * `(Game)::Host` is `Game::Host`. `Game::(Host)` is a call, not that path.
  * `(((Foo::Bar)) ::Baz)` keeps the `::Baz` that shares those parentheses.
@@ -992,6 +999,10 @@ export class Resolver implements ConstResolver {
   #nsIndex = new Map<string, Def>();
   #nsGeneration = -1;
   #methodsByContainer = new Map<string, Def[]>();
+  #removals = new Map<
+    string,
+    (NonNullable<Def["removed"]>[number] & { uri: string })[]
+  >();
   #methodsGeneration = -1;
   #mixinIndex = new Map<string, Mixins>();
   #mixinGeneration = -1;
@@ -1500,7 +1511,8 @@ export class Resolver implements ConstResolver {
 
   /** The class a call's receiver is, and whether the call is on the class
    * itself. A literal is its core class; a typed receiver is an instance, a
-   * constant holding a value included; any other constant is the class. */
+   * constant holding a value included; any other constant is the class, and so
+   * is `x.class`. */
   receiverClass(
     uri: string,
     recv: Node,
@@ -1510,6 +1522,17 @@ export class Resolver implements ConstResolver {
       bare.type === "scope_resolution";
     const typed = literalCoreClass(recv) ?? this.receiverType(uri, recv)?.class;
     if (typed) return { cls: typed, singleton: false };
+    const of = classCall(bare);
+    if (of?.type === "self") {
+      const cls = sideAt(of) === "instance" ? this.enclosingNamespace(of) : "";
+      return cls ? { cls, singleton: true } : null;
+    }
+    if (of) {
+      const at = this.receiverClass(uri, of);
+      return at && !at.singleton && !CORE_CLASSES.has(at.cls)
+        ? { cls: at.cls, singleton: true }
+        : null;
+    }
     const cls = constant ? this.#classNamed(bare) : null;
     return cls ? { cls, singleton: true } : null;
   }
@@ -1707,6 +1730,21 @@ export class Resolver implements ConstResolver {
   methodsOf(qualifiedClass: string, opts: { singleton?: boolean } = {}): Def[] {
     this.#ensureMethodIndex();
     const out: Def[] = [];
+    const gone = new Set<string>();
+    const take = (ns: string, singleton: boolean) => {
+      const removed = (this.#removals.get(ns) ?? []).filter((r) =>
+        r.singleton === singleton
+      );
+      for (const m of this.#methodsByContainer.get(ns) ?? []) {
+        if (!!m.singleton !== singleton || gone.has(m.name!)) continue;
+        // Between files the order is not known: the method stays.
+        const taken = removed.some((r) =>
+          r.name === m.name && r.uri === m.uri && r.line >= m.range.start.line
+        );
+        if (!taken) out.push(m);
+      }
+      for (const r of removed) if (r.chain) gone.add(r.name);
+    };
     if (opts.singleton === true) {
       // `Class.x`: the singleton class's ancestors. Each class in the
       // superclass chain contributes its own singleton methods, preceded by
@@ -1715,19 +1753,25 @@ export class Resolver implements ConstResolver {
       // methods).
       for (
         const { ns, singleton } of this.#singletonAncestors(qualifiedClass)
-      ) {
-        for (const m of this.#methodsByContainer.get(ns) ?? []) {
-          if (!!m.singleton === singleton) out.push(m);
-        }
-      }
+      ) take(ns, singleton);
     } else {
-      for (const ns of this.ancestors(qualifiedClass)) {
-        for (const m of this.#methodsByContainer.get(ns) ?? []) {
-          if (!m.singleton) out.push(m);
-        }
-      }
+      for (const ns of this.ancestors(qualifiedClass)) take(ns, false);
     }
     return out;
+  }
+
+  /** Whether `undef_method :name` in `qualified` or above it ends the lookup:
+   * then no object of it has the method, whoever else defines it. */
+  undefines(qualified: string, name: string, singleton = false): boolean {
+    this.#ensureMethodIndex();
+    const owners = singleton
+      ? this.#singletonAncestors(qualified)
+      : this.ancestors(qualified).map((ns) => ({ ns, singleton: false }));
+    return owners.some((o) =>
+      this.#removals.get(o.ns)?.some((r) =>
+        r.chain && r.name === name && r.singleton === o.singleton
+      )
+    ) && this.nearestMethods(qualified, name, singleton).length === 0;
   }
 
   /** Qualified names whose instance methods are reachable on an instance of
@@ -3394,8 +3438,15 @@ export class Resolver implements ConstResolver {
   #ensureMethodIndex(): void {
     if (this.#methodsGeneration === this.#ws.generation) return;
     this.#methodsByContainer = new Map();
-    for (const locs of this.#ws.defs.values()) {
+    this.#removals = new Map();
+    for (const [name, locs] of this.#ws.defs) {
       for (const loc of locs) {
+        if (loc.removed) {
+          const ns = loc.container ? `${loc.container}::${name}` : name;
+          const list = this.#removals.get(ns) ?? [];
+          list.push(...loc.removed.map((r) => ({ ...r, uri: loc.uri })));
+          this.#removals.set(ns, list);
+        }
         if (loc.kind !== "method" || !loc.container) continue;
         const list = this.#methodsByContainer.get(loc.container) ?? [];
         list.push(loc);

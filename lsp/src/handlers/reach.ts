@@ -1,4 +1,5 @@
 import {
+  classCall,
   CORE_CLASSES,
   coreOwners,
   isBlockNode,
@@ -133,7 +134,7 @@ const onEveryObject = (ctx: Ctx, word: string, singleton: boolean): Def[] => {
     const own = ctx.resolver.nearestMethods(root, word);
     if (own.length > 0) return own;
   }
-  return (ctx.ws.defs.get(word) ?? []).filter((d) => isTopLevel(ctx, d));
+  return (ctx.ws.defs.get(word) ?? []).filter(isTopLevel);
 };
 
 /** The defs of `word` on the project's classes below `cls`. */
@@ -179,8 +180,10 @@ export const reachable = (
   const { defs, common } = additions(ctx, places, word);
   const roots = [...(singleton ? ["Class", "Module"] : []), ...ROOTS]
     .flatMap((root) => resolver.methodsOf(root));
-  return [...new Set([...own, ...defs, ...roots, ...common])]
-    .filter((d) => word === null || d.name === word);
+  return [...new Set([...own, ...defs, ...roots, ...common])].filter((d) =>
+    (word === null || d.name === word) &&
+    (core || own.includes(d) || !resolver.undefines(cls, d.name!, singleton))
+  );
 };
 
 /** The project's defs the call `recv.word` dispatches to, for hover and
@@ -215,6 +218,7 @@ const reachedOn = (
     : resolver.callTargets(uri, recv, word);
   if (targets.length > 0) return targets;
   if (union) return null;
+  if (!core && resolver.undefines(at.cls, word, at.singleton)) return [];
 
   const added = additions(ctx, places, word);
   if (added.defs.length > 0) return added.defs;
@@ -222,7 +226,8 @@ const reachedOn = (
     const below = inSubclasses(ctx, at.cls, word);
     if (below.length > 0) return below;
   }
-  if (open) return null;
+  // The class of `x.class` may be a subclass.
+  if (open || classCall(unwrapParens(recv) ?? recv)) return null;
   const common = [
     ...onEveryObject(ctx, word, at.singleton),
     ...added.common,
@@ -267,6 +272,7 @@ const reachedFromSelf = (
       d.kind === "method" && d.singleton && !d.container
     );
   if (own.length > 0) return own;
+  if (ns && resolver.undefines(ns, word, singleton)) return [];
   const { places, open } = reachOf(ctx, cls, singleton);
   const added = additions(ctx, places, word);
   if (added.defs.length > 0) return added.defs;
