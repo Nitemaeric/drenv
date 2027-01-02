@@ -203,8 +203,11 @@ namespace turns into one `ERROR`. `Workspace.indexFile` therefore parses with
    opens a bracket or block gets its closer; any other `ERROR` is blanked; the
    `<<~ID` of a heredoc that never ends is blanked. If that does not end in a
    clean parse, the lines the errors are on are blanked, and last the whole
-   segment (up to 200 lines). A missing `;` and an `ERROR` before a spaced `::`
-   are not repaired: they are how the parser reads valid `(Bar) ::Baz`.
+   segment (up to 200 lines). If a longer one still costs the file a header, all
+   segments are cut into pieces of whole statements (`piecesOf`, at least 50
+   lines) and each piece is repaired or blanked by itself. A missing `;` and an
+   `ERROR` before a spaced `::` are not repaired: they are how the parser reads
+   valid `(Bar) ::Baz`.
 5. The patched text is parsed once. Its tree is used only when it scores lower
    than the plain one (error weight, plus one for a lost header and for an open
    heredoc); otherwise the plain tree stays.
@@ -261,10 +264,13 @@ over 20,000 characters is therefore handled by `Ruby.#parseLong`:
 
 1. `unclosedByLayout` reads the brackets in one pass, without the parser: one is
    open when a later line starts no deeper than the bracket's own line and does
-   not close it. The closers go after the last code before that line. If every
-   added closer is a bracket token in the tree of that text (not text of a
-   string) and no error there holds a closer left over, those brackets were
-   missing, and the text as written is not parsed at all.
+   not close it. A `#{` of a string that its line does not close is closed with
+   its string on that line (`x = "a #{foo(` gets `)}"`); in a shorter text with
+   an error, `openInterpolations` does this alone. The closers go after the last
+   code before that line. If every added closer is a bracket token in the tree
+   of that text (not text of a string) and no error there holds a closer left
+   over, those brackets were missing, and the text as written is not parsed at
+   all.
 2. Otherwise the text is parsed as written too, and the tree with fewer errors
    is repaired as above. Valid Ruby laid out differently (`foo(1,` above `2)`)
    ends here with no repair; `#asWritten` remembers the line, so the next edit

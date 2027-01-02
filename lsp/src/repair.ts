@@ -116,6 +116,22 @@ export const collapsed = (tree: Tree): boolean => {
   return found;
 };
 
+/** True when an ERROR in this tree holds the `class`, `module` or `def` of a
+ * definition, which is lost with it. */
+export const brokenHeader = (tree: Tree): boolean => {
+  let found = false;
+  walk(tree.rootNode, (node) => {
+    if (found) return false;
+    if (node.type === "ERROR") {
+      found = node.children.some((child) =>
+        /^(?:class|module|def)$/.test(child!.type)
+      );
+    }
+    return node.hasError;
+  }, true);
+  return found;
+};
+
 /** `errorWeight` without what is `tolerated`. */
 const repairWeight = (tree: Tree, root = tree.rootNode): number => {
   let weight = errorWeight(tree, root);
@@ -558,7 +574,7 @@ const looseRows = (error: Node): number[] => {
 const MAX_ROUNDS = 6;
 const MAX_APPENDED = 12;
 /** A segment no longer than this is blanked whole when nothing else works. */
-const MAX_BLANKED_LINES = 200;
+export const MAX_BLANKED_LINES = 200;
 
 class OutOfBudget extends Error {}
 
@@ -836,22 +852,43 @@ export const repairSegment = (
 };
 
 /** Where the quote that opens at `from` ends on this line, or the line's
- * length when it does not. */
-const endOfQuote = (code: string, from: number): number => {
+ * length when it does not. `closers`: what ends it and the `#{` in it that is
+ * open there. Empty for a string that is only text so far: Ruby lets it go on
+ * on the next line. */
+const readQuote = (
+  code: string,
+  from: number,
+): { end: number; closers: string } => {
   const quote = code[from];
+  const open = { end: code.length, closers: "" };
   for (let i = from + 1; i < code.length; i++) {
     if (code[i] === "\\") i++;
-    else if (code[i] === quote) return i;
+    else if (code[i] === quote) return { end: i, closers: "" };
     else if (quote !== "'" && code[i] === "#" && code[i + 1] === "{") {
-      let depth = 1;
+      const inner = ["}"];
       for (i += 2; i < code.length; i++) {
-        if (code[i] === "{") depth++;
-        else if (code[i] === "}" && --depth === 0) break;
-        else if (/["'`]/.test(code[i])) i = endOfQuote(code, i);
+        const ch = code[i];
+        if (PAIR[ch]) inner.push(PAIR[ch]);
+        else if (ch === inner.at(-1)) {
+          inner.pop();
+          if (inner.length === 0) break;
+        } else if (/["'`]/.test(ch)) {
+          const { end, closers } = readQuote(code, i);
+          // Cut off in the string of an argument: `"a #{go("`.
+          if (end === code.length) {
+            inner.push(closers || ch);
+            break;
+          }
+          i = end;
+        }
+      }
+      if (inner.length > 0) {
+        open.closers = inner.reverse().join("") + quote;
+        return open;
       }
     }
   }
-  return code.length;
+  return open;
 };
 
 /** `/` and `%` after one of these, at the start, or after a word and a space,
@@ -860,15 +897,17 @@ const BEFORE_LITERAL =
   /(?:^|[(,=~[{|&!;:<>]|(?<![\w.])(?:and|if|not|or|return|unless|until|when|while))[ \t]*$|[\w?!][ \t]+$/;
 
 /** The brackets of one line of code, without those in its strings, regexes and
- * comment. Read word by word, so it can be wrong: what is built on it is
+ * comment, and the `closers` of a string it ends in (`readQuote`). Read word by word, so it can be wrong: what is built on it is
  * parsed before it is used. */
-const bracketsOf = (code: string): string => {
+const bracketsOf = (code: string): { brackets: string; closers: string } => {
   let out = "";
+  let closers = "";
   for (let i = 0; i < code.length; i++) {
     const ch = code[i];
     if (PAIR[ch] || ch === ")" || ch === "]" || ch === "}") out += ch;
-    else if (ch === '"' || ch === "'" || ch === "`") i = endOfQuote(code, i);
-    else if (ch === "#") {
+    else if (ch === '"' || ch === "'" || ch === "`") {
+      ({ end: i, closers } = readQuote(code, i));
+    } else if (ch === "#") {
       if (i === 0 || /\s/.test(code[i - 1])) break;
     } else if (ch === "?") {
       // `?(` is a character.
@@ -888,19 +927,19 @@ const bracketsOf = (code: string): string => {
       if (end !== -1 && !(ch === "/" && /\s/.test(code[i + 1]))) i = end;
     }
   }
-  return out;
+  return { brackets: out, closers };
 };
 
 /** A line of a hash, not of a block. */
 const PAIR_LINE = /^(?:["']?[\p{L}_][\p{L}\p{N}_]*["'?!]?:(?!:)|[^{]*=>)/u;
 
-/** The closers missing at the end of `line`, for brackets opened on `opened`,
+/** The closers missing at the end of `line`, for what was opened on `opened`,
  * and the `,` between what they close and the next row. */
 export type Closing = { line: number; closers: string; opened: number[] };
 
 /** Finds brackets left open from the layout alone, in one pass: a bracket is
  * open when a later line starts no deeper than the bracket's own line and does
- * not close it. Its closer belongs after the last code before that line. Valid
+ * not close it, and so is a `#{` its line does not close. Its closer belongs after the last code before that line. Valid
  * Ruby can be laid out otherwise (`foo(1,` above `2)`): the caller parses the
  * result, and lists in `asWritten` the lines that turned out whole. */
 export const unclosedByLayout = (
@@ -937,7 +976,11 @@ export const unclosedByLayout = (
         (list !== "}" || PAIR_LINE.test(text))
       ) at.closers += ",";
     }
-    for (const ch of bracketsOf(text)) {
+    const { brackets, closers } = bracketsOf(text);
+    if (closers && !asWritten.has(text)) {
+      byLine.set(i, { line: i, closers, opened: [i] });
+    }
+    for (const ch of brackets) {
       if (PAIR[ch]) open.push({ closer: PAIR[ch], line: i });
       else if (open.at(-1)?.closer === ch) open.pop();
     }
@@ -946,6 +989,16 @@ export const unclosedByLayout = (
   while (open.length > 0) close();
   return [...byLine.values()].sort((a, b) => a.line - b.line);
 };
+
+/** Of those, the ones on a line that ends inside the `#{` of a string. In valid
+ * Ruby that is rare. */
+export const openInterpolations = (
+  lines: string[],
+  asWritten: ReadonlySet<string>,
+): Closing[] =>
+  unclosedByLayout(lines, asWritten).filter(({ closers }) =>
+    /["`]/.test(closers)
+  );
 
 /** What `closings` adds to `lines`, as repairs. */
 export const closingRepairs = (

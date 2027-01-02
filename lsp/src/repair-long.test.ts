@@ -243,3 +243,78 @@ describe("unclosedByLayout", () => {
     assertEquals(closers('x = "#{f("(")} (" # (\ny = a / (b) / 2'), []);
   });
 });
+
+describe("a string cut off inside `#{`", () => {
+  const cutOff = {
+    'x = "a #{': '} "',
+    'x = "a #{foo(': ') } "',
+    'x = "a #{foo("': '" ) } "',
+    'x = "a #{h[1, ': '] } "',
+    'x = "a #{h.map { |q|': '} } "',
+    'go("a #{foo(1': ') } " )',
+  };
+  for (const [bad, token] of Object.entries(cutOff)) {
+    for (const lines of [10, 300, 4000]) {
+      it(`is closed on its line: \`${bad}\` in ${lines} lines`, () => {
+        const { defs, repairs, error } = index(method(lines, bad));
+        assertEquals(defs, ["before", "tick", "after"]);
+        assertEquals(error, false);
+        const line = 2 + lines / 2;
+        assertEquals(repairs, [{
+          kind: "insert",
+          token,
+          start: { line, character: 2 },
+          end: { line, character: 2 + bad.trimEnd().length },
+        }]);
+      });
+    }
+  }
+
+  it("is not parsed as written in a long text", async () => {
+    const text = method(4000, 'x = "a #{foo(');
+    const { ruby: slow } = await slowOn((piece) => piece === text);
+    const { defs, error } = index(text, slow);
+    assertEquals(defs, ["before", "tick", "after"]);
+    assertEquals(error, false);
+  });
+
+  for (
+    const whole of [
+      'x = "a #{foo(1,\n    2)} b"',
+      'x = "a #{foo.map do |q|\n    "#{q}"\n  end} b"',
+      'x = "a\n  #{b} c"',
+      "x = '#{'",
+      'x = "a \\#{b"',
+      'x = <<~EOS\n    "a #{foo(1)} #{\n    2}\n  EOS',
+    ]
+  ) {
+    for (const lines of [10, 1000]) {
+      it(`leaves ${JSON.stringify(whole)} alone in ${lines} lines`, () => {
+        const { defs, repairs, error } = index(method(lines, whole));
+        assertEquals(defs, ["before", "tick", "after"]);
+        assertEquals(error, false);
+        assertEquals(repairs, []);
+      });
+    }
+  }
+});
+
+describe("a method too long to blank whole", () => {
+  for (
+    const bad of [
+      "gn = lambda do |q",
+      "fn = ->(a, b",
+      "x = y =~ /^b(oss",
+      "case x\n  when /^b(",
+    ]
+  ) {
+    it(`costs the lines around the error, not the file: \`${bad}\``, () => {
+      const body = method(300, bad);
+      // As it is usually laid out, and with the methods not indented.
+      for (const inner of [body.replace(/^(?=.)/gm, "  "), body]) {
+        const { defs } = index(`class Game\n${inner}end\nclass Later; end\n`);
+        assertEquals(defs, ["Game", "before", "tick", "after", "Later"]);
+      }
+    });
+  }
+});
