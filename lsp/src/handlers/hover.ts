@@ -5,6 +5,7 @@ import { constantPath, CORE_CLASSES, selfKind } from "../resolve.ts";
 import {
   BODY_METHODS,
   CORE_BASELINE,
+  INTEGER_ONLY,
   KERNEL_FUNCTIONS,
   MATH_FUNCTIONS,
   OBJECT_METHODS,
@@ -155,8 +156,11 @@ const typeLine = (ctx: Ctx, uri: string, node: Node): string => {
 const typeOf = (ctx: Ctx, uri: string, value: Node): string => {
   const guess = ctx.resolver.receiverType(uri, value);
   const classes = guess?.classes ?? (guess?.class ? [guess.class] : []);
-  // `nil` alone is where a variable starts.
-  if (classes.length === 0 || classes.every((c) => c === "NilClass")) return "";
+  // `nil` alone is where a variable starts. The engine has no Regexp.
+  if (
+    classes.length === 0 ||
+    classes.every((c) => c === "NilClass" || c === "Regexp")
+  ) return "";
   const element = guess?.element?.class;
   const type = classes.map((cls) =>
     cls === "Array" && element ? `Array<${element}>` : WRITTEN[cls] ?? cls
@@ -356,7 +360,12 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
   if (made) return made;
   if (recv) {
     // A constant is the class; anything typed is an instance.
-    const cls = resolver.receiverClass(uri, recv)?.cls;
+    const typed = resolver.receiverClass(uri, recv)?.cls;
+    // A Float has no `times`.
+    const cls =
+      INTEGER_ONLY.has(word) && resolver.receiverType(uri, recv)?.float
+        ? undefined
+        : typed;
     const doc = cls && CORE_CLASSES.has(cls) &&
       engine.methodDocs(cls)?.get(word);
     if (doc) {

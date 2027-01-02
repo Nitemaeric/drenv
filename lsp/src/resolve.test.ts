@@ -1092,7 +1092,6 @@ describe("Resolver.receiverType — literal (rule 1)", () => {
     ["a = {}", "a.each", "Hash"],
     ["a = ''", "a.each", "String"],
     ["a = 5", "a.each", "Numeric"],
-    ["a = 1.5", "a.each", "Numeric"],
     ["a = :sym", "a.each", "Symbol"],
   ];
   for (const [assign, use, cls] of cases) {
@@ -1106,6 +1105,17 @@ describe("Resolver.receiverType — literal (rule 1)", () => {
       });
     });
   }
+
+  it("a = 1.5 -> Numeric, marked as a Float", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(uri, "def m\n  a = 1.5\n  a.each\nend\n");
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "each")), {
+      class: "Numeric",
+      source: "literal",
+      float: true,
+    });
+  });
 
   it("uses the nearest preceding assignment on reassignment", () => {
     const ws = new Workspace(ruby);
@@ -1774,6 +1784,30 @@ describe("Resolver.sameMethodLiteral", () => {
     ws.indexFile(uri, "def m\n  p = { x: 0 }\n  p.store(:y, 1)\nend\n");
     const r2 = new Resolver(ws);
     assertEquals(r2.sameMethodLiteral(methodNode(ws, uri), "p"), null);
+  });
+
+  it("returns null on `p.y = 1`, `update` and the like", () => {
+    for (
+      const line of [
+        "p.y = 1",
+        "p.y ||= 1",
+        "p.update(y: 1)",
+        "p.replace(q)",
+        "p.delete(:x)",
+      ]
+    ) {
+      const ws = new Workspace(ruby);
+      ws.indexFile(uri, `def m\n  p = { x: 0 }\n  ${line}\n  use(p)\nend\n`);
+      assertEquals(
+        new Resolver(ws).sameMethodLiteral(methodNode(ws, uri), "p"),
+        null,
+        line,
+      );
+    }
+    const ws = new Workspace(ruby);
+    ws.indexFile(uri, "def m\n  p = { x: 0 }\n  q.y = p.x\n  use(p)\nend\n");
+    const rhs = new Resolver(ws).sameMethodLiteral(methodNode(ws, uri), "p");
+    assertEquals(rhs?.type, "hash", "a write to another");
   });
 
   it("returns null for a non-literal RHS", () => {

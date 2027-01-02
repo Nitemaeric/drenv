@@ -81,6 +81,8 @@ const INSTANCES: [chains: string[], classes: string[]][] = [
     ["Controller::Keys"],
   ],
   [["args.outputs"], ["Outputs", "ShaderProps"]],
+  // An Array with `watch`. (`static_debug` is only an Array.)
+  [["args.outputs.debug"], ["WatchLabels"]],
   [["args.layout"], ["Layout"]],
   [["args.grid"], ["Grid"]],
 ];

@@ -261,6 +261,34 @@ describe("`args` and aliases of the engine's values", () => {
     ]),
   );
 
+  const kept = (params: string, value = "args") =>
+    `class Cam\n  def initialize(${params}); @args = ${value}; end\n  def go; @args.‸; end\nend\n`;
+  it(
+    "`@args` is the engine's where nothing else is assigned to it",
+    all(true, "outputs", [
+      kept("args"),
+      kept("args: nil"),
+      `${kept("args")}${tick("Cam.new(args)")}`,
+      kept("x", "compute"),
+      kept("x", "nil"),
+      "class Cam\n  attr_accessor :args\n  def go; @args.‸; end\nend\n",
+      "class A\n  def initialize(*args); @args = args; end\nend\nclass Cam\n  def go; @args.‸; end\nend\n",
+    ]),
+  );
+  it(
+    "and not where something else is",
+    all(false, "outputs", [
+      kept("*args"),
+      kept("args = {}"),
+      kept("x", "{ x: 1 }"),
+      kept("x", "x"),
+      `class Cam\n  def go; @args.‸; end\nend\nclass B < Cam\n  def initialize(*args); @args = args; end\nend\n`,
+    ]),
+  );
+  it("`@args` completes the hash it is instead", async () => {
+    assertEquals(await isEngine(kept("x", "{ x: 1 }"), "x", "keys"), true);
+  });
+
   it("completes the hash or list it is instead", async () => {
     assertEquals(
       await isEngine("def go\n  args = { x: 1 }\n  args.‸\nend\n", "x", "keys"),
@@ -316,6 +344,11 @@ describe("the cost of locals that depend on each other", () => {
   const times = (n: number, line: (i: number) => string) =>
     Array.from({ length: n }, (_, i) => line(i));
 
+  it("a chain of hundreds keeps its type", async () => {
+    const lines = times(400, (i) => `v${i + 1} = v${i}.map { |x| x }`);
+    await work(["v0 = [1]", ...lines], "v400");
+  });
+
   for (
     const [name, program] of Object.entries({
       "a chain of locals": (n: number) =>
@@ -336,4 +369,465 @@ describe("the cost of locals that depend on each other", () => {
       assertEquals(many < few * 6, true, `${few} -> ${many}`);
     });
   }
+});
+
+describe("an instance variable belongs to one object", () => {
+  /** What the menu after the dot is for. */
+  const typeAt = async (main: string) => {
+    const menu = (await given({ "app/main.rb": main })).complete();
+    return Object.entries({ String: "upcase", Numeric: "times", Foo: "foo" })
+      .filter(([, label]) => menu.has(label)).map(([cls]) => cls).join() ||
+      null;
+  };
+  const all = async (cases: [string, string | null][]) => {
+    for (const [main, cls] of cases) {
+      assertEquals(await typeAt(main), cls, main);
+    }
+  };
+  const G = (body: string) =>
+    `class G\n  ${body.replaceAll("\n", "\n  ")}\nend\n`;
+
+  it("the class and its instances do not share it", () =>
+    all([
+      [G("@x = 's'\ndef go; @x.‸; end"), null],
+      [G("def self.setup; @x = 's'; end\ndef go; @x.‸; end"), null],
+      [
+        G("class << self\n  def up; @x = 's'; end\nend\ndef go; @x.‸; end"),
+        null,
+      ],
+      [
+        G("@x = 's'\ndef initialize; @x = 1; end\ndef go; @x.‸; end"),
+        "Numeric",
+      ],
+      [
+        G("@x = 's'\ndef initialize; @x = 1; end\ndef self.go; @x.‸; end"),
+        "String",
+      ],
+      [G("@x = 's'\nclass << self\n  def go; @x.‸; end\nend"), "String"],
+      // `define_method` runs its block on an instance.
+      [
+        G("def initialize; @x = 1; end\ndefine_method(:go) { @x.‸ }"),
+        "Numeric",
+      ],
+      // Each class has its own.
+      [`${G("@x = 's'")}class H < G\n  def self.go; @x.‸; end\nend\n`, null],
+    ]));
+
+  it("a module that is its own `self` does", () =>
+    all([
+      [
+        "module M\n  extend self\n  @x = 's'\n  def go; @x.‸; end\nend\n",
+        "String",
+      ],
+      [
+        "module M\n  @x = 's'\n  def go; @x.‸; end\n  module_function :go\nend\n",
+        "String",
+      ],
+      [
+        "module M\n  def go; @x.‸; end\nend\nclass G\n  extend M\n  @x = 's'\nend\n",
+        "String",
+      ],
+    ]));
+
+  it("a subclass writes its parent's", () =>
+    all([
+      [
+        `${
+          G("def initialize; @x = 1; end\ndef go; @x.‸; end")
+        }class H < G\n  def initialize; @x = 's'; end\nend\n`,
+        null,
+      ],
+      [
+        `${
+          G("def go; @x.‸; end")
+        }class H < G\n  def initialize; @x = 's'; end\nend\n`,
+        "String",
+      ],
+      [
+        "module M\n  def go; @x.‸; end\nend\nclass G\n  include M\n  def initialize; @x = 's'; end\nend\n",
+        "String",
+      ],
+      // Another subclass's is another object's.
+      [
+        `class G; end\nclass H < G\n  def initialize; @x = 1; end\nend\nclass I < G\n  def initialize; @x = 's'; end\n  def go; @x.‸; end\nend\n`,
+        "String",
+      ],
+    ]));
+
+  describe("its `attr_accessor` writes it too", () => {
+    const FOO =
+      "class Foo\n  def foo; end\nend\nclass Bar\n  def bar; end\nend\n";
+    /** A class whose `@x` starts as `value`, and what `tick` does to it. */
+    const game = (value: string, body: string, rest = "") =>
+      `${FOO}class G\n  attr_accessor :x\n  def initialize; @x = ${value}; end\n  def go; @x.‸; end\n${rest}end\ndef tick args\n  ${body}\nend\n`;
+
+    it("a write from outside", () =>
+      all([
+        [game("1", "g = G.new\n  g.x = 's'"), null],
+        [game("1", "G.new.x = compute"), null],
+        [game("1", "g = G.new\n  g.x += 1"), "Numeric"],
+        [game("nil", "g = G.new\n  g.x = 's'"), "String"],
+        [
+          game("nil", "args.state.g = G.new\n  args.state.g.x = Foo.new"),
+          "Foo",
+        ],
+        // What `g` is, is not known: it can be a `G`.
+        [game("1", "", "  def hit(g); g.x = 's'; end\n"), null],
+        [game("1", "", "  def hit(g); g.x = compute; end\n"), "Numeric"],
+      ]));
+
+    it("`self.x =` in the class", () =>
+      all([
+        [game("Foo.new", "", "  def swap; self.x = Bar.new; end\n"), null],
+        [game("Foo.new", "", "  def swap; self.x = Foo.new; end\n"), "Foo"],
+        [
+          game("Foo.new", "", "  def self.swap; self.x = Bar.new; end\n"),
+          "Foo",
+        ],
+      ]));
+
+    it("hover and definition then find the other class's method", async () => {
+      const s = await given({
+        "app/main.rb": game(
+          "Foo.new",
+          "",
+          "  def swap; self.x = Bar.new; end\n",
+        )
+          .replace("@x.‸", "@x.‸bar"),
+      });
+      assertEquals(s.definition(), ["app/main.rb:5"]);
+      assertEquals(s.hover()?.startsWith("**Bar#bar**"), true);
+    });
+
+    it("not a write to something else", () =>
+      all([
+        [game("1", "f = Foo.new\n  f.x = 's'"), "Numeric"],
+        [game("1", "h = {}\n  h.x = 's'"), "Numeric"],
+        [game("1", "args.state.x = 's'"), "Numeric"],
+        [game("1", "args.state.foo.x = 's'"), "Numeric"],
+        [game("1", "args.outputs.x = 's'"), "Numeric"],
+        [game("1", "x = 's'"), "Numeric"],
+        // No `attr_accessor`: nothing outside writes it.
+        [
+          game("1", "compute.x = 's'").replace("attr_accessor", "attr_reader"),
+          "Numeric",
+        ],
+      ]));
+
+    it("a list it reads is added to", async () => {
+      const list = (body: string, inside = "") =>
+        `class G\n  attr_reader :x\n  def initialize; @x = [1]; end\n  def go; @x.last.‸; end\n${inside}end\ndef tick args\n  g = G.new\n  ${body}\nend\n`;
+      await all([
+        [list(""), "Numeric"],
+        [list("g.x << 2"), "Numeric"],
+        [list("g.x << 's'"), null],
+        [list("g.x.push 's'"), null],
+        [list("", "  def add; x << 's'; end\n"), null],
+        [list("", "  def add; x = []; x << 's'; end\n"), "Numeric"],
+      ]);
+    });
+  });
+});
+
+describe("`args.outputs.debug`", () => {
+  const tick = (body: string) =>
+    given({ "app/main.rb": `def tick args\n  ${body}\nend\n` });
+
+  it("is an Array that also has `watch`", async () => {
+    for (
+      const body of ["args.outputs.debug.‸", "o = args.outputs.debug\n  o.‸"]
+    ) {
+      const menu = (await tick(body)).complete();
+      assertEquals(
+        ["watch", "watch_fps", "each_slice", "nil?", "push"].filter((l) =>
+          menu.all(l).length !== 1
+        ),
+        [],
+        body,
+      );
+      assertEquals(menu.top(2), ["watch", "watch_fps"]);
+    }
+  });
+
+  it("has hover on its own methods and on Array's", async () => {
+    const title = async (body: string) =>
+      (await tick(body)).hover()?.split("**")[1];
+    assertEquals(
+      await title("args.outputs.debug.‸watch 1"),
+      "args.outputs.debug.watch",
+    );
+    assertEquals(await title("args.outputs.debug.‸reverse"), "Array#reverse");
+  });
+
+  it("`sprites` and the like have no `watch`", async () => {
+    const menu = (await tick("args.outputs.sprites.‸")).complete();
+    assertEquals([menu.has("watch"), menu.has("each_slice")], [false, true]);
+  });
+});
+
+describe("a hash key named like a method of Hash", () => {
+  const tick = (body: string) =>
+    given({ "app/main.rb": `def tick args\n  ${body}\nend\n` });
+  const H = "{ size: 'big', count: 2, hp: 's' }";
+
+  it("the method answers `h.size`", async () => {
+    for (
+      const [body, cls] of [
+        [`args.state.h ||= ${H}\n  args.state.h.size.‸`, "times"],
+        [`args.state.h = ${H}\n  n = args.state.h.size\n  n.‸`, "times"],
+        [`h = ${H}\n  h.size.‸`, "times"],
+        [`args.state.h = ${H}\n  args.state.h.hp.‸`, "upcase"],
+        // An entity reads the field.
+        ["args.state.e.size = 'big'\n  args.state.e.size.‸", "upcase"],
+      ]
+    ) {
+      const menu = (await tick(body)).complete();
+      assertEquals(
+        ["times", "upcase"].filter((l) => menu.has(l)),
+        [cls],
+        body,
+      );
+    }
+  });
+
+  it("is listed once after a dot, as the method, and as a key after `[:`", async () => {
+    for (
+      const [set, on] of [["h =", "h"], ["args.state.h =", "args.state.h"]]
+    ) {
+      const dot = (await tick(`${set} ${H}\n  ${on}.‸`)).complete();
+      for (const name of ["size", "count", "hp"]) {
+        assertEquals(dot.all(name).length, 1, name);
+      }
+      assertEquals([dot.item("size")?.kind, dot.item("hp")?.kind], [2, 5]);
+      const keys = (await tick(`${set} ${H}\n  ${on}[:‸]`)).complete();
+      assertEquals(keys.labels.toSorted(), ["count", "hp", "size"]);
+    }
+  });
+
+  it("what its key holds is not offered on what the method returns", async () => {
+    const menu = (await tick(
+      "args.state.h = { values: { deep: 1 } }\n  args.state.h.values.‸",
+    )).complete();
+    assertEquals([menu.has("deep"), menu.has("each_slice")], [false, true]);
+  });
+});
+
+describe("a Float has no Integer methods", () => {
+  const tick = (body: string) =>
+    given({ "app/main.rb": `def tick args\n  ${body}\nend\n` });
+  /** Whether the menu has `times`. `floor` is always there. */
+  const counts = async (body: string) => {
+    const menu = (await tick(body)).complete();
+    assertEquals(menu.has("floor"), true, body);
+    return menu.has("times");
+  };
+
+  it("where it is certainly one", async () => {
+    for (
+      const body of [
+        "1.5.‸",
+        "x = 1.5\n  x.‸",
+        "x = -1.5\n  x.‸",
+        "x = 1.5 * 2\n  x.‸",
+        "x = 2 * 1.5\n  x.‸",
+        "x = 1.5\n  x += 1\n  x.‸",
+        "x = 3.to_f\n  x.‸",
+        "x = Math.sqrt(4)\n  x.‸",
+        "x = Math::PI\n  x.‸",
+        "[1.5, 2.5].each { |x| x.‸ }",
+        "x = 1.5\n  x = 2.5 if c\n  x.‸",
+      ]
+    ) assertEquals(await counts(body), false, body);
+  });
+
+  it("not where it can be an Integer", async () => {
+    for (
+      const body of [
+        "1.‸",
+        "x = 1\n  x.‸",
+        "x = 3 / 2\n  x.‸",
+        "x = 1.5.floor\n  x.‸",
+        "x = 1.5\n  x = 2 if c\n  x.‸",
+        "x = 2\n  x = 1.5 if c\n  x.‸",
+        "x = c ? 1.5 : 2\n  x.‸",
+        "[1.5, 2].each { |x| x.‸ }",
+        "x = Math.pow(2, 2)\n  x.‸",
+      ]
+    ) assertEquals(await counts(body), true, body);
+  });
+
+  it("nor hover on one", async () => {
+    assertEquals((await tick("x = 1.5\n  x.‸times { }")).hover(), null);
+    const title = (await tick("x = 2\n  x.‸times { }")).hover()?.split("**")[1];
+    assertEquals(title, "Numeric#times");
+  });
+});
+
+describe("a hash that gets the missing keys later", () => {
+  const warns = async (line: string) =>
+    (await given({
+      "app/main.rb":
+        `def tick args\n  p = { x: 1 }\n  ${line}\n  Geometry.distance(p, { x: 1, y: 2 })‸\nend\n`,
+    })).diagnostics().length;
+
+  it("brings no warning about its shape", async () => {
+    assertEquals(await warns(""), 1);
+    for (const line of ["p.y = 2", "p[:y] = 2", "p.update(y: 2)"]) {
+      assertEquals(await warns(line), 0, line);
+    }
+  });
+});
+
+describe("a local that holds a hash, or something unknown", () => {
+  const menuOf = async (body: string) =>
+    (await given({
+      "app/main.rb": `def tick args\n  ${body.replaceAll("\n", "\n  ")}\nend\n`,
+    })).complete();
+  const LOOP = (start: string, on: string) =>
+    `min = ${start}\nfor p in points\n  min = p if p.x < 1\nend\n${on}`;
+
+  it("offers the hash's keys, and no class", async () => {
+    const menu = await menuOf(LOOP("{ x: 1, y: 2 }", "min.‸"));
+    assertEquals(menu.top(2), ["x", "y"]);
+    assertEquals([menu.has("nil?"), menu.has("each_pair")], [true, false]);
+    assertEquals(
+      (await menuOf("h = { x: 1, a: 1 }\nh = { x: 2 } if c\nh = go if d\nh.‸"))
+        .top(2),
+      ["x", "nil?"],
+    );
+  });
+
+  it("not where another value is no hash", async () => {
+    for (
+      const body of [
+        "h = { x: 1 }\nh = 's' if c\nh = go if d\nh.‸",
+        LOOP("compute", "min.‸"),
+        "h = { x: 1 }\nh = go\nh.‸",
+      ]
+    ) assertEquals((await menuOf(body)).has("x"), false, body);
+  });
+});
+
+describe("numbers and lists, by DragonRuby's own methods", () => {
+  const menuOf = async (body: string) =>
+    (await given({ "app/main.rb": `def tick args\n  ${body}\nend\n` }))
+      .complete();
+
+  it("have the class the engine returns", async () => {
+    for (
+      const [body, label] of [
+        ["x = 3.idiv(2)\n  x.‸", "times"],
+        ["x = 3.greater(2)\n  x.‸", "floor"],
+        ["x = 3.lerp(5, 0.1)\n  x.‸", "floor"],
+        ["3.map { |i| i.to_s }.‸", "each_slice"],
+        ["3.map { |i| i.to_s }.first.‸", "upcase"],
+        ["3.times.map { |i| i }.‸", "each_slice"],
+        ["3.times.map { |i| i.‸ }", "times"],
+        ["[1, 2].sum.‸", "times"],
+        ["['a'].sum { |s| s.length }.‸", "times"],
+        ["[1].map_with_index { |x, i| x.to_s }.last.‸", "upcase"],
+        ["l = []\n  l.push_back 's'\n  l.pop_front.‸", "upcase"],
+      ]
+    ) assertEquals((await menuOf(body!)).has(label!), true, body);
+  });
+
+  it("not where it depends on what is not known", async () => {
+    for (
+      const body of ["[go].sum.‸", "[1].sum { |x| go }.‸", "[1].sum(go).‸"]
+    ) {
+      assertEquals((await menuOf(body)).has("floor"), false, body);
+    }
+  });
+
+  it("are listed", async () => {
+    const list = await menuOf("[].‸");
+    for (const name of ["label", "sprite", "pop_back", "map_with_index"]) {
+      assertEquals(list.all(name).length, 1, name);
+    }
+    assertEquals((await menuOf("3.‸")).has("each"), true);
+  });
+});
+
+describe("an `attr` reader", () => {
+  const menuOf = async (body: string, rest = "") =>
+    (await given({
+      "app/main.rb":
+        `class Foo\n  def foo; end\nend\nclass Pl\n  attr_accessor :hp, :foo, :list\n  attr_reader :none\n  def initialize\n    @hp = 10\n    @foo = Foo.new\n    @list = [Foo.new]\n    @none = nil\n  end\n${rest}end\nclass Kid < Pl; end\ndef tick args\n  pl = Pl.new\n  ${body}\nend\n`,
+    })).complete();
+
+  it("returns what its variable holds", async () => {
+    for (
+      const [body, label] of [
+        ["pl.hp.‸", "times"],
+        ["n = pl.hp\n  n.‸", "times"],
+        ["pl.foo.‸", "foo"],
+        ["Kid.new.foo.‸", "foo"],
+        ["pl.list.each { |f| f.‸ }", "foo"],
+        ["args.state.pl = Pl.new\n  args.state.pl.hp.‸", "times"],
+        ["(pl.hp + 1).‸", "times"],
+      ]
+    ) assertEquals((await menuOf(body!)).has(label!), true, body);
+  });
+
+  it("nothing where that is not certain", async () => {
+    for (
+      const [body, rest] of [
+        ["pl.hp = 's'\n  pl.hp.‸"],
+        ["pl.none.‸"],
+        ["pl.hp.‸", "  def hp; go; end\n"],
+        ["pl.hp.‸", "  def hurt; @hp = go; end\n"],
+        // `go` can be anything that has an `hp`.
+        ["go.hp.‸"],
+      ]
+    ) {
+      const menu = await menuOf(body!, rest);
+      assertEquals([menu.has("times"), menu.has("nil?")], [false, true], body);
+    }
+  });
+});
+
+describe("`it`, the argument of a block without parameters", () => {
+  const typed = async (body: string) =>
+    (await given({ "app/main.rb": `def tick args\n  ${body}\nend\n` }))
+      .complete().has("times");
+
+  it("is what the block is given", async () => {
+    for (
+      const body of [
+        "[1].each { it.‸ }",
+        "[1].each do\n    it.‸\n  end",
+        "[[1]].each { it.each { it.‸ } }",
+        "[1].each_with_index { it.‸ }",
+        "[1].map { it + 1 }.first.‸",
+      ]
+    ) assertEquals(await typed(body), true, body);
+  });
+
+  it("not where it is something else", async () => {
+    for (
+      const body of [
+        "it.‸",
+        "[1].each { |x| it.‸ }",
+        "it = 's'\n  [1].each { it.‸ }",
+        "go { it.‸ }",
+        "['s'].each { it.‸ }",
+      ]
+    ) assertEquals(await typed(body), false, body);
+  });
+});
+
+describe("an instance of a class with `attr_gtk`", () => {
+  it("has its readers after a dot", async () => {
+    const menuOf = async (body: string) =>
+      (await given({
+        "app/main.rb":
+          `class Game\n  attr_gtk\n  def outputs; 1; end\nend\nclass Foo; end\ndef tick args\n  ${body}.‸\nend\n`,
+      })).complete();
+    const menu = await menuOf("Game.new");
+    assertEquals(menu.item("args")?.detail, "args");
+    assertEquals(menu.item("state")?.detail, "args.state");
+    assertEquals(menu.all("outputs").length, 1);
+    assertEquals(menu.item("outputs")?.detail === "args.outputs", false);
+    assertEquals((await menuOf("Foo.new")).has("state"), false);
+  });
 });

@@ -62,7 +62,7 @@ const ATTR_DR_METHODS: Record<string, string> = {
 };
 
 // The engine's globals (`docs/oss/dragon/runtime.rb` and `args.rb`).
-const GLOBALS: Record<string, string> = {
+export const GLOBALS: Record<string, string> = {
   $args: "args",
   $gtk: "args.gtk",
   $state: "args.state",
@@ -229,9 +229,8 @@ export const attrGtkMethods = (
   ctx: Project,
   node: Node,
 ): [name: string, reads: string][] => {
-  if (selfKind(node) !== "instance") return [];
-  return hasAttrGtk(ctx, ctx.resolver.enclosingNamespace(node))
-    ? Object.entries({ ...ATTR_DR_READERS, ...ATTR_DR_METHODS })
+  return selfKind(node) === "instance"
+    ? attrGtkOf(ctx, ctx.resolver.enclosingNamespace(node))
     : [];
 };
 
@@ -251,10 +250,20 @@ const linkedTo = (bare: Node): Node | null => {
   return unwrapParens(on)?.type === "self" ? null : on;
 };
 
+/** The same for an instance of the class `ns`. */
+export const attrGtkOf = (
+  ctx: Project,
+  ns: string,
+): [name: string, reads: string][] =>
+  hasAttrGtk(ctx, ns)
+    ? Object.entries({ ...ATTR_DR_READERS, ...ATTR_DR_METHODS })
+    : [];
+
 /** The dotted path `receiver` is, from the engine's roots, whether or not the
  * engine documents it (`args.state.player`), or null.
  *
- * Roots: `args` (`isEngineParam`), `@args`, `self.args`, the globals (`$gtk` is
+ * Roots: `args` (`isEngineParam`), `@args` unless it is assigned something
+ * else, `self.args`, the globals (`$gtk` is
  * `args.gtk`), `$gtk.args`, `game.args` unless the project writes a `def args`,
  * a constant `isEngine` accepts, and in a
  * class with `attr_gtk` the bare readers (`outputs`, `inputs`, `gtk`, …).
@@ -325,7 +334,16 @@ export const chainPath = (
       case "global_variable":
         return GLOBALS[bare.text] ?? null;
       case "instance_variable":
-        return bare.text === "@args" ? "args" : null;
+        // What the name means, unless a write says it is something else.
+        return bare.text === "@args" &&
+            ctx.resolver.ivarValues(at, bare).every(({ uri, value }) =>
+              value.type === "nil" || follow(value, uri) === "args" ||
+              !literalCoreClass(value) &&
+                !(value.type === "identifier" &&
+                  ctx.resolver.isLocal(uri, value))
+            )
+          ? "args"
+          : null;
       case "identifier": {
         const reader = attrGtkReader(ctx, at, bare, bare.text);
         if (reader) return reader;

@@ -2,6 +2,7 @@ import {
   ADDS_ELEMENTS,
   ADDS_LISTS,
   ARRAY_CLASS_YIELDS,
+  CORE_BASELINE,
   CORE_CONSTANTS,
   coreReturn,
   ELEMENT_AT,
@@ -14,8 +15,10 @@ import {
   NUMBER_YIELDS,
   NUMBER_YIELDS_INDEXED,
   NUMERIC_CONSTANTS,
+  OBJECT_METHODS,
   ONE_ELEMENT,
   REPLACES_ELEMENTS,
+  returnsFloat,
   SAME_OBJECT,
   TO_STRING,
   YIELDS_ELEMENT,
@@ -48,6 +51,8 @@ export type TypeGuess = {
   /** Two or more resolved arms. `class` is the first. */
   classes?: string[];
   source: "literal" | "new" | "ivar" | "return" | "yard" | "computed" | "field";
+  /** A "Numeric" that is certainly a Float. An Integer is not told apart. */
+  float?: true;
   /** A variable whose class a tag declared (`isDeclared`). */
   declared?: true;
   keys?: string[];
@@ -144,6 +149,13 @@ const EXTRA_LITERAL: Record<string, string> = {
   heredoc_beginning: "String",
 };
 
+/** What `h.x` calls even when the hash `h` has a key `x`: DragonRuby reads the
+ * key only where there is no such method. */
+export const HASH_METHODS: ReadonlySet<string> = new Set([
+  ...CORE_BASELINE.Hash!,
+  ...OBJECT_METHODS,
+]);
+
 const nodeClass = (n: Node): string | null =>
   LITERAL_CLASS[n.type] ?? EXTRA_LITERAL[n.type] ?? null;
 
@@ -164,6 +176,17 @@ const EITHER_SIDE = new Set(["||", "&&", "or", "and"]);
 
 const sameGuess = (a: TypeGuess, b: TypeGuess): boolean =>
   (a.classes ?? [a.class]).join() === (b.classes ?? [b.class]).join();
+
+/** `guess`, which others of its class stand beside: a Float only where they
+ * all are. */
+const beside = (
+  guess: TypeGuess,
+  others: readonly (TypeGuess | null | undefined)[],
+): TypeGuess => {
+  if (!guess.float || others.every((o) => o?.float)) return guess;
+  const { float: _, ...number } = guess;
+  return number;
+};
 
 /** The class is what a tag says (`@param e [Entity]`), not what was built: the
  * value may be of a subclass. */
@@ -202,7 +225,7 @@ const mergeElements = (
   if (!sameGuess(a, b)) return null;
   const keys = [...new Set([...a.keys ?? [], ...b.keys ?? []])];
   return {
-    ...a,
+    ...beside(a, [b]),
     ...(keys.length > 0 ? { keys } : {}),
     ...(a.class === "Array"
       ? holding(a, mergeElements(a.element, b.element))
@@ -345,6 +368,8 @@ const isEither = (write: Node): boolean =>
 const MAX_OPEN = 150;
 /** With more writes of one local than this, each is typed before the next. */
 const MAX_CHAIN = 40;
+/** With more than this being typed, what a local needs is typed before it. */
+const DEEP = 60;
 /** An Enumerator is only a link in a chain: what it answers is not in the core
  * tables. */
 const answersKnown = (guess: TypeGuess | null): boolean =>
@@ -422,6 +447,10 @@ const ENGINE_CONSTANTS: Record<string, string> = {
   Grid: "args.grid",
 };
 
+/** After a class's name, what runs its code: its instances, itself for
+ * `def self.x`, itself for the class body. */
+const SIDES = ["#", ".", "::"];
+
 export type SelfKind = "instance" | "singleton" | "skip";
 
 /** Whether `self` at this node is the instance or the class. Mirrors the
@@ -471,6 +500,11 @@ export const selfKind = (selfNode: Node): SelfKind => {
   }
   return kind;
 };
+
+/** Methods without a `!` that change the hash they are called on. */
+const CHANGES_HASH = new Set(
+  "store update replace delete delete_if keep_if clear shift".split(" "),
+);
 
 /** Nodes whose identifier names a method and does not call it. */
 export const NAMES_METHOD = new Set([
@@ -639,6 +673,9 @@ const paramPlace = (
   const params = parametersOf(block)?.namedChildren.filter((p) =>
     p && p.type !== "comment"
   );
+  if (!params && name === "it") {
+    return itNode(block) ? { place: 0, of: 1, inner: false } : null;
+  }
   if (!params) {
     const numbered = NUMBERED_PARAM.test(name)
       ? [9, 8, 7, 6, 5, 4, 3, 2, 1].find((n) => numberedNode(block, `_${n}`))
@@ -665,6 +702,7 @@ const paramPlace = (
 
 /** `_1`..`_9` written directly in this block, not in a nested block or lambda. */
 const numberedNode = (block: Node, name: string): Node | null => {
+  if (name === "it") return itNode(block);
   if (!NUMBERED_PARAM.test(name)) return null;
   let found: Node | null = null;
   const scan = (n: Node) => {
@@ -675,6 +713,40 @@ const numberedNode = (block: Node, name: string): Node | null => {
   };
   walk(block, scan);
   return found;
+};
+
+/** `it` written directly in this block, where that is what the block is given:
+ * the block has no parameters, and the method no local `it`. */
+const itNode = (block: Node): Node | null => {
+  if (
+    parametersOf(block) || (block.parent && parametersOf(block.parent))
+  ) return null;
+  let found: Node | null = null;
+  walk(block, (n) => {
+    if (found || (n !== block && (isBlockNode(n) || n.type === "lambda"))) {
+      return false;
+    }
+    // `it "works" do` is a call.
+    if (
+      n.type === "identifier" && n.text === "it" &&
+      n.parent?.childForFieldName("method")?.id !== n.id
+    ) found = n;
+  });
+  if (!found) return null;
+  let top: Node = block;
+  while (top.parent && !isBroadScope(top) && !top.type.endsWith("method")) {
+    top = top.parent;
+  }
+  let isLocal = (top.type.endsWith("method") && parametersOf(top)?.namedChildren
+    .some((p) =>
+      p && paramIdents(p).concat(p).some((id) => id.text === "it")
+    )) ??
+    false;
+  walk(top, (n) => {
+    if (isLocal || hidesInnerScope(top, n)) return false;
+    isLocal = !!localWrite(n, "it");
+  });
+  return isLocal ? null : found;
 };
 
 const lambdaBinds = (lambda: Node, name: string): boolean => {
@@ -786,11 +858,15 @@ const additionTo = (
     : null;
 };
 
+/** `name[:x] = 1` or `name.x = 1`. */
 const elementMutates = (n: Node, name: string): boolean => {
   if (!isAssignNode(n)) return false;
   const left = n.childForFieldName("left");
-  if (left?.type !== "element_reference") return false;
-  const obj = left.childForFieldName("object") ?? left.namedChild(0);
+  const obj = left?.type === "element_reference"
+    ? left.childForFieldName("object") ?? left.namedChild(0)
+    : left?.type === "call"
+    ? left.childForFieldName("receiver")
+    : null;
   return obj?.type === "identifier" && obj.text === name;
 };
 
@@ -1217,6 +1293,12 @@ export class Resolver implements ConstResolver {
     const scan = (n: Node) => {
       if (hidesInnerScope(scope, n)) return false;
       for (const id of writtenLocals(n)) {
+        // Ruby has a local from where it is first written, read top to bottom.
+        if (
+          id.startPosition.row > pos.line ||
+          (id.startPosition.row === pos.line &&
+            id.startPosition.column > pos.character)
+        ) continue;
         if (!this.#hiddenBinding(n, id.text, scope, node)) names.add(id.text);
       }
     };
@@ -1315,6 +1397,25 @@ export class Resolver implements ConstResolver {
           n.endPosition.column >= pos.character;
         if (typing) continue;
         if (visible.has(this.enclosingNamespace(n))) names.add(n.text);
+      }
+    }
+    return [...names];
+  }
+
+  /** Each global variable (`$score`) the project names, but not the one being
+   * typed at `pos`. */
+  globalsInProject(uri: string, pos: Pos): string[] {
+    const names = new Set<string>();
+    for (const at of this.#ws.fileUris()) {
+      if (!this.#ws.fileText(at)?.includes("$")) continue;
+      for (
+        const n of this.#ws.fileTree(at)?.rootNode
+          .descendantsOfType("global_variable") ?? []
+      ) {
+        const typing = at === uri && n?.startPosition.row === pos.line &&
+          n.startPosition.column <= pos.character &&
+          n.endPosition.column >= pos.character;
+        if (n && !typing && /^\$\w/.test(n.text)) names.add(n.text);
       }
     }
     return [...names];
@@ -1998,13 +2099,19 @@ export class Resolver implements ConstResolver {
     if (!target) return null;
     if ("name" in target) {
       return !target.defined && NUMERIC_CONSTANTS.has(target.name)
-        ? { class: "Numeric", source: "computed" }
+        ? {
+          class: "Numeric",
+          source: "computed",
+          ...(target.name === "Float::DIG" ? {} : { float: true }),
+        }
         : null;
     }
     const guesses = target.writes.map((w) => this.#typeWrite(w));
     const first = guesses[0];
     if (!first || guesses.some((g) => !g || !sameGuess(g, first))) return null;
-    return guesses.length === 1 ? first : { ...first, keys: undefined };
+    return guesses.length === 1
+      ? first
+      : { ...beside(first, guesses), keys: undefined };
   }
 
   /** `node` as a path from `args.state` (`args.state.player.x`), or null. */
@@ -2025,6 +2132,21 @@ export class Resolver implements ConstResolver {
   }
   #paths = new Map<string, string | null>();
   #pathsGeneration = -1;
+
+  /** `statePath`, where that reads what is stored: `args.state.h.size` of a
+   * hash is its size, whatever its key `:size` holds. */
+  fieldPath(uri: string, node: Node): string | null {
+    const path = this.statePath(uri, node);
+    return path && this.#isHashMethod(path) ? null : path;
+  }
+
+  /** The last name of `path` is a method of the hash stored before it. An
+   * entity of `args.state` gives the field instead. */
+  #isHashMethod(path: string): boolean {
+    const at = path.lastIndexOf(".");
+    return HASH_METHODS.has(path.slice(at + 1)) &&
+      this.#typeField(path.slice(0, at))?.class === "Hash";
+  }
 
   /** `node` as a path from `args` or `Kernel`: `Grid.w` is `args.grid.w`. */
   #enginePath(uri: string, node: Node): string | null {
@@ -2050,6 +2172,9 @@ export class Resolver implements ConstResolver {
   };
   /** Every write to an instance or class variable, by its name. */
   #stored = new Map<string, FieldWrite[]>();
+  /** Every `on.name = value` and `on.name << value` that is not on `args.state`
+   * itself, by `name`: where that is an `attr_accessor`, it is `@name`. */
+  #sent = new Map<string, { on: Node; write?: FieldWrite; to?: AddedTo }[]>();
 
   #fieldIndex = new Map<string, Map<string, FieldPlace>>();
   #fieldGeneration = -1;
@@ -2159,9 +2284,23 @@ export class Resolver implements ConstResolver {
       variables: new Map(),
     };
     const stored = this.#stored = new Map<string, FieldWrite[]>();
+    const sent = this.#sent = new Map();
+    const send = (name: string, found: ReturnType<typeof sent.get>) => {
+      const known = sent.get(name) ?? [];
+      sent.set(name, known);
+      known.push(found);
+    };
     const uris = new Set(this.#ws.fileUris());
     for (const uri of this.#sites.keys()) {
       if (!uris.has(uri)) this.#sites.delete(uri);
+    }
+    // First: what `@args` is decides which paths are the engine's.
+    for (const uri of uris) {
+      for (const [name, writes] of this.#sitesOf(uri)?.stored ?? []) {
+        const known = stored.get(name) ?? [];
+        stored.set(name, known);
+        known.push(...writes);
+      }
     }
     for (const uri of uris) {
       const sites = this.#sitesOf(uri);
@@ -2174,21 +2313,28 @@ export class Resolver implements ConstResolver {
           continue;
         }
         const path = this.statePath(uri, on);
+        const read = on.type === "identifier"
+          ? on
+          : on.type === "call" && !on.childForFieldName("arguments") &&
+              !on.childForFieldName("block")
+          ? on.childForFieldName("method")
+          : null;
+        if (path !== "args.state" && read) {
+          send(read.text, { on, to: { on, added } });
+        }
         if (!path || path === "args.state") continue;
         const known = additions.fields.get(path) ?? [];
         additions.fields.set(path, known);
         known.push(...added);
-      }
-      for (const [name, writes] of sites.stored) {
-        const known = stored.get(name) ?? [];
-        stored.set(name, known);
-        known.push(...writes);
       }
       for (const { target, at, write } of sites.fields) {
         const path = this.statePath(uri, at.on);
         // `args.state[:x]` is not a field of the entity.
         const isState = !path && target.type === "call" &&
           this.statePath(uri, target) === "args.state";
+        if (path !== "args.state" && !isState && !at.index) {
+          send(at.field, { on: at.on, write });
+        }
         if (!isState && (!path || (at.index && path === "args.state"))) {
           continue;
         }
@@ -2325,7 +2471,7 @@ export class Resolver implements ConstResolver {
     const keys = base.keys?.filter((k) =>
       held.every((g) => g!.keys?.includes(k))
     );
-    const { keys: _, ...one } = base;
+    const { keys: _, ...one } = beside(base, held);
     const whole = keys?.length ? { ...one, keys } : one;
     if (base.class !== "Array") return whole;
     let element = held.map((g) => g!.element).reduce(mergeElements);
@@ -2451,6 +2597,7 @@ export class Resolver implements ConstResolver {
       return {
         class: core,
         source: "literal",
+        ...(node.type === "float" ? { float: true } : {}),
         ...(keys.length ? { keys } : {}),
         ...(node.type === "string_array" ? { element: STRING } : {}),
         ...(node.type === "symbol_array"
@@ -2466,7 +2613,7 @@ export class Resolver implements ConstResolver {
       const left = a && this.#typeValue(uri, a);
       const right = left && b && this.#typeValue(uri, b);
       return left && right && sameGuess(left, right)
-        ? { ...left, keys: undefined }
+        ? { ...beside(left, [right]), keys: undefined }
         : null;
     };
     switch (node.type) {
@@ -2600,6 +2747,7 @@ export class Resolver implements ConstResolver {
     if (parent === "args.state") return { guess: field };
     const on = this.#typeField(parent);
     if (on && !CORE_CLASSES.has(on.class)) return null;
+    if (this.#isHashMethod(path)) return null;
     const written = this.#fields().get(parent)?.has(
       path.slice(parent.length + 1),
     );
@@ -2637,7 +2785,7 @@ export class Resolver implements ConstResolver {
       const cls = target.name === "Math"
         ? coreReturn("Math", name, call)
         : null;
-      return cls ? { class: cls, source: "computed" } : null;
+      return cls ? this.#computed("Math", name, cls, call) : null;
     }
     return this.#returned(on, name, call);
   }
@@ -2648,7 +2796,7 @@ export class Resolver implements ConstResolver {
     const core = CORE_CLASSES.has(on.class) || on.class === "Enumerator";
     for (const owner of core ? coreOwners(on.class) : [on.class]) {
       const own = this.nearestMethod(owner, name);
-      if (own) return this.#guessReturn(own);
+      if (own) return this.#guessReturn(own) ?? this.#typeReader(own, on.class);
     }
     if (SAME_OBJECT.has(name) && (name !== "tap" || call.block)) return on;
     const cls = TO_STRING.has(name)
@@ -2656,12 +2804,23 @@ export class Resolver implements ConstResolver {
       : core
       ? coreReturn(on.class, name, call)
       : null;
+    if (on.class === "Array" && name === "sum" && call.args === 0) {
+      const one = call.block ? this.#blockValue(call) : on.element;
+      return one?.class === "Numeric"
+        ? { ...NUMBER, ...(one.float ? { float: true } : {}) }
+        : null;
+    }
     if (on.class === "Array" || on.class === "Range") {
       const one = this.#oneElement(on, name, call);
       if (one) return one.guess;
     }
     if (!cls) return null;
-    const guess: TypeGuess = { class: cls, source: "computed" };
+    // `("a".."c").size` is nil.
+    if (
+      on.class === "Range" && name === "size" &&
+      on.element?.class !== "Numeric"
+    ) return null;
+    const guess = this.#computed(on.class, name, cls, call, on.float);
     if (cls === "Array") return holding(guess, this.#listed(on, name, call));
     if (cls === "Enumerator") {
       guess.yields = this.#yieldedBy(on, name, call) ?? undefined;
@@ -2906,7 +3065,25 @@ export class Resolver implements ConstResolver {
         : null;
     }
     const cls = coreReturn("Kernel", name, call);
-    return cls ? { class: cls, source: "computed" } : null;
+    return cls ? this.#computed("Kernel", name, cls, call) : null;
+  }
+
+  /** The `cls` that `owner#name` returns, on a Float when `float`. */
+  #computed(
+    owner: string,
+    name: string,
+    cls: string,
+    call: CallShape,
+    float = false,
+  ): TypeGuess {
+    const guess: TypeGuess = { class: cls, source: "computed" };
+    if (cls !== "Numeric") return guess;
+    const [by] = call.from?.args ?? [];
+    const given = !float && owner === "Numeric" && !!by &&
+      !!this.#typeValue(call.from!.uri, by)?.float;
+    return returnsFloat(owner, name, float, given)
+      ? { ...guess, float: true }
+      : guess;
   }
 
   /** One explicit hop of receiver typing (§3.2). Returns a core class or a
@@ -2983,7 +3160,7 @@ export class Resolver implements ConstResolver {
         const m = n.childForFieldName("method")?.text ?? "";
         if (
           recv?.type === "identifier" && recv.text === name &&
-          (m.endsWith("!") || m === "store")
+          (m.endsWith("!") || CHANGES_HASH.has(m))
         ) {
           mutated = true;
         }
@@ -3037,6 +3214,24 @@ export class Resolver implements ConstResolver {
     return read(reach) ? { values, param } : null;
   }
 
+  /** The keys of the hashes the local `receiver` can hold, where what else it
+   * can hold is not known: `min = { x: 0 }`, then `min = p` in a loop. Those
+   * every such hash has. Empty when one of its values is no hash. */
+  possibleKeys(uri: string, receiver: Node): string[] {
+    const scope = receiver.type === "identifier"
+      ? localScope(receiver, receiver.text)
+      : null;
+    if (!scope) return [];
+    const { flow, reach, isParam } = this.#reaching(uri, scope, receiver);
+    const local = { uri, scope, name: receiver, flow, isParam };
+    const guesses = reach.writes.map((w) => this.#typeLocalWrite(local, w))
+      .filter((g) => g && g.class !== "NilClass");
+    if (guesses.some((g) => g!.class !== "Hash")) return [];
+    return (guesses[0]?.keys ?? []).filter((key) =>
+      guesses.every((g) => g!.keys?.includes(key))
+    );
+  }
+
   /** Whether `name` is a local of the scope it is in. */
   isLocal(uri: string, name: Node): boolean {
     const scope = localScope(name, name.text);
@@ -3071,6 +3266,7 @@ export class Resolver implements ConstResolver {
   #flowOf(uri: string, scope: Node): ScopeFlow {
     if (this.#flowGeneration !== this.#ws.generation) {
       this.#flows.clear();
+      this.#needed.clear();
       this.#flowGeneration = this.#ws.generation;
     }
     const key = `${uri}:${scope.id}`;
@@ -3117,12 +3313,45 @@ export class Resolver implements ConstResolver {
         this.#typeLocalWrite(local, write);
       }
     }
+    if (this.#assumed.size > DEEP) this.#typeNeeded(uri, name, scope);
     const guess = this.#held(local, reach);
     return {
       guess: guess?.class === "Array"
         ? this.#withAdded(uri, scope, name, guess)
         : guess,
     };
+  }
+
+  /** Writes `#typeNeeded` has been at, until the next edit. */
+  #needed = new Set<Node>();
+
+  /** Types the locals that `name` is worked out from, each after those it needs
+   * itself: `b = a.sort`, `c = b.uniq`, … goes as deep as it is long. */
+  #typeNeeded(uri: string, name: Node, scope: Node): void {
+    /** Each write, and then, `ready`, again when all it needs are typed. */
+    const pending: { name: Node; scope: Node; write: Node; ready: boolean }[] =
+      [];
+    const add = (name: Node, scope: Node) => {
+      for (const write of this.#reaching(uri, scope, name).reach.writes) {
+        if (this.#needed.has(write)) continue;
+        this.#needed.add(write);
+        pending.push({ name, scope, write, ready: false });
+      }
+    };
+    add(name, scope);
+    for (let at = pending.pop(); at; at = pending.pop()) {
+      if (at.ready) {
+        const { flow, isParam } = this.#reaching(uri, at.scope, at.name);
+        this.#typeLocalWrite({ uri, ...at, flow, isParam }, at.write);
+        continue;
+      }
+      pending.push({ ...at, ready: true });
+      const value = at.write.childForFieldName("right");
+      for (const id of value?.descendantsOfType("identifier") ?? []) {
+        const scope = id && localScope(id, id.text);
+        if (scope) add(id, scope);
+      }
+    }
   }
 
   /** What `local` holds where `reach` says what it was last given. */
@@ -3309,56 +3538,146 @@ export class Resolver implements ConstResolver {
   // assignment -> null. Nested class and module bodies are a different
   // object. With no enclosing class (a top-level `def tick`, or a class a
   // dangling dot collapsed into an ERROR node) the writes are read from the
-  // whole file, outside any class body.
-  // An ivar written only in an included module types the including class.
-  // A cvar written only on a superclass types the subclass.
+  // whole file, outside any class body. In a class they are those of all the
+  // code that runs on the same objects (`#sharing`).
   #typeIvar(uri: string, receiver: Node): TypeGuess | null {
-    const cls = enclosingClass(receiver);
-    if (!cls) {
+    const { owner, isSame, shared } = this.#variable(uri, receiver);
+    return this.#agreeIvar(uri, receiver, owner, isSame, shared);
+  }
+
+  /** Which variable `receiver` is: `owner` tells it from others of the name,
+   * `isSame` whether another node is the same one, and `shared` is the code
+   * that has it, where that is a class's. */
+  #variable(uri: string, receiver: Node): {
+    owner: string;
+    isSame: (uri: string, variable: Node) => boolean;
+    shared: ReadonlySet<string> | null;
+  } {
+    if (!enclosingClass(receiver)) {
       // No class: the ivar belongs to the top-level object (`def tick args`
       // in main.rb), or its class collapsed. Either way every write in this
       // file outside a class body is a write to it, so the scope is the
       // whole file, not the `if` or block the receiver sits in.
-      return this.#agreeIvar(
-        uri,
-        receiver,
-        uri,
-        (at, on) => at === uri && !enclosingClass(on),
-      );
+      return {
+        owner: uri,
+        isSame: (at, on) => at === uri && !enclosingClass(on),
+        shared: null,
+      };
     }
-    const ns = this.enclosingNamespace(receiver);
-    const visible = new Set(
-      receiver.type === "class_variable"
-        ? this.#classChain(ns)
-        : this.ancestors(ns),
-    );
-    return this.#agreeIvar(
-      uri,
-      receiver,
-      `class ${ns}`,
-      (_, on) => visible.has(this.#ownerOf(on)),
+    const owner = this.#ownerOf(receiver);
+    const shared = this.#sharing(owner);
+    return {
+      owner: `in ${owner}`,
+      isSame: (_, on) => this.#isIn(shared, on),
+      shared: receiver.type === "instance_variable" ? shared : null,
+    };
+  }
+
+  /** The values the project assigns the instance variable at `receiver`, where
+   * each can be read. */
+  ivarValues(uri: string, receiver: Node): { uri: string; value: Node }[] {
+    this.#fields();
+    const { isSame } = this.#variable(uri, receiver);
+    return (this.#stored.get(receiver.text) ?? []).flatMap((w) =>
+      w.value && isSame(w.uri, w.name) ? [{ uri: w.uri, value: w.value }] : []
     );
   }
 
   #owners = new WeakMap<Node, string>();
 
-  /** The class around a variable of the index, whose nodes last. */
+  /** What `self` is where the variable, a node of the index, is: the class and
+   * a side of `SIDES`. `?` where the side is not known. All of a class's code
+   * shares its `@@x`. */
   #ownerOf(variable: Node): string {
     let owner = this.#owners.get(variable);
     if (owner === undefined) {
-      owner = this.enclosingNamespace(variable);
+      const side = variable.type === "class_variable" ? "instance" : sideAt(
+        variable,
+      );
+      owner = this.enclosingNamespace(variable) + (
+        variable.type === "class_variable"
+          ? "@@"
+          : side === "skip"
+          ? "?"
+          : side === "instance"
+          ? "#"
+          : enclosingMethod(variable)
+          ? "."
+          : "::"
+      );
       this.#owners.set(variable, owner);
     }
     return owner;
   }
 
+  /** Whether the code `variable` is in can be one of `shared`. */
+  #isIn(shared: ReadonlySet<string>, variable: Node): boolean {
+    const at = this.#ownerOf(variable);
+    return at.endsWith("?")
+      ? SIDES.some((side) => shared.has(at.slice(0, -1) + side))
+      : shared.has(at);
+  }
+
+  /** For each object there can be, the code that runs with it as `self`. */
+  #selves: Set<string>[] = [];
+  #shared = new Map<string, Set<string>>();
+  #selvesGeneration = -1;
+
+  /** The places whose `@x` can be the `@x` at `owner`: a method shares it with
+   * the methods of the superclass, the subclasses and the modules mixed in to
+   * either. An instance and its class are two objects, and so are a class and
+   * its subclass. */
+  #sharing(owner: string): Set<string> {
+    if (this.#selvesGeneration !== this.#ws.generation) {
+      this.#selvesGeneration = this.#ws.generation;
+      this.#shared.clear();
+      this.#selves = [];
+      this.#ensureMethodIndex();
+      const memo = new Map<string, string[]>();
+      for (const [ns, def] of this.namespaceIndex()) {
+        const chain = this.#classChain(ns);
+        const itself = this.#singletonAncestors(ns).map((a) =>
+          a.ns + (a.singleton ? "." : "#")
+        );
+        // `module_function :go` copies `go` to the module.
+        if (
+          def.kind === "module" &&
+          this.#methodsByContainer.get(ns)?.some((m, _, all) =>
+            m.singleton &&
+            all.some((o) => !o.singleton && o.range === m.range)
+          )
+        ) itself.push(`${ns}#`);
+        this.#selves.push(
+          new Set(this.#ancestors(ns, memo, new Set()).map((a) => `${a}#`)),
+          new Set([...itself, `${ns}::`]),
+          new Set(chain.map((a) => `${a}@@`)),
+        );
+      }
+    }
+    let shared = this.#shared.get(owner);
+    if (!shared) {
+      const ns = owner.replace(/(#|\.|::|@@|\?)$/, "");
+      const at = owner.endsWith("?") ? SIDES.map((side) => ns + side) : [owner];
+      shared = new Set(at);
+      for (const self of this.#selves) {
+        if (at.some((a) => self.has(a))) {
+          for (const a of self) shared.add(a);
+        }
+      }
+      this.#shared.set(owner, shared);
+    }
+    return shared;
+  }
+
   /** The class of the variable, from the writes that `isSame` says are to it.
-   * `owner` tells it from others of the name. */
+   * `owner` tells it from others of the name, and `shared` is the code that has
+   * it, where methods of others can write it (`#written`). */
   #agreeIvar(
     uri: string,
     receiver: Node,
     owner: string,
     isSame: (uri: string, variable: Node) => boolean,
+    shared: ReadonlySet<string> | null,
   ): TypeGuess | null {
     const name = receiver.text;
     this.#fields();
@@ -3381,16 +3700,136 @@ export class Resolver implements ConstResolver {
         : { class: "", source: "yard" };
     }
     const key = `stored:${owner}:${name}`;
-    const guess = this.#agreed(key, () => ({
-      values: assigned.filter((site) => {
-        const own = tagOf(site);
-        return !own || (own.name && own.name !== name);
-      }).map((site) => () => this.#typeFieldWrite(key, site)),
-      added: (this.#additions.variables.get(name) ?? [])
-        .filter(({ at, added }) => isSame(added[0]?.uri ?? "", at))
-        .flatMap(({ added }) => added),
-    }));
+    const guess = this.#agreed(key, () => {
+      const sent = shared ? this.#sentIn(name.slice(1), shared) : null;
+      return {
+        values: [...assigned, ...sent?.writes ?? []].filter((site) => {
+          const own = tagOf(site);
+          return !own || (own.name && own.name !== name);
+        }).map((site) => () => this.#typeFieldWrite(key, site)),
+        added: [
+          ...(this.#additions.variables.get(name) ?? [])
+            .filter(({ at, added }) => isSame(added[0]?.uri ?? "", at))
+            .flatMap(({ added }) => added),
+          ...sent?.added ?? [],
+        ],
+      };
+    });
     return guess && held(guess, "ivar");
+  }
+
+  /** What `attr_reader :hp` on an instance of `cls` returns: what `@hp` holds,
+   * when `def` was made by one. */
+  #typeReader(def: Def, cls: string): TypeGuess | null {
+    const name = def.name ?? "";
+    if (def.singleton || name.endsWith("=") || !this.#isAttr(def)) return null;
+    const shared = this.#sharing(`${cls}#`);
+    // The first write stands in for a place where `@hp` is read.
+    this.#fields();
+    const at = this.#stored.get(`@${name}`)?.find((w) =>
+      this.#isIn(shared, w.name)
+    );
+    return at
+      ? notNil(
+        this.#agreeIvar(
+          at.uri,
+          at.name,
+          `in ${cls}#`,
+          (_, on) => this.#isIn(shared, on),
+          shared,
+        ),
+      )
+      : null;
+  }
+
+  /** What is put in `@name` through its `attr_accessor`: `player.name = 1`,
+   * `self.name = 1` and `player.names << 1`. `shared` is the code that has the
+   * variable. Where `player` does not type it can be one of these objects, so
+   * that counts when its value has a class. */
+  #sentIn(
+    name: string,
+    shared: ReadonlySet<string>,
+  ): { writes: FieldWrite[]; added: Addition[] } {
+    const out = { writes: [] as FieldWrite[], added: [] as Addition[] };
+    const has = (method: string) =>
+      (this.#ws.defs.get(method) ?? []).some((d) =>
+        d.kind === "method" && this.#isAttr(d) &&
+        shared.has((d.container ?? "") + (d.singleton ? "." : "#"))
+      );
+    const writes = has(`${name}=`);
+    const reads = has(name);
+    if (!writes && !reads) return out;
+    for (const { on, write, to } of this.#sent.get(name) ?? []) {
+      if (!(write ? writes : reads)) continue;
+      const uri = write?.uri ?? to!.added[0]?.uri;
+      // `names << 1` in the class itself.
+      const recv = on.type === "call" && to
+        ? on.childForFieldName("receiver")
+        : write
+        ? on
+        : null;
+      if (!uri) continue;
+      const method = write ? `${name}=` : name;
+      const reaches = this.#reaches(uri, recv, on, method, shared);
+      if (reaches === false) continue;
+      if (write) {
+        if (reaches || this.#typeWrite(write)) out.writes.push(write);
+      } else {
+        out.added.push(
+          ...to!.added.filter(({ value }) =>
+            reaches || (value && this.#typeValue(uri, value))
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
+  /** Whether `recv.method` runs an `attr_accessor`'s method on one of the
+   * objects that run the code `shared`. `recv` is null for a bare name, at
+   * `node`. Null when that is not known. */
+  #reaches(
+    uri: string,
+    recv: Node | null,
+    node: Node,
+    method: string,
+    shared: ReadonlySet<string>,
+  ): boolean | null {
+    let on: { cls: string; singleton: boolean } | null;
+    if (!recv || unwrapParens(recv)?.type === "self") {
+      if (!recv && this.isLocal(uri, node)) return false;
+      const side = sideAt(node);
+      if (side === "skip") return false;
+      on = {
+        cls: this.enclosingNamespace(node),
+        singleton: side === "singleton",
+      };
+    } else on = this.receiverClass(uri, recv);
+    if (!on) {
+      // `args.outputs`, or an entity nothing is assigned to, is not one.
+      const path = recv && this.#enginePath(uri, recv);
+      const at = path?.lastIndexOf(".") ?? 0;
+      return !path ||
+          this.#fields().get(path.slice(0, at))?.get(path.slice(at + 1))
+            ?.writes.length
+        ? null
+        : false;
+    }
+    const def = this.nearestMethod(on.cls, method, on.singleton);
+    return !!def && this.#isAttr(def) &&
+      shared.has(on.cls + (on.singleton ? "." : "#"));
+  }
+
+  /** Made by `attr_accessor` and the like, not by a `def`. */
+  #isAttr(def: Def): boolean {
+    let node = this.#ws.fileTree(def.uri)?.rootNode.descendantForPosition({
+      row: def.range.start.line,
+      column: def.range.start.character,
+    }) ?? null;
+    while (
+      node && node.type !== "argument_list" && !node.type.endsWith("method")
+    ) node = node.parent;
+    return node?.type === "argument_list";
   }
 
   /** Class of a `*.new` call. `"untyped"` means the call is a constructor
@@ -3470,7 +3909,11 @@ export class Resolver implements ConstResolver {
       }
     }
     if (!target) return null;
-    return this.#guessReturn(target);
+    return this.#guessReturn(target) ??
+      // Not for a name that is only unique: what it is called on is not known.
+      (recvType?.class && arms?.length === 1
+        ? this.#typeReader(target, recvType.class)
+        : null);
   }
 
   #classChain(qualified: string): string[] {

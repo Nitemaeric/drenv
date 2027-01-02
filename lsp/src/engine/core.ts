@@ -463,6 +463,17 @@ export const CORE_BASELINE: Record<string, string[]> = {
   FalseClass: [],
 };
 
+/** Methods DragonRuby gives a core class that are in neither its docs nor its
+ * source. Each is answered in the running 7.25 engine. */
+export const NATIVE_CORE_METHODS: Readonly<Record<string, readonly string[]>> =
+  {
+    Array:
+      ("push_back push_front pop_back pop_front map_with_index label solid " +
+        "sprite border line intersect_rect? any_intersect_rect? x y x2 y2")
+        .split(" "),
+    Numeric: ["each", "map", "map_with_index", "flat_map"],
+  };
+
 // What every object answers in DragonRuby's mruby (Kernel + BasicObject),
 // ranked after the receiver's own class. Verified two ways: each name is in
 // `Kernel.instance_methods | BasicObject.instance_methods` of the running
@@ -675,6 +686,22 @@ export const NATIVE_MODULE_METHODS: ReadonlyMap<string, ReadonlySet<string>> =
     ],
   ]);
 
+/** Names the engine's docs or source give a receiver that does not answer them:
+ * keys of a sprite described on the page of `args.outputs`, methods of an
+ * instance, functions of the class. Each raised "method missing" in the
+ * running DragonRuby 7.25 engine. Completion leaves them out. */
+export const NOT_ANSWERED: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  ([
+    ["Geometry", "anchor_rect angle_given_point"],
+    ["args.geometry", "anchor_rect angle_given_point"],
+    ["Easing", "lerp"],
+    ["Grid", "game_metadata"],
+    ["args.grid", "game_metadata"],
+    ["args.outputs", "blendmode shader_path shader_uniforms shader_tex"],
+    ["Numeric", "frame compose_blendmode"],
+  ] as const).map(([on, names]) => [on, new Set(names.split(" "))]),
+);
+
 // mruby's own classes and modules, for `String.` and `Kernel.`. Probed in the
 // running DragonRuby 7.25 engine: each constant exists, `.class` is as listed,
 // and `new` is answered except where `no-new` says mruby undefines it
@@ -761,8 +788,12 @@ const RETURNS: [string, ReturnRule, string, string][] = [
     "any",
     "Numeric",
     "+ - * / % ** & | ^ << >> -@ +@ ~ abs ceil floor round truncate to_i " +
-    "to_int to_f succ next div fdiv",
+    "to_int to_f succ next div fdiv sign half idiv greater lesser min max " +
+    "add subtract mult mod to_degrees to_radians lerp clamp_wrap remap rand",
   ],
+  ["Numeric", "block", "Numeric", "times each"],
+  ["Numeric", "bare", "Enumerator", "times"],
+  ["Numeric", "block", "Array", "map flat_map map_with_index"],
   ["Numeric", 2, "Numeric", "clamp"],
   ["Numeric", "any", "String", "chr"],
   ["Numeric", "any", "Array", "divmod"],
@@ -790,7 +821,7 @@ const RETURNS: [string, ReturnRule, string, string][] = [
     "any",
     "Array",
     "+ - * & | << reverse compact flatten uniq shuffle rotate sort to_a " +
-    "entries concat push append unshift prepend take drop insert fill " +
+    "entries concat push append unshift prepend push_back push_front take drop insert fill " +
     "product values_at difference union intersection transpose replace",
   ],
   [
@@ -798,7 +829,8 @@ const RETURNS: [string, ReturnRule, string, string][] = [
     "block",
     "Array",
     "map collect select filter reject each each_with_index flat_map " +
-    "collect_concat sort_by partition take_while drop_while filter_map",
+    "collect_concat sort_by partition take_while drop_while filter_map " +
+    "map_with_index",
   ],
   ["Array", "bare", "Array", "zip"],
   ["Array", 1, "Array", "first last"],
@@ -897,6 +929,42 @@ export const coreReturn = (
 
 const words = (list: string): ReadonlySet<string> => new Set(list.split(" "));
 
+/** Methods in the "Numeric" menu that an Integer has and a Float has not.
+ * Probed in the running DragonRuby 7.25 engine with `respond_to?`. */
+export const INTEGER_ONLY: ReadonlySet<string> = words(
+  "times upto downto even? odd? succ next chr allbits? anybits? nobits? " +
+    "to_si center",
+);
+
+/** What always returns a Float, by the owner in RETURNS, and what does on a
+ * Float. `3 / 2` is 1.5 there, but `4 / 2` need not be one, and `Math.pow(2,
+ * 2)` is 4. */
+const FLOAT_RETURNS: ReadonlySet<string> = new Set([
+  ..."to_f fdiv half to_degrees to_radians".split(" ").map((name) =>
+    `Numeric#${name}`
+  ),
+  "String#to_f",
+  "Kernel#Float",
+  ...("sqrt cbrt sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh " +
+    "atanh exp log log2 log10 hypot erf erfc").split(" ").map((name) =>
+      `Math#${name}`
+    ),
+]);
+const KEEPS_FLOAT = words("+ - * / % ** -@ +@ abs");
+const FLOAT_OPERAND = words("+ - * /");
+
+/** Whether `owner#name`, which returns a number, returns a Float: on a Float
+ * (`on`), or given one (`by`). */
+export const returnsFloat = (
+  owner: string,
+  name: string,
+  on: boolean,
+  by: boolean,
+): boolean =>
+  FLOAT_RETURNS.has(`${owner}#${name}`) ||
+  (owner === "Numeric" &&
+    ((on && KEEPS_FLOAT.has(name)) || (by && FLOAT_OPERAND.has(name))));
+
 // What happens to the elements of a list. Each was called, with a block where
 // it takes one, in the running DragonRuby 7.25 engine.
 
@@ -905,12 +973,13 @@ export const KEEPS_ELEMENTS: ReadonlySet<string> = words(
   "each each_with_index reverse_each select filter find_all reject reverse " +
     "uniq compact shuffle rotate sort sort_by take take_while drop " +
     "drop_while first last to_a entries delete_if keep_if reject_nil " +
-    "values_at slice [] - & * concat push append unshift prepend insert << + |",
+    "values_at slice [] - & * concat push append unshift prepend insert << + " +
+    "| push_back push_front",
 );
 /** … that also hold what the arguments add: lists, or single elements. */
 export const ADDS_LISTS: ReadonlySet<string> = words("+ | concat");
 export const ADDS_ELEMENTS: ReadonlySet<string> = words(
-  "<< push append unshift prepend",
+  "<< push append unshift prepend push_back push_front",
 );
 /** … that hold what the block returns. */
 export const MAPS_ELEMENTS: ReadonlySet<string> = words(
@@ -919,7 +988,7 @@ export const MAPS_ELEMENTS: ReadonlySet<string> = words(
 /** Methods that return one element (or nil): without arguments, with an index,
  * or with a block. `min` and `max` compare with a block or without. */
 export const ONE_ELEMENT: ReadonlySet<string> = words(
-  "first last sample pop shift min max second third",
+  "first last sample pop shift min max second third pop_back pop_front",
 );
 export const ELEMENT_AT: ReadonlySet<string> = words(
   "[] at slice fetch dig delete_at",

@@ -2,7 +2,12 @@
 // editor asks for completions, then this is the menu. Nothing here asserts on
 // the server's internal lists.
 import { describe, it } from "@std/testing/bdd";
-import { assert, assertEquals, assertFalse } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertFalse,
+  assertStringIncludes,
+} from "@std/assert";
 
 import { given, Kind, type Menu, type Scenario } from "../testing/scenario.ts";
 
@@ -1525,7 +1530,7 @@ describe("completion on a constant that holds a computed value", () => {
         "MAX = [1, compute][0]",
         "MAX = [].max",
         "MAX = { a: 1 }[:a]",
-        "MAX = [1, 2].sum",
+        "MAX = [1, compute].sum",
         // Without a block, an Enumerator.
         "MAX = [1, 2].map",
         "MAX = [1, 2].first(*compute)",
@@ -1828,5 +1833,155 @@ describe("completion in code that does not parse yet", () => {
     assert(s.complete().has("player"), "the bare list, with the local");
     s.type("player.h");
     assertEquals(s.complete().top(1), ["hp"]);
+  });
+});
+
+describe("where a new name is being given", () => {
+  const PROJECT = `class Door
+  def open_it; end
+end
+def turn; end
+SIZE = 3
+`;
+  /** The menu in a project with a class, a method and a constant. */
+  const menuAt = async (code: string) =>
+    (await given({ "app/main.rb": `${PROJECT}${code}\n` })).complete();
+
+  it("no name there is can go", async () => {
+    for (
+      const code of [
+        "def t‸\nend",
+        "def go(a, ‸)\nend",
+        "def go(a = 1, t‸)\nend",
+        "def go(\n  a,\n  t‸\n)\nend",
+        "def go a, t‸\nend",
+        "def size=(t‸)\nend",
+        "[1].each { |‸| }",
+        "[1].each { |a, t‸| }",
+        "[1].each do |t‸|\nend",
+        "f = ->(t‸) { }",
+        "for t‸ in [1]\nend",
+        "x = :t‸",
+        "go(a, :‸)",
+        "[1].map(&:t‸)",
+      ]
+    ) assertEquals((await menuAt(code)).labels, [], code);
+  });
+
+  it("but a value can", async () => {
+    for (
+      const code of [
+        "def go(a = ‸)\nend",
+        "def go(a: ‸)\nend",
+        "def go(a = [1, ‸])\nend",
+        "def go() ‸ end",
+        "def go; ‸; end",
+        "def go(a)\n  ‸\nend",
+        "def go(a) = ‸",
+        "def go a\n  ‸\nend",
+        "[1].each { |a| ‸ }",
+        "f = ->(a) { ‸ }",
+        "f = -> { ‸ }",
+        "for a in ‸\nend",
+        "x = true ? 1 :‸",
+        "x = true ? 1 : ‸",
+        "go(a: ‸)",
+      ]
+    ) {
+      const menu = await menuAt(code);
+      assertEquals([menu.has("Door"), menu.has("turn")], [true, true], code);
+    }
+  });
+
+  it("a class after `class` and `<`, and a method in `send(:x)`", async () => {
+    for (
+      const code of ["class ‸\nend", "class Boss < ‸\nend", "module D‸\nend"]
+    ) {
+      const menu = await menuAt(code);
+      assertEquals(
+        ["Door", "turn", "puts", "if"].filter((l) => menu.has(l)),
+        ["Door"],
+        code,
+      );
+    }
+    for (const code of ["send(:‸)", "method :t‸", "respond_to?(:‸)"]) {
+      const menu = await menuAt(code);
+      assertEquals([menu.has("turn"), menu.has("Door")], [true, false], code);
+    }
+  });
+
+  it("`$` lists the globals", async () => {
+    const menu = await menuAt("$score = 1\n$‸");
+    assertEquals(menu.has("$score"), true);
+    assertEquals(menu.item("$gtk")?.detail, "args.gtk");
+    assertEquals(menu.has("turn"), false);
+    assertEquals(
+      menu.item("$score")?.textEdit?.range.start.character,
+      0,
+      "the `$` is replaced too",
+    );
+    assertEquals((await menuAt("$sc‸")).has("$sc"), false);
+  });
+
+  it("a local is offered from where it is written on", async () => {
+    const menu = await menuAt("def go\n  a_one = 1\n  a_‸\n  a_two = 2\nend");
+    assertEquals([menu.has("a_one"), menu.has("a_two")], [true, false]);
+  });
+});
+
+describe("rows after a dot on the engine's own objects", () => {
+  const at = async (
+    body: string,
+  ) => (await given({ "app/main.rb": `def tick args\n  ${body}\nend\n` }));
+
+  it("each name once", async () => {
+    for (const body of ["Geometry.‸", "args.geometry.‸", "Geometry::‸"]) {
+      const { labels } = (await at(body)).complete();
+      assertEquals(
+        labels.filter((l, i) => labels.indexOf(l) !== i),
+        [],
+        body,
+      );
+      assertEquals(labels.includes("distance"), true, body);
+    }
+    const row = (await at("Geometry.‸")).complete().item("distance");
+    assertStringIncludes(row!.documentation!.value, "The one a call");
+  });
+
+  it("not a name that raises there", async () => {
+    for (const body of ["Geometry.‸", "args.geometry.‸", "Geometry::‸"]) {
+      assertEquals((await at(body)).complete().has("anchor_rect"), false, body);
+    }
+  });
+
+  it("the size of a Range that is not of numbers has no class", async () => {
+    assertEquals((await at("(1..3).size.‸")).complete().has("floor"), true);
+    assertEquals(
+      (await at("('a'..'c').size.‸")).complete().has("floor"),
+      false,
+    );
+  });
+
+  it("hover names no Regexp, which the engine does not have", async () => {
+    const text = (await at("x = /re/\n  x‸")).hover()!;
+    assertEquals(text.includes("Type"), false);
+  });
+});
+
+describe("`::` on Ruby's own constants", () => {
+  const at = async (main: string) =>
+    (await given({ "app/main.rb": main })).complete();
+
+  it("lists their constants, and the functions of Math", async () => {
+    const math = await at("x = Math::‸\n");
+    assertEquals(math.top(2), ["PI", "E"]);
+    assertEquals([math.has("sin"), math.has("puts")], [true, false]);
+    assertEquals((await at("x = Math::P‸\n")).top(1), ["PI"]);
+    assertEquals((await at("x = Float::‸\n")).has("INFINITY"), true);
+  });
+
+  it("not on a namespace of the project's", async () => {
+    const menu = await at("module Foo\n  module Math\n  end\n  Math::‸\nend\n");
+    assertEquals(menu.has("sin"), false);
   });
 });

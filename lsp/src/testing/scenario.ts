@@ -166,6 +166,14 @@ const ENGINE_FILES: Record<string, string> = {
       rect_props_ffi r
     end
 
+    # The one a call on the module runs.
+    def distance point_one, point_two
+      point_one.x + point_one.y + point_two.x + point_two.y
+    end
+
+    def anchor_rect r
+    end
+
     alias_method :rect, :rect_props
     alias_method :gap_between, :distance
   end
@@ -176,6 +184,19 @@ end
     attr_accessor :inputs
     attr_accessor :outputs
     attr_accessor :state
+  end
+end
+`,
+  "docs/oss/dragon/outputs.rb": `module GTK
+  module WatchLabels
+    def watch o, label_style: nil
+    end
+
+    def watch_fps
+    end
+
+    def self.push sender
+    end
   end
 end
 `,

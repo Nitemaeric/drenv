@@ -2,15 +2,17 @@ import {
   constantPath,
   CORE_CLASSES,
   enclosingMethod,
+  HASH_METHODS,
   hashLiteralKeys,
+  isBlockNode,
   literalCoreClass,
   madeIn,
   selfKind,
   unwrapParens,
 } from "../resolve.ts";
-import { attrGtkMethods } from "../chain.ts";
+import { attrGtkMethods, attrGtkOf, GLOBALS } from "../chain.ts";
 import type { Node, Tree } from "../ruby.ts";
-import type { Def, Pos } from "../types.ts";
+import type { ApiEntry, Def, Pos } from "../types.ts";
 import { isTopLevel } from "./additions.ts";
 import type { Ctx } from "./ctx.ts";
 import {
@@ -26,11 +28,15 @@ import {
   CLASS_METHODS,
   CORE_BASELINE,
   CORE_CONSTANTS,
+  ENGINE_VALUE_CLASS,
+  INTEGER_ONLY,
   KERNEL_FUNCTIONS,
   KEYWORDS,
   MATH_FUNCTIONS,
   MODULE_METHODS,
   MODULE_ONLY_METHODS,
+  NOT_ANSWERED,
+  NUMERIC_CONSTANTS,
   OBJECT_METHODS,
   VISIBILITY,
 } from "../engine/core.ts";
@@ -56,34 +62,38 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   ) return [];
 
   /** What the project adds to a core class, then what the class has. */
-  const coreGroups = (cls: string): Group[] => {
+  const coreGroups = (cls: string, float = false): Group[] => {
     const added = instanceCompletions(ctx, uri, cls);
     const own = new Set((added as { label: string }[]).map((i) => i.label));
     return [
       { origin: "user", items: added },
       {
         origin: "provided",
-        items: (completeCore(cls) as { label: string }[])
+        items: (completeCore(cls, float) as { label: string }[])
           .filter((i) => !own.has(i.label)),
       },
     ];
   };
 
-  const completeCore = (cls: string): unknown[] => {
+  const completeCore = (cls: string, float = false): unknown[] => {
     const docs = engine.methodDocs(cls);
     const labels = new Set(engine.coreMethods(cls) ?? []);
     for (const name of docs?.keys() ?? []) labels.add(name);
-    return [...labels].map((label) => ({
-      label,
-      kind: 2, // Method
-      documentation: {
-        kind: "markdown",
-        value: docs?.get(label) ??
-          `${
-            CORE_BASELINE[cls]?.includes(label) ? "mruby" : "DragonRuby"
-          } \`${cls}#${label}\``,
-      },
-    }));
+    return [...labels].filter((label) =>
+      !NOT_ANSWERED.get(cls)?.has(label) &&
+      !(float && INTEGER_ONLY.has(label))
+    )
+      .map((label) => ({
+        label,
+        kind: 2, // Method
+        documentation: {
+          kind: "markdown",
+          value: docs?.get(label) ??
+            `${
+              CORE_BASELINE[cls]?.includes(label) ? "mruby" : "DragonRuby"
+            } \`${cls}#${label}\``,
+        },
+      }));
   };
 
   // `@`/`@@` sigil: instance or class variables of the enclosing class chain.
@@ -97,6 +107,28 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     return resolver.variablesInScope(uri, pos, kind).map((name) => ({
       label: name,
       kind: 6, // Variable
+      filterText: name,
+      textEdit: {
+        range: { start: { line: pos.line, character: start }, end: pos },
+        newText: name,
+      },
+    }));
+  }
+
+  // `$gt`: the globals. The edit takes the `$` along, as for `@`.
+  const global = prefix.match(/\$\w*$/);
+  if (global) {
+    const start = pos.character - global[0].length;
+    const names = new Set([
+      ...resolver.globalsInProject(uri, pos),
+      ...(engine.api.size > 0 ? Object.keys(GLOBALS) : []),
+    ]);
+    return [...names].map((name) => ({
+      label: name,
+      kind: 6, // Variable
+      ...(GLOBALS[name] && engine.api.size > 0
+        ? { detail: GLOBALS[name] }
+        : {}),
       filterText: name,
       textEdit: {
         range: { start: { line: pos.line, character: start }, end: pos },
@@ -134,7 +166,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   const recv = rawRecv && ownStatement(expressionOf(rawRecv));
   const chain = recv ? engineChain(ctx, uri, recv) : null;
   // `args.state.`: the fields the project assigns there.
-  const state = recv && resolver.statePath(uri, recv);
+  const state = recv && resolver.fieldPath(uri, recv);
   const fields = state
     ? resolver.fieldsOf(state, { uri, pos }).map((label) => ({
       label,
@@ -142,7 +174,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       detail: state,
     }))
     : [];
-  const entries = chain ? engine.api.get(chain) : undefined;
+  const entries = chain ? entriesOf(ctx, chain) : undefined;
   if (chain && entries) {
     const items: unknown[] = entries.map((e) => ({
       label: e.label,
@@ -162,11 +194,19 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       }
     }
     const own = new Set(fields.map((f) => f.label));
+    // `args.outputs.debug` is an Array with a few more methods.
+    const core = ENGINE_VALUE_CLASS.get(chain);
+    const listed = new Set(entries.map((e) => e.label));
     return ranked([
       { origin: "user", items: fields },
       {
         origin: "provided",
         items: items.filter((i) => !own.has((i as { label: string }).label)),
+      },
+      {
+        origin: "provided",
+        items: (core ? completeCore(core) as { label: string }[] : [])
+          .filter((i) => !listed.has(i.label)),
       },
       { origin: "user", items: reopened },
       ...(chain === "Kernel"
@@ -192,7 +232,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     : engine.literalClass(prefix);
   if (cls) {
     return ranked([
-      ...coreGroups(cls),
+      ...coreGroups(cls, /\.\d[\d_]*\.\s*\w*[?!]?$/.test(prefix)),
       objectGroup(),
     ], typed);
   }
@@ -216,7 +256,9 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
           kind: 5, // Field
           detail: "hash key",
         })),
-      ];
+      ].filter(({ label }) =>
+        guess.class !== "Hash" || !HASH_METHODS.has(label)
+      );
       // A comma union completes every arm. One label per name. Core arms
       // (`Array<T>`, `Hash{K => V}`) use the core table, not the parameter.
       if ("classes" in guess && guess.classes && guess.classes.length > 1) {
@@ -243,7 +285,10 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       if (CORE_CLASSES.has(guess.class)) {
         return ranked([
           { origin: "user", items: keyItems },
-          ...coreGroups(guess.class),
+          ...coreGroups(
+            guess.class,
+            recv.type === "float" || ("float" in guess && guess.float),
+          ),
           objectGroup(),
         ], typed);
       }
@@ -256,6 +301,16 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       ) {
         return ranked([
           { origin: "user", items: [...keyItems, ...own] },
+          {
+            origin: "provided",
+            // `game.args = args` is how such an object is handed them.
+            items: readerItems(
+              ctx,
+              attrGtkOf(ctx, guess.class).filter(([name]) =>
+                !own.some((i) => (i as { label: string }).label === name)
+              ),
+            ),
+          },
           ...(resolver.isException(guess.class)
             ? [{
               origin: "provided" as const,
@@ -266,6 +321,15 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         ], typed);
       }
     }
+    // It can be a hash: its keys, and no class.
+    const keys = guess ? [] : resolver.possibleKeys(uri, recv);
+    fields.push(
+      ...keys.filter((key) => !HASH_METHODS.has(key)).map((label) => ({
+        label,
+        kind: 5, // Field
+        detail: "hash key",
+      })),
+    );
     if (fields.length > 0) {
       return ranked([{ origin: "user", items: fields }, objectGroup()], typed);
     }
@@ -324,6 +388,11 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
 
   // After a dot with nothing before it (a blank line ends the statement).
   if (AFTER_DOT.test(prefix)) return [];
+
+  const place = namePlace(prefix, here ?? null);
+  if (place === "new") {
+    return /\bdef\s+\w*$/.test(prefix) ? keywordsAt(prefix, typed) : [];
+  }
 
   // Bare identifier (no receiver): only what Ruby could actually reach here —
   // locals in scope, methods on `self` (the enclosing class chain) or defined
@@ -400,14 +469,12 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   }
   // `outputs`, `state`, … in a class with `attr_gtk`.
   const known = new Set(items.map((i) => i.label));
-  const readers = (node ? attrGtkMethods(ctx, node) : [])
-    .filter(([name]) => !known.has(name))
-    .map(([label, reads]) => ({
-      label,
-      kind: 2, // Method
-      detail: reads,
-      documentation: { kind: "markdown", value: engineDoc(ctx, reads) },
-    }));
+  const readers = readerItems(
+    ctx,
+    (node ? attrGtkMethods(ctx, node) : []).filter(([name]) =>
+      !known.has(name)
+    ),
+  );
   const modules: unknown[] = [];
   for (
     const mod of ["Geometry", "Easing", "GTK", "DR", "Layout", "Grid"]
@@ -423,6 +490,11 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // A finished keyword (`if`) is not the start of a call, so a function that
   // only holds its letters somewhere (`functIon_…_deFault`) is noise that
   // would lead the menu. Names it starts (`iffy`) stay.
+  // After `class` and `<` comes a constant, in `send(:x)` a method.
+  const fits = (i: { kind: number }) =>
+    place === "constant"
+      ? i.kind === 7 || i.kind === 9 || i.kind === 21
+      : place !== "method" || i.kind === 2 || i.kind === 3;
   const meant = (list: unknown[]) =>
     IS_KEYWORD.has(typed)
       ? (list as { label: string; kind: number }[]).filter((i) =>
@@ -430,7 +502,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       )
       : list;
   const keywords = keywordsAt(prefix, typed) as { label: string }[];
-  return ranked([
+  const groups: Group[] = [
     // `end` typed in full is `end`, not the project's `end_turn`.
     { origin: "user", items: keywords.filter((k) => k.label === typed) },
     { origin: "user", items: meant(items) },
@@ -450,11 +522,84 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         })),
       ],
     },
-  ], typed);
+  ];
+  return ranked(
+    groups.map(({ origin, items }) => ({
+      origin,
+      items: (items as { kind: number }[]).filter(fits),
+    })),
+    typed,
+  );
+};
+
+/** What the name being typed at the end of `prefix` has to be: a `constant`
+ * (`class Boss < N`), a `method` (`send(:n`), or a `new` one, that no name
+ * there is helps with: `def n`, `|a, n|`, `for n`, `:n`. Null where any name
+ * can go. `here` is the node at the cursor: a parameter list can have begun on
+ * a line above. */
+const namePlace = (
+  prefix: string,
+  here: Node | null,
+): "constant" | "method" | "new" | null => {
+  if (/\b(?:class|module)\s+[\w:]*$/.test(prefix)) return "constant";
+  if (/\bclass\s+[\w:]+\s*<\s*[\w:]*$/.test(prefix)) return "constant";
+  if (/\bdef\s+\w*$|\bfor\s+(?:\w+\s*,\s*)*\w*$/.test(prefix)) return "new";
+  // `a ? b :c` is a value. `a ?b :c` is not written.
+  if (/(?:^|[^:\w?!)\]}"'])&?:\w*$/.test(prefix) && !/\s\?\s/.test(prefix)) {
+    return /(?:^|[^.\w])(?:send|method|respond_to\?|alias_method|define_method|module_function|private|public|protected)[\s(]+(?::\w+,\s*)*:\w*$/
+        .test(prefix)
+      ? "method"
+      : "new";
+  }
+  const params = prefix.match(
+    /\bdef\s+(?:\w+\.)?(?:\w+[?!=]?|[^\w\s(;]{1,3})(?:\s*\(|\s+(?![=;(]))(.*)$/,
+  )?.[1] ?? prefix.match(/(?:\bdo|\{)\s*\|([^|]*)$/)?.[1] ??
+    prefix.match(/->\s*\(?([^(){]*)$/)?.[1];
+  if (params !== undefined) return lastParam(params);
+  for (let n = here; n; n = n.parent) {
+    if (/^(?:method|block|lambda)_parameters$/.test(n.type)) {
+      return n.startPosition.row < n.endPosition.row ? lastParam(prefix) : null;
+    }
+    if (isBlockNode(n) || n.type.endsWith("method")) return null;
+  }
+  return null;
+};
+
+/** `new` when the last parameter of the unfinished list `params` is still its
+ * name, not its default (`b = n`, `b: n`). Null past the end of the list. */
+const lastParam = (params: string): "new" | null => {
+  let depth = 0;
+  let last = 0;
+  for (let i = 0; i < params.length; i++) {
+    if ("([{".includes(params[i]!)) depth++;
+    else if (")]}".includes(params[i]!) && --depth < 0) return null;
+    else if (params[i] === "," && depth === 0) last = i + 1;
+    else if (params[i] === ";") return null;
+  }
+  return /=|\w:\s/.test(params.slice(last)) ? null : "new";
 };
 
 /** Classes, though only their class methods are used. */
 const ENGINE_CLASSES = new Set(["Layout", "Grid"]);
+
+/** What completion lists on the engine's `chain`: each name once, as a call on
+ * the module itself runs it. */
+const entriesOf = (ctx: Ctx, chain: string): ApiEntry[] | undefined => {
+  const entries = ctx.engine.api.get(chain);
+  if (!entries) return undefined;
+  const byName = new Map<string, ApiEntry>();
+  for (const entry of entries) {
+    const known = byName.get(entry.label);
+    if (NOT_ANSWERED.get(chain)?.has(entry.label)) continue;
+    if (!known || (entry.singleton && !known.singleton)) {
+      byName.set(entry.label, {
+        ...entry,
+        doc: entry.doc || known?.doc || "",
+      });
+    }
+  }
+  return [...byName.values()];
+};
 
 /** The docs of `args.outputs`, the member of `args`. */
 const engineDoc = (ctx: Ctx, path: string): string => {
@@ -463,6 +608,18 @@ const engineDoc = (ctx: Ctx, path: string): string => {
     e.label === path.slice(at + 1)
   )?.doc ?? `DragonRuby \`${path}\``;
 };
+
+/** The rows of the methods `attr_gtk` gives a class, with what each reads. */
+const readerItems = (
+  ctx: Ctx,
+  readers: [name: string, reads: string][],
+): unknown[] =>
+  readers.map(([label, reads]) => ({
+    label,
+    kind: 2, // Method
+    detail: reads,
+    documentation: { kind: "markdown", value: engineDoc(ctx, reads) },
+  }));
 
 /** Keywords as typed. `redo` is one, though it is not offered. */
 const IS_KEYWORD: ReadonlySet<string> = new Set([...KEYWORDS, "redo"]);
@@ -557,7 +714,7 @@ const scopeCompletions = (
   scope: Node,
   typed: string,
 ): unknown[] => {
-  const { ws, resolver, yard, engine } = ctx;
+  const { ws, resolver, yard } = ctx;
   const path = constantPath(scope);
   const q = path
     ? resolver.resolveConstName(path, resolver.lexicalScopes(scope))
@@ -592,7 +749,16 @@ const scopeCompletions = (
     constants.sort(byLabel);
   }
   const name = engineConstant(scope);
-  const entries = name ? engine.api.get(name) ?? [] : [];
+  // `Math::PI`, `Math::sin` and `Float::INFINITY`, unless it is the project's.
+  const core = name && !q ? name : null;
+  const values = [...NUMERIC_CONSTANTS].filter((c) =>
+    core && c.startsWith(`${core}::`)
+  ).map((c) => ({
+    label: c.slice(core!.length + 2),
+    kind: 21, // Constant
+    documentation: { kind: "markdown", value: `mruby \`${c}\`` },
+  }));
+  const entries = name ? entriesOf(ctx, name) ?? [] : [];
   return ranked([
     {
       origin: "user",
@@ -606,6 +772,13 @@ const scopeCompletions = (
         detail: e.signature,
         documentation: { kind: "markdown", value: e.doc },
       })),
+    },
+    {
+      origin: "provided",
+      items: [
+        ...values,
+        ...(core === "Math" ? mrubyItems(MATH_FUNCTIONS, "Math", 2) : []),
+      ],
     },
   ], typed);
 };
@@ -625,7 +798,7 @@ const keyCompletions = (
     ? { class: "Hash", keys: hashLiteralKeys(recv) }
     : resolver.receiverType(uri, recv);
   if (guess?.class !== "Hash") return [];
-  const state = resolver.statePath(uri, recv);
+  const state = resolver.fieldPath(uri, recv);
   const keys = new Set([
     ...(state ? resolver.fieldsOf(state, { uri, pos }) : []),
     ...(guess.keys ?? []),
