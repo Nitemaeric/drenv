@@ -31,6 +31,12 @@ const GEOMETRY_RB = `module Geometry
   def dot(a, b)
   end
 
+  def zoom(rect:, ratio: nil, **ignore)
+  end
+
+  def options(a, **opts)
+  end
+
   def path(start, *rest)
   end
 
@@ -536,6 +542,21 @@ describe("diagnostics — keyword arguments", () => {
     // keywords unsatisfied — the splat may supply them.
     const diags = run(engine, "Geometry.anchor_rect(r, **opts)\n");
     assertEquals(messages(diags), []);
+  });
+
+  it("accepts any keyword where the method takes **rest", () => {
+    for (
+      const call of [
+        "Geometry.zoom(rect: r, at: 1, extra: 2)",
+        "Geometry.options(1, extra: 2)",
+      ]
+    ) {
+      assertEquals(messages(run(engine, `${call}\n`)), [], call);
+    }
+    // The named keywords and the positionals are still checked.
+    assert(has(run(engine, "Geometry.zoom(at: 1)\n"), "`rect:`"));
+    assert(has(run(engine, "Geometry.zoom(1, rect: r)\n"), "expects 0"));
+    assert(has(run(engine, "Geometry.options(1, 2, k: 3)\n"), "expects 1"));
   });
 
   it("does not emit an arity error when **opts trails positionals", () => {

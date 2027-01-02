@@ -493,8 +493,11 @@ const findIn = (ctx: Ctx, tree: Tree): Found[] => {
           const keywords = entry.params.filter((p) =>
             p.kind === "keyword" || p.kind === "keyword_optional"
           );
+          // `**rest` takes any keyword and no positional.
+          const anyKeyword = entry.params.some((p) => p.label.startsWith("**"));
           const positionalParams = entry.params.filter((p) =>
-            p.kind === "required" || p.kind === "optional" || p.kind === "rest"
+            p.kind === "required" || p.kind === "optional" ||
+            (p.kind === "rest" && !p.label.startsWith("**"))
           );
 
           // A hash-literal must carry the geometric attrs the engine's own
@@ -639,7 +642,7 @@ const findIn = (ctx: Ctx, tree: Tree): Found[] => {
             });
           };
 
-          if (keywords.length > 0) {
+          if (keywords.length > 0 || anyKeyword) {
             // Bare pairs are kwargs: validate names, required presence, and
             // hash-literal values against the parameter's derived shape.
             const pairs = all.filter((c) => c.type === "pair");
@@ -661,6 +664,7 @@ const findIn = (ctx: Ctx, tree: Tree): Found[] => {
                 ? keywords.find((k) => k.name === read.name)
                 : undefined;
               if (!param) {
+                if (anyKeyword) continue;
                 out.push({
                   range: nodeRange(pair),
                   severity: 2,
