@@ -2,9 +2,10 @@
 // an editor would: spawn the entry as a subprocess and drive the LSP protocol.
 import { assert, assertEquals } from "@std/assert";
 import { ensureDir } from "@std/fs";
-import { join, toFileUrl } from "@std/path";
+import { dirname, join, toFileUrl } from "@std/path";
 
 import { exitStatus, offsetAt } from "./server.ts";
+import { Editor } from "./src/testing/client.ts";
 
 Deno.test("exit status is 1 before shutdown and 0 after", () => {
   assertEquals(exitStatus(false), 1);
@@ -624,4 +625,100 @@ Deno.test("replies to requests and to notifications that carry an id", async () 
   } finally {
     await Deno.remove(root, { recursive: true }).catch(() => {});
   }
+});
+
+const severities = async (
+  editor: Editor,
+  uri: string,
+  want: number[],
+): Promise<void> => {
+  let last: unknown;
+  for (let i = 0; i < 150; i++) {
+    const sent = editor.inbound.findLast((m) =>
+      m.method === "textDocument/publishDiagnostics" && m.params.uri === uri
+    );
+    last = sent?.params.diagnostics.map((d: { severity: number }) =>
+      d.severity
+    );
+    if (JSON.stringify(last) === JSON.stringify(want)) return;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  assertEquals(last, want, uri);
+};
+
+const withProject = async (
+  files: Record<string, string>,
+  run: (editor: Editor, uri: (path: string) => string) => Promise<void>,
+) => {
+  const root = await Deno.realPath(
+    await Deno.makeTempDir({ prefix: "drenv-lsp-server-" }),
+  );
+  try {
+    for (const [path, text] of Object.entries(files)) {
+      await ensureDir(dirname(join(root, path)));
+      await Deno.writeTextFile(join(root, path), text);
+    }
+    const editor = new Editor(root);
+    await editor.start(toFileUrl(root).href);
+    await run(editor, (path) => toFileUrl(join(root, path)).href);
+    await editor.close();
+  } finally {
+    await Deno.remove(root, { recursive: true }).catch(() => {});
+  }
+};
+
+// A self-call is a Hint in a method that is called but never from `tick`.
+const SPIN = "def spin\n  spin\nend\n";
+
+Deno.test("an edit republishes another open file whose diagnostics it changed", async () => {
+  await withProject(
+    { "mygame/app/a.rb": SPIN, "mygame/app/b.rb": "\n" },
+    async (editor, uri) => {
+      const a = uri("mygame/app/a.rb");
+      const b = uri("mygame/app/b.rb");
+      await editor.open(a, SPIN);
+      await editor.open(b, "\n");
+      await severities(editor, a, [4]);
+      await editor.change(b, [{ text: "def tick args\n  spin\nend\n" }]);
+      await severities(editor, a, [3]);
+      // Closing the buffer drops the unsaved `tick`.
+      await editor.notify("textDocument/didClose", {
+        textDocument: { uri: b },
+      });
+      await severities(editor, a, [4]);
+    },
+  );
+});
+
+Deno.test("closing a file clears its diagnostics", async () => {
+  await withProject({ "mygame/app/a.rb": SPIN }, async (editor, uri) => {
+    const a = uri("mygame/app/a.rb");
+    await editor.open(a, SPIN);
+    await severities(editor, a, [4]);
+    await editor.notify("textDocument/didClose", { textDocument: { uri: a } });
+    await severities(editor, a, []);
+  });
+});
+
+Deno.test("deleting a directory drops the definitions under it", async () => {
+  const MAIN = "Enemy\n";
+  await withProject({
+    "mygame/app/main.rb": MAIN,
+    "mygame/app/sub/enemy.rb": "class Enemy\nend\n",
+    "mygame/app/subway.rb": "class Subway\nend\n",
+  }, async (editor, uri) => {
+    const main = uri("mygame/app/main.rb");
+    await editor.open(main, MAIN);
+    const targets = async () =>
+      (await editor.at("definition", main, { line: 0, character: 2 })).length;
+    assertEquals(await targets(), 1);
+    const sub = uri("mygame/app/sub");
+    await Deno.remove(new URL(sub), { recursive: true });
+    await editor.notify("workspace/didChangeWatchedFiles", {
+      changes: [{ uri: sub, type: 3 }],
+    });
+    assertEquals(await targets(), 0);
+    await editor.change(main, [{ text: "Subway\n" }]);
+    assertEquals(await targets(), 1);
+  });
 });
