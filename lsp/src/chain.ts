@@ -235,6 +235,22 @@ export const attrGtkMethods = (
     : [];
 };
 
+/** What the path of `bare` depends on: the receiver of a call that can be a link
+ * of an engine chain, or the list of `list[:x]`. */
+const linkedTo = (bare: Node): Node | null => {
+  if (bare.type === "element_reference") {
+    return bare.childForFieldName("object");
+  }
+  if (bare.type !== "call") return null;
+  const on = bare.childForFieldName("receiver");
+  const method = bare.childForFieldName("method");
+  if (!on || method?.type !== "identifier") return null;
+  if (bare.childForFieldName("arguments") || bare.childForFieldName("block")) {
+    return method.text === "render_target" ? on : null;
+  }
+  return unwrapParens(on)?.type === "self" ? null : on;
+};
+
 /** The dotted path `receiver` is, from the engine's roots, whether or not the
  * engine documents it (`args.state.player`), or null.
  *
@@ -251,6 +267,9 @@ export const chainPath = (
   uri: string,
   receiver: Node,
   isEngine: (name: string) => boolean = () => false,
+  /** The answer for a node asked about before, if there is one. */
+  known: (node: Node, uri: string) => string | null | undefined = () =>
+    undefined,
 ): string | null => {
   // Values can name each other in a circle: constants (`A = B.x`, `B = A.x`),
   // and locals and arguments in a loop. Null while one is being followed.
@@ -264,9 +283,26 @@ export const chainPath = (
     followed.set(key, found);
     return found;
   };
-  // `at` is the file `node` is in: a constant's value can be in another.
+  // `at` is the file `node` is in: a constant's value can be in another. A
+  // chain is as long as the text makes it, so its links are not followed by a
+  // function that calls itself.
   const path = (node: Node, at: string): string | null => {
-    const bare = unwrapParens(node) ?? node;
+    const links: Node[] = [];
+    let left: string | null = null;
+    for (let next: Node | null = node; next; next = linkedTo(links.at(-1)!)) {
+      const bare = unwrapParens(next) ?? next;
+      const before = known(bare, at);
+      if (before !== undefined) {
+        left = before;
+        break;
+      }
+      links.push(bare);
+    }
+    for (const link of links.reverse()) left = read(link, at, left);
+    return left;
+  };
+  /** The path `bare` is when what it is called on (`linkedTo`) is `left`. */
+  const read = (bare: Node, at: string, left: string | null): string | null => {
     switch (bare.type) {
       case "constant":
       case "scope_resolution": {
@@ -322,8 +358,7 @@ export const chainPath = (
       }
       case "element_reference": {
         // `args.outputs[:hud]`: a render target has the same methods.
-        const on = bare.childForFieldName("object");
-        return on && path(on, at) === "args.outputs" ? "args.outputs" : null;
+        return left === "args.outputs" ? "args.outputs" : null;
       }
       case "call": {
         const method = bare.childForFieldName("method");
@@ -333,10 +368,9 @@ export const chainPath = (
           bare.childForFieldName("block")
         ) {
           // `args.render_target(:hud)` is `args.outputs[:hud]`.
-          const on = method?.text === "render_target" && recv
-            ? path(recv, at)
+          return left === "args" || left === "args.outputs"
+            ? "args.outputs"
             : null;
-          return on === "args" || on === "args.outputs" ? "args.outputs" : null;
         }
         if (method?.type !== "identifier") return null;
         const name = method.text;
@@ -348,7 +382,6 @@ export const chainPath = (
               ? "args"
               : null);
         }
-        const left = path(recv, at);
         // `$gtk.args`, `game.args`: the tick's `args` however it was reached.
         if (
           name === "args" &&

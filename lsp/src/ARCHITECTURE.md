@@ -207,8 +207,11 @@ namespace turns into one `ERROR`. `Workspace.indexFile` therefore parses with
    opens a bracket or block gets its closer; any other `ERROR` is blanked; the
    `<<~ID` of a heredoc that never ends is blanked. If that does not end in a
    clean parse, the lines the errors are on are blanked, and last the whole
-   segment (up to 200 lines). A missing `;` and an `ERROR` before a spaced `::`
-   are not repaired: they are how the parser reads valid `(Bar) ::Baz`.
+   segment (up to 200 lines). If a longer one still costs the file a header, all
+   segments are cut into pieces of whole statements (`piecesOf`, at least 50
+   lines) and each piece is repaired or blanked by itself. A missing `;` and an
+   `ERROR` before a spaced `::` are not repaired: they are how the parser reads
+   valid `(Bar) ::Baz`.
 5. The patched text is parsed once. Its tree is used only when it scores lower
    than the plain one (error weight, plus one for a lost header and for an open
    heredoc); otherwise the plain tree stays.
@@ -223,13 +226,18 @@ of its line by the added closer; LSP clients clamp that.
 on the text it stands for (`syntax error: missing \`)\`` on the code of that
 line) instead of one error across the file.
 
-Two other gaps of the grammar are closed before any parse (`grammar-gaps.ts`).
-It takes `list<<item` for a heredoc, where Ruby has the operator: always when
-the `<<` touches a value, and after a space when the word before it is a
-variable. And it takes `def !=(o)` for an endless method named `!`. `Ruby.parse`
-hands the parser `>>` and `!~` in those places, same length and same kind, and
-the tree answers `node.text` from the text as written. So an operator is read by
-its `text`, never by its `type`. Engine files go through the same `parse`.
+Three other gaps of the grammar are closed before any parse (`grammar-gaps.ts`).
+It takes `list<<item` and `list<<1` for a heredoc, where Ruby has the operator:
+always when the `<<` touches a value, and after a space when the word before it
+is a local. `name <<item` is first parsed by a guess (a heredoc when its last
+line exists), then `settle` looks the name up in the scopes of that tree, and
+the text is parsed again if the guess was wrong; under an ERROR node the words
+above it decide. In the same way `w /2` is a division when `w` is a local, and
+the start of a regex otherwise. And it takes `def !=(o)` for an endless method
+named `!`. `Ruby.parse` hands the parser `>>`, `%` and `!~` in those places,
+same length and same kind, and the tree answers `node.text` from the text as
+written. So an operator is read by its `text`, never by its `type`. Engine files
+go through the same `parse`.
 
 One valid form is rewritten before all this, and is not a repair: the grammar
 has no rule for `def id = raise "x"`. When the plain tree has an error,
@@ -261,10 +269,13 @@ over 20,000 characters is therefore handled by `Ruby.#parseLong`:
 
 1. `unclosedByLayout` reads the brackets in one pass, without the parser: one is
    open when a later line starts no deeper than the bracket's own line and does
-   not close it. The closers go after the last code before that line. If every
-   added closer is a bracket token in the tree of that text (not text of a
-   string) and no error there holds a closer left over, those brackets were
-   missing, and the text as written is not parsed at all.
+   not close it. A `#{` of a string that its line does not close is closed with
+   its string on that line (`x = "a #{foo(` gets `)}"`); in a shorter text with
+   an error, `openInterpolations` does this alone. The closers go after the last
+   code before that line. If every added closer is a bracket token in the tree
+   of that text (not text of a string) and no error there holds a closer left
+   over, those brackets were missing, and the text as written is not parsed at
+   all.
 2. Otherwise the text is parsed as written too, and the tree with fewer errors
    is repaired as above. Valid Ruby laid out differently (`foo(1,` above `2)`)
    ends here with no repair; `#asWritten` remembers the line, so the next edit
@@ -949,6 +960,10 @@ sameMethodLiteral(method: Node, name: string): Node | null;
 Rules 5 to 9 can go round in a circle (`@a = @b`, `@b = @a`). `#once` works each
 answer out once per edit, takes an open question for null, and reuses an answer
 that rested on such an assumption only where it still holds.
+
+A chain of calls (`list.push(1).push(2)…`) is walked with a loop, and
+`#alongChain` types each of its links once per edit, the first one first. Typed
+from its end, every link would type all the ones before it again.
 
 **Where inference may act (BINDING gate):**
 

@@ -7,7 +7,9 @@ import process from "node:process";
 import { parseWith } from "./grammar-gaps.ts";
 import {
   blankPiece,
+  brokenHeader,
   type BudgetParse,
+  type Closing,
   closingRepairs,
   closingsHold,
   collapsed,
@@ -16,6 +18,8 @@ import {
   errorWeight,
   type Fix,
   lostHeader,
+  MAX_BLANKED_LINES,
+  openInterpolations,
   parenthesizeEndless,
   piecesOf,
   type Repair,
@@ -164,6 +168,8 @@ export class Ruby {
   #headers = new Map<string, boolean | Fix>();
   /** Lines with a bracket that only looks unclosed: see `unclosedByLayout`. */
   #asWritten = new Set<string>();
+  /** Lines of the text in repair that append: see `parseWith`. */
+  #appends = new Set<string>();
 
   private constructor(newParser: () => RubyParser) {
     this.#newParser = newParser;
@@ -190,6 +196,11 @@ export class Ruby {
   /** The caller owns the tree and must `delete()` it: it lives on the WASM
    * heap, which the garbage collector does not see. */
   parse(text: string): Tree {
+    this.#appends = new Set();
+    return this.#parseText(text);
+  }
+
+  #parseText(text: string): Tree {
     const tree = this.#parse(text);
     if (!tree) {
       this.#revive();
@@ -233,12 +244,16 @@ export class Ruby {
   #parse(text: string, stop?: () => boolean): Tree | null {
     const stack = stackPointer?.value;
     try {
-      return parseWith({
-        parse: (input) =>
-          stop
-            ? this.#parser.parse(input, null, { progressCallback: stop })
-            : this.#parser.parse(input),
-      }, text);
+      return parseWith(
+        {
+          parse: (input) =>
+            stop
+              ? this.#parser.parse(input, null, { progressCallback: stop })
+              : this.#parser.parse(input),
+        },
+        text,
+        this.#appends,
+      );
     } catch (error) {
       // A heredoc end longer than the scanner accepts throws, and the wasm
       // parser then rejects every later parse until reset. The throw also
@@ -297,8 +312,32 @@ export class Ruby {
    *
    * A long text is repaired on the clock: see `#parseLong`. */
   parseRepaired(text: string): Tree {
-    if (text.length > LONG_TEXT) return this.#parseLong(text);
-    return this.#repaired(text, this.parse(text), (piece) => this.parse(piece));
+    this.#appends = new Set();
+    try {
+      if (text.length > LONG_TEXT) return this.#parseLong(text);
+      const parse = (piece: string) => this.#parseText(piece);
+      const plain = parse(text);
+      const weight = errorWeight(plain);
+      if (weight > 0 && text.includes("#{")) {
+        // tree-sitter takes all that follows an open `#{` for its code.
+        const lines = text.split("\n");
+        const closings = openInterpolations(lines, this.#asWritten);
+        if (closings.length > 0) {
+          const closed = parse(withClosings(lines, closings));
+          if (
+            errorWeight(closed) < weight &&
+            closingsHold(closed, lines, closings)
+          ) {
+            plain.delete();
+            return this.#fromClosed(closed, lines, closings, parse);
+          }
+          closed.delete();
+        }
+      }
+      return this.#repaired(text, plain, parse);
+    } finally {
+      this.#appends = new Set();
+    }
   }
 
   /** tree-sitter's recovery from one unclosed bracket takes time that grows
@@ -339,7 +378,18 @@ export class Ruby {
       plain?.delete();
     }
     if (!closed) return this.#cut(text, lines);
-    const tree = this.#repaired(base, closed, this.#timed(text.length));
+    return this.#fromClosed(closed, lines, closings, this.#timed(text.length));
+  }
+
+  /** `#repaired`, from the tree of `lines` with `closings` added, which are
+   * among its repairs. Takes over `closed`. */
+  #fromClosed(
+    closed: Tree,
+    lines: string[],
+    closings: Closing[],
+    parse: BudgetParse,
+  ): Tree {
+    const tree = this.#repaired(withClosings(lines, closings), closed, parse);
     // Nothing reported ends past the real line: a closer is not on screen.
     const clamp = ({ line, character }: Repair["start"]) => ({
       line,
@@ -371,23 +421,9 @@ export class Ruby {
       const all = { first: 0, last: lines.length - 1 };
       skeleton = { ...skeleton, segments: [all] };
     }
-    const pieces = skeleton.segments.flatMap((s) => piecesOf(lines, s));
-    const patch = this.#patch(
-      lines,
-      { ...skeleton, segments: pieces },
-      (own) => {
-        const tree = parse(own.join("\n"));
-        if (!tree) return blankPiece(own, parse);
-        try {
-          if (errorWeight(tree) === 0) return null;
-          return repairSegment(own, [], parse, tree) ?? blankPiece(own, parse);
-        } finally {
-          tree.delete();
-        }
-      },
-    );
+    const patch = this.#patchPieces(lines, skeleton, parse);
     // Whole code after all, on a slow computer.
-    if (!patch) return this.parse(text);
+    if (!patch) return this.#parseText(text);
     const tree = this.#timed(text.length)(patch.text);
     if (!tree) throw new Error("the Ruby parser took too long");
     this.#repairs.set(tree, patch.repairs);
@@ -623,29 +659,69 @@ export class Ruby {
       }
       return fix;
     });
-    if (!patch) return null;
-    const repaired = parseText(patch.text);
-    if (!repaired) return null;
     const score = (tree: Tree, open: boolean, lost: boolean) =>
       errorWeight(tree) + (open ? 1 : 0) + (lost ? 1 : 0);
-    let better: boolean;
+    let best: { tree: Tree; repairs: Repair[] } | null = null;
+    let least = score(plain, open, lost);
+    let loses = lost || brokenHeader(plain);
+    const attempt = (patch: { text: string; repairs: Repair[] } | null) => {
+      const repaired = patch && parseText(patch.text);
+      if (!repaired) return;
+      let reached = Infinity;
+      let without = false;
+      try {
+        without = lostHeader(repaired, headers, weight === 0);
+        reached = score(repaired, endsInOpenHeredoc(repaired), without);
+      } finally {
+        if (reached < least) {
+          best?.tree.delete();
+          best = { tree: repaired, repairs: patch!.repairs };
+          least = reached;
+          loses = without || brokenHeader(repaired);
+        } else repaired.delete();
+      }
+    };
     try {
-      better = score(
-        repaired,
-        endsInOpenHeredoc(repaired),
-        lostHeader(repaired, headers, weight === 0),
-      ) < score(plain, open, lost);
+      attempt(patch);
+      // A long segment is not blanked whole. When what is wrong in it still
+      // takes a `class` or `def` with it, it is cut up: that may cost the
+      // statements around the error, not the file.
+      if (
+        loses &&
+        skeleton.segments.some((s) => s.last - s.first >= MAX_BLANKED_LINES)
+      ) {
+        budget = 2 * text.length + 20_000;
+        attempt(this.#patchPieces(lines, skeleton, parse));
+      }
     } catch (error) {
-      repaired.delete();
+      (best as { tree: Tree } | null)?.tree.delete();
       throw error;
     }
-    if (!better) {
-      repaired.delete();
-      return null;
-    }
+    const kept = best as { tree: Tree; repairs: Repair[] } | null;
+    if (!kept) return null;
     plain.delete();
-    this.#repairs.set(repaired, patch.repairs);
-    return repaired;
+    this.#repairs.set(kept.tree, kept.repairs);
+    return kept.tree;
+  }
+
+  /** `#patch` with each segment cut into pieces of whole statements, each
+   * repaired by itself, or blanked. */
+  #patchPieces(
+    lines: string[],
+    skeleton: Skeleton,
+    parse: BudgetParse,
+  ): { text: string; repairs: Repair[] } | null {
+    const pieces = skeleton.segments.flatMap((s) => piecesOf(lines, s));
+    return this.#patch(lines, { ...skeleton, segments: pieces }, (own) => {
+      const tree = parse(own.join("\n"));
+      if (!tree) return blankPiece(own, parse);
+      try {
+        if (errorWeight(tree) === 0) return null;
+        return repairSegment(own, [], parse, tree) ?? blankPiece(own, parse);
+      } finally {
+        tree.delete();
+      }
+    });
   }
 
   /** The text with each header line mended, what follows an `end` blanked, and

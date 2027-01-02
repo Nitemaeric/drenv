@@ -645,3 +645,22 @@ describe("parse repair — limits and cost", () => {
     assert(grown < 16 * 2 ** 20, `WASM heap grew ${grown} bytes`);
   });
 });
+
+describe("parse repair — text that starts with `end`", () => {
+  const body = "t = <<~EOS\n      Hello #{name}\n      end of it\n    EOS";
+  it("keeps the methods below while a heredoc body is typed", () => {
+    for (let i = 1; i <= body.length; i++) {
+      const ws = new Workspace(ruby);
+      ws.indexFile(
+        "file:///proj/mygame/app/main.rb",
+        `class Game\n  def tick args\n    ${
+          body.slice(0, i)
+        }\n  end\n  def after(a); end\nend\nclass Later\n  def z; end\nend\n`,
+      );
+      const typed = JSON.stringify(body.slice(0, i));
+      assertEquals(ws.defs.get("after")?.[0].container, "Game", typed);
+      assertEquals(ws.defs.get("Later")?.[0].container || "", "", typed);
+      assertEquals(ws.defs.get("z")?.[0].container, "Later", typed);
+    }
+  });
+});
