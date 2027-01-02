@@ -568,7 +568,7 @@ type ParamKind = "positional" | "rest" | "keyword" | "keyrest" | "block";
 /** `label` is the parameter as written: `x = 1`, `speed:`, `**opts`. */
 const paramKind = (label: string): ParamKind => {
   if (label.startsWith("**")) return "keyrest";
-  if (label.startsWith("*")) return "rest";
+  if (label.startsWith("*") || label === "...") return "rest";
   if (label.startsWith("&")) return "block";
   return /^[\p{L}_][\p{L}\p{N}_]*[?!]?:(?!:)/u.test(label)
     ? "keyword"
@@ -610,7 +610,8 @@ const wordAt = (call: Node, pos: Pos): Node | undefined => {
 const skippable = (labels: string[], slot: number): boolean =>
   paramKind(labels[slot]!) === "rest" || labels[slot]!.includes("=");
 
-/** The parameter for the argument at the cursor. A keyword goes to the
+/** The parameter for the argument at the cursor, or `labels.length` when there
+ * is none: a client highlights nothing for an index out of range. A keyword goes to the
  * parameter of that name wherever it is written, else to `**`. Positional
  * arguments count commas, and a `*` parameter takes all from its place on.
  * With no keyword parameters, trailing `k: v` pairs are one positional
@@ -623,7 +624,7 @@ const activeParameter = (
   known: (word: Node) => boolean,
 ): number => {
   const typed = typedIndex(call, pos);
-  const clamp = (i: number) => Math.max(0, Math.min(i, labels.length - 1));
+  const none = labels.length;
   const kinds = labels.map(paramKind);
   const positional = (n: number) => positionalSlot(kinds, n);
 
@@ -636,7 +637,7 @@ const activeParameter = (
   const keyrest = kinds.indexOf("keyrest");
   if (keyrest < 0 && !kinds.includes("keyword")) {
     const n = Math.min(typed, firstHash ?? typed);
-    return positional(n) ?? clamp(n);
+    return positional(n) ?? none;
   }
 
   const taken = new Set(
@@ -648,7 +649,7 @@ const activeParameter = (
       ? [{ name, index }]
       : [];
   });
-  const other = keyrest >= 0 ? keyrest : open[0]?.index ?? clamp(typed);
+  const other = keyrest >= 0 ? keyrest : open[0]?.index ?? none;
   const startingWith = (text: string) =>
     open.find((k) => k.name.startsWith(text))?.index;
 

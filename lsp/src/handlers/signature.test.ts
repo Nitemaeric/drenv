@@ -177,17 +177,16 @@ describe("signatureHelp", () => {
     assertEquals(sig.activeParameter, 1);
   });
 
-  it("clamps the active parameter to the last one", () => {
-    // Four arguments against a three-param signature drives the raw active
-    // index to 4; without the clamp activeParameter would exceed the last
-    // parameter (index 2).
+  it("highlights nothing past the last parameter", () => {
+    // Four arguments against a three-param signature: the index is the
+    // number of parameters, which is out of range.
     const line = FIXTURE.split("\n")[overArgLine];
     const sig: Sig = signatureHelp(ctx, URI, {
       line: overArgLine,
       character: line.length - 1, // past every argument, before the `)`
     });
     assertEquals(sig.signatures[0].parameters.length, 3);
-    assertEquals(sig.activeParameter, 2);
+    assertEquals(sig.activeParameter, 3);
   });
 
   it("uses the eigenclass angle_to, not angle_to(other_point)", () => {
@@ -531,7 +530,8 @@ describe("signatureHelp — calls on self, closed calls, overloads", () => {
     assertEquals(sig("two"), "s.move(x: Integer, y: Integer) @1");
     assertEquals(sig("one_of_two"), "s.move(x: Integer, y: Integer) @0");
     // A block argument is not a second positional one.
-    assertEquals(sig("blocked"), "s.move(point: Hash) @0");
+    // Nor does it belong to `point`, so nothing is highlighted.
+    assertEquals(sig("blocked"), "s.move(point: Hash) @1");
   });
 
   const KEYWORDS = [
@@ -981,8 +981,9 @@ describe("signature help without parentheses", () => {
       `${ship} @2`,
       `${S}s.go speed: «`,
       `${S}s.go speed: 2 «`,
-      `${S}s.go 1, speed: 2, «`,
     );
+    // Every keyword is taken and no positional may follow one.
+    check(`${ship} @3`, `${S}s.go 1, speed: 2, «`);
     check(
       `${top} @1`,
       "go 1, «",
@@ -1526,5 +1527,25 @@ end
       1,
       true,
     ]);
+  });
+});
+
+describe("signature help past the last parameter", () => {
+  const active = (params: string, args: string) =>
+    helpIn({ "main.rb": `def go(${params}); end\ngo(${args}‸)\n` }).sig
+      ?.split(" @")[1];
+
+  it("highlights nothing", () => {
+    for (
+      const [params, args, want] of [
+        ["a, b", "1, ", "1"],
+        ["a, b", "1, 2, ", "2"],
+        ["a, b = 1", "1, 2, 3", "2"],
+        ["a, &blk", "1, ", "2"],
+        ["a, k: 1", "1, k: 2, ", "2"],
+        ["a, *rest", "1, 2, 3, ", "1"],
+        ["a, ...", "1, 2, 3, ", "1"],
+      ]
+    ) assertEquals(active(params, args), want, `(${params}) ${args}`);
   });
 });
