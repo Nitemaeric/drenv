@@ -219,6 +219,46 @@ describe("`name <<item`: by whether Ruby has `name` as a local", () => {
   });
 });
 
+describe("`name /2`: by whether Ruby has `name` as a local", () => {
+  /** What Ruby's own lexer says: how many regexes each has. */
+  const regexes: [string, number][] = [
+    ["y = 4; x = y /2", 0],
+    ["y = 4; x = y /2 + 1", 0],
+    ["y = 4; go(y /2, y /3)", 0],
+    ["y = 6; x = y /2 /3", 0],
+    ["x = @a /2", 0],
+    ["def t(w) w /2; end", 0],
+    ['y = 1; x = "#{y /2}"', 0],
+    ["y = 1; x = y /2 if /a/ =~ z", 1],
+    ["puts /a/", 1],
+    ["x = y /2/", 1],
+    ["[1].each { |q| 1 }\nq /2/", 1],
+    ["split = 1; z.split /b/", 1],
+  ];
+  for (const [code, count] of regexes) {
+    it(`has ${count} regexes in \`${code}\``, () => {
+      const tree = ruby.parseRepaired(`${code}\n`);
+      assertEquals(tree.rootNode.hasError, false);
+      assertEquals(ruby.repairs(tree), []);
+      assertEquals(tree.rootNode.descendantsOfType("regex").length, count);
+      assertEquals(tree.rootNode.text, `${code}\n`);
+      tree.delete();
+    });
+  }
+
+  it("keeps the definitions below it, and its type", () => {
+    const text =
+      "def a(w)\n  w = 3\n  x = w /2\n  x.floor\nend\ndef b; end\nz = 3 / 2\n";
+    const ctx = open(text);
+    assertEquals(diagnostics(ctx, uri), []);
+    assertEquals([...ctx.ws.defs.keys()], ["a", "b"]);
+    const shown = hover(ctx, uri, { line: 3, character: 5 }) as {
+      contents: { value: string };
+    };
+    assertEquals(shown.contents.value.includes("Numeric#floor"), true);
+  });
+});
+
 describe("`!=` as a method name", () => {
   for (
     const header of [

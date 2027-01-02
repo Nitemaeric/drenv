@@ -29,7 +29,7 @@ const isLocal = (before: string, name: string): boolean => {
   ).test(scope);
 };
 
-/** Whether the `<<` at `at`, right before a name or a quote, is the operator.
+/** Whether the `<<` or `/` at `at`, right before a word, is the operator.
  * Ruby: always after a value it touches (`list<<item`, `a.b<<ITEM`); after a
  * space only when the word before it is a local (`puts <<EOS`). Then the answer
  * is that word. */
@@ -46,6 +46,10 @@ const shiftAt = (text: string, at: number): boolean | string => {
 };
 
 const HEREDOC_LIKE = /<<(?=[~-]?["'`\p{L}\p{N}_])/gu;
+/** A `/` after a space and right before a word: `puts /a/` and `w /2`. Not
+ * where `%` in its place would open a literal (`w /x`, `w /(a)`). */
+const REGEX_LIKE =
+  /(?<=[\p{L}\p{N}_][ \t]+)\/(?=[\p{L}\p{N}_])(?![wWiIqQrsx](?![\p{L}\p{N}_]))/gu;
 /** `def !=(o)` is read as an endless method named `!`, and `a.!=(b)` as an
  * assignment to `a.!`. */
 const NOT_EQUAL = /(\bdef[ \t]+|\.)!=/g;
@@ -61,6 +65,9 @@ const spelled = (
       (op, at: number) => isShift(at) ? ">>" : op,
     );
   }
+  if (out.includes("/")) {
+    out = out.replace(REGEX_LIKE, (op, at: number) => isShift(at) ? "%" : op);
+  }
   return out.includes("!=") ? out.replace(NOT_EQUAL, "$1!~") : out;
 };
 
@@ -69,8 +76,8 @@ const looksLocal = (text: string, at: number, name: string): boolean =>
   isLocal(text.slice(Math.max(0, at - LOOK_BACK), at), name);
 
 /** `text` as the grammar must see it, each character in its place: `>>` for a
- * `<<` it would take for a heredoc, `!~` for the `!=` of a `def` or after a
- * dot. Both stand for an operator of the same kind, and the tree still holds
+ * `<<` it would take for a heredoc, `%` for a `/` it would take for a regex,
+ * `!~` for the `!=` of a `def` or after a dot. Each stands for an operator of the same kind, and the tree still holds
  * the text as written (`parseWith`): read an operator by its `text`, not by
  * its `type`. In a string or comment the change has no effect.
  *
@@ -90,14 +97,19 @@ const MAY_BIND =
 const HEREDOC_ID = /^<<[~-]?(?:(["'`])(.*?)\1|([\p{L}\p{N}_]+))/u;
 const MAX_ID = 200;
 
-/** A `<<` that is the operator only if the `name` before it is a local. */
+/** A `<<` or `/` that is the operator only if the `name` before it is a
+ * local. */
 type Unsure = { at: number; name: string; end: number };
 
-/** Each `name <<item` of `text` whose `name` may be a local there. */
+/** Each `name <<item` and `name /2` of `text` whose `name` may be a local
+ * there. */
 const unsureOf = (text: string): Unsure[] => {
   const out: Unsure[] = [];
   let bound: Map<string, number> | undefined;
-  for (const { index: at } of text.matchAll(HEREDOC_LIKE)) {
+  const places = [HEREDOC_LIKE, REGEX_LIKE].flatMap((like) =>
+    [...text.matchAll(like)].map((match) => match.index)
+  );
+  for (const at of places.sort((a, b) => a - b)) {
     const name = shiftAt(text, at);
     if (typeof name !== "string") continue;
     if (!bound) {
@@ -259,7 +271,7 @@ export const parseWith = <T extends Tree | null>(
   const known = (at: number) =>
     appends.size > 0 &&
     appends.has(lineAt(text, at));
-  const unsure = text.includes("<<")
+  const unsure = /<<| \/|\t\//.test(text)
     ? unsureOf(text).filter(({ at }) => !known(at))
     : [];
   const names = new Map(unsure.map(({ at, name }) => [at, name]));
@@ -268,6 +280,13 @@ export const parseWith = <T extends Tree | null>(
     // A heredoc with no end would hide the rest of the file from the tree.
     const lines = new Set(text.split("\n").map((line) => line.trim()));
     for (const { at } of unsure) {
+      if (text[at] === "/") {
+        // `puts /a/` ends on its line.
+        const end = text.indexOf("\n", at);
+        const slash = text.indexOf("/", at + 1);
+        shifts.set(at, slash === -1 || (end !== -1 && slash > end));
+        continue;
+      }
       const id = HEREDOC_ID.exec(text.slice(at, at + MAX_ID));
       shifts.set(at, !lines.has(id?.[2] ?? id?.[3] ?? ""));
     }

@@ -222,17 +222,18 @@ of its line by the added closer; LSP clients clamp that.
 on the text it stands for (`syntax error: missing \`)\`` on the code of that
 line) instead of one error across the file.
 
-Two other gaps of the grammar are closed before any parse (`grammar-gaps.ts`).
+Three other gaps of the grammar are closed before any parse (`grammar-gaps.ts`).
 It takes `list<<item` and `list<<1` for a heredoc, where Ruby has the operator:
 always when the `<<` touches a value, and after a space when the word before it
 is a local. `name <<item` is first parsed by a guess (a heredoc when its last
 line exists), then `settle` looks the name up in the scopes of that tree, and
 the text is parsed again if the guess was wrong; under an ERROR node the words
-above it decide. And it takes `def !=(o)` for an endless method named `!`.
-`Ruby.parse` hands the parser `>>` and `!~` in those places, same length and
-same kind, and the tree answers `node.text` from the text as written. So an
-operator is read by its `text`, never by its `type`. Engine files go through the
-same `parse`.
+above it decide. In the same way `w /2` is a division when `w` is a local, and
+the start of a regex otherwise. And it takes `def !=(o)` for an endless method
+named `!`. `Ruby.parse` hands the parser `>>`, `%` and `!~` in those places,
+same length and same kind, and the tree answers `node.text` from the text as
+written. So an operator is read by its `text`, never by its `type`. Engine files
+go through the same `parse`.
 
 One valid form is rewritten before all this, and is not a repair: the grammar
 has no rule for `def id = raise "x"`. When the plain tree has an error,
