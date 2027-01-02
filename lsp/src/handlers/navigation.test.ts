@@ -818,6 +818,65 @@ describe("a receiver whose whole chain lacks the method", () => {
   });
 });
 
+describe("a receiver of a core class", () => {
+  const src = [
+    "class Square", // 0
+    "  attr_accessor :x", // 1
+    "  def clear; end", // 2
+    "  def to_s; end", // 3
+    "  def size; end", // 4
+    "  def patched; end", // 5
+    "end", // 6
+    "class Other", // 7
+    "  def size; end", // 8
+    "end", // 9
+    "class Array", // 10
+    "  def patched; end", // 11
+    "  def self.build; end", // 12
+    "end", // 13
+    "h = { x: 1 }", // 14
+    "h.x", // 15
+    "[].clear", // 16
+    "n = 5", // 17
+    "n.to_s", // 18
+    '"x".size', // 19
+    "[].patched", // 20
+    "thing.clear", // 21
+    "Array.build", // 22
+    "sq = Square.new", // 23
+    "sq.size", // 24
+  ].join("\n");
+  const jump = (line: number, end = false) => {
+    const text = src.split("\n")[line];
+    return definition(ctxOf({ "core.rb": src }), uri("core.rb"), {
+      line,
+      character: end ? text.length : text.lastIndexOf(".") + 1,
+    }).map((l) => l.range.start.line);
+  };
+
+  it("does not jump to a same-named method of a project class", () => {
+    for (const line of [15, 16, 18, 19]) {
+      assertEquals(jump(line), [], `${line}`);
+    }
+  });
+
+  it("jumps to a method the project adds to the core class", () => {
+    assertEquals(jump(20), [11]);
+    assertEquals(jump(22), [12]);
+  });
+
+  it("still matches by name when the receiver does not type", () => {
+    assertEquals(jump(21), [2]);
+  });
+
+  it("reads the receiver with the cursor just past the name", () => {
+    assertEquals(jump(24, true), [4]);
+    for (const line of [15, 16, 18, 19]) {
+      assertEquals(jump(line, true), [], `${line}`);
+    }
+  });
+});
+
 describe("value constants", () => {
   const src = [
     "LIMIT = 9", // 0

@@ -3,10 +3,22 @@ import { constantPath } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Def, Loc, Pos, Range } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
-import { knownMissing } from "./reach.ts";
+import { reached } from "./reach.ts";
 
-export const definition = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
+/** Just past a word is still on it: the `x` of `{ x: 1 }`, not the `:`. */
+export const onWord = ({ ws, resolver }: Ctx, uri: string, at: Pos): Pos => {
+  const line = (ws.fileText(uri) ?? "").split("\n")[at.line] ?? "";
+  const last = { line: at.line, character: at.character - 1 };
+  return at.character > 0 && !/^[\w?!]/.test(line.slice(at.character)) &&
+      /[\w?!]/.test(line[last.character] ?? "") &&
+      resolver.wordAt(uri, at) === resolver.wordAt(uri, last)
+    ? last
+    : at;
+};
+
+export const definition = (ctx: Ctx, uri: string, at: Pos): Loc[] => {
   const { ws, resolver } = ctx;
+  const pos = onWord(ctx, uri, at);
   const word = resolver.wordAt(uri, pos);
   if (!word) return [];
   const local = resolver.resolveLocal(uri, pos, word);
@@ -46,27 +58,26 @@ export const definition = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {
     }
   }
 
-  // `recv.word` where recv's whole chain is visible and lacks `word`: no
-  // same-named method elsewhere stands in (hover agrees).
+  // `recv.word` on a receiver that types goes where Ruby dispatches it, or
+  // nowhere (hover agrees). Only an unknown receiver is matched by name.
   const call = node?.parent?.type === "call" &&
       node.parent.childForFieldName("method")?.id === node.id
     ? node.parent
     : null;
   const recv = call?.childForFieldName("receiver");
-  if (recv && knownMissing(ctx, uri, recv, word)) return [];
+  const places = (defs: Def[]) =>
+    uniquePlaces(defs).map(({ uri, range }) => ({ uri, range }));
+  const typed = recv ? reached(ctx, uri, recv, word) : null;
+  if (typed) return places(typed);
 
   const found = (ws.defs.get(word) ?? []).filter((d) =>
     !resolver.outOfReach(uri, node, d)
   );
-
-  let narrowed = found;
-  if (found.length > 1) {
-    // A one-hop inferred receiver type filters candidates to that class chain,
-    // ahead of the enclosing-class/superclass/same-file tiers.
-    const typed = receiverNarrow(ctx, uri, pos, word);
-    narrowed = typed ?? resolver.contextCandidates(uri, pos, found) ?? found;
-  }
-  return uniquePlaces(narrowed).map(({ uri, range }) => ({ uri, range }));
+  return places(
+    found.length > 1
+      ? resolver.contextCandidates(uri, pos, found) ?? found
+      : found,
+  );
 };
 
 /** The defs less any at the place of an earlier one: `module_function :a`
@@ -77,30 +88,6 @@ export const uniquePlaces = (defs: Def[]): Def[] => {
     const at = `${start.line}:${start.character}:${uri}`;
     return !seen.has(at) && !!seen.add(at);
   });
-};
-
-// When `word` is the method of a call `recv.word`, type `recv` one hop and keep
-// the defs Ruby dispatches to: `callTargets`, the same path hover reads, so the
-// two agree. null when nothing types (fall through to the context tiers).
-const receiverNarrow = (
-  ctx: Ctx,
-  uri: string,
-  pos: Pos,
-  word: string,
-): Def[] | null => {
-  const { ws, resolver } = ctx;
-  const node = ws.fileTree(uri)?.rootNode.descendantForPosition({
-    row: pos.line,
-    column: pos.character,
-  });
-  const call = node?.parent?.type === "call" &&
-      node.parent.childForFieldName("method")?.id === node.id
-    ? node.parent
-    : null;
-  const recv = call?.childForFieldName("receiver");
-  if (!recv) return null;
-  const targets = resolver.callTargets(uri, recv, word);
-  return targets.length > 0 ? targets : null;
 };
 
 export const references = (ctx: Ctx, uri: string, pos: Pos): Loc[] => {

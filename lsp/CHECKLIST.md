@@ -175,7 +175,8 @@ Show every method the engine or the project can actually reach.
 - [x] `Factory.build` jumps to `def self.build`. `shipped`
 - [x] A call on a typed or constant receiver jumps to the one override Ruby
       calls, the same def hover names: `include`s before the superclass, and
-      `extend` for `Kid.walk`. `shipped`
+      `extend` for `Kid.walk`. On a core value (`[].clear`, `{ x: 1 }.x`) only a
+      method the project adds to that class counts. `shipped`
 - [x] Mixins follow Ruby's `ancestors`: `include A, B` and `extend A, B` put `A`
       first, a later `include` is nearer, a repeated one does nothing, and
       `prepend P` answers before the class's own method. Hover, definition,
