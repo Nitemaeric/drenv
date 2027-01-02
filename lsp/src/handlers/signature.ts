@@ -1,21 +1,16 @@
-// The same specifier as ruby.ts, so both share one loaded module.
-// deno-lint-ignore no-import-prefix
-import { Parser, type Tree } from "npm:web-tree-sitter@0.25.3";
-
 import {
   CORE_CLASSES,
   enclosingMethod,
   selfKind,
   unwrapParens,
 } from "../resolve.ts";
-import { parseWith } from "../grammar-gaps.ts";
-import type { Node } from "../ruby.ts";
+import type { Node, Tree } from "../ruby.ts";
 import type { ApiEntry, Def, Pos, YardSig } from "../types.ts";
 import { typeArms } from "../yard.ts";
 import { isTopLevel } from "./additions.ts";
 import { constructors } from "./constructor.ts";
 import type { Ctx } from "./ctx.ts";
-import { engineChain } from "./engine-receiver.ts";
+import { definedInWorkspace, engineChain } from "./engine-receiver.ts";
 import { reachable, reached } from "./reach.ts";
 
 const entryFor = (
@@ -63,21 +58,6 @@ const onNode = (node: Node, pos: Pos): boolean =>
   pos.character >= node.startPosition.column &&
   pos.character < node.endPosition.column;
 
-/** `Geometry`, `(Geometry)`, and `::Geometry`. `Foo::Geometry` is not.
- * `:: Geometry` is still Geometry. The label keeps the source text. */
-const engineReceiverKey = (receiver: Node): string | null => {
-  const bare = unwrapParens(receiver) ?? receiver;
-  if (bare.type === "constant") return bare.text;
-  if (bare.type === "scope_resolution" && !bare.childForFieldName("scope")) {
-    const name = bare.childForFieldName("name");
-    if (
-      name?.type === "constant" && /^[A-Z]\w*$/.test(name.text) &&
-      bare.text.trimStart().startsWith("::")
-    ) return name.text;
-  }
-  return null;
-};
-
 const engineSingletonOnly = (
   ctx: Ctx,
   receiver: string,
@@ -87,6 +67,17 @@ const engineSingletonOnly = (
     e.label === method
   );
   return !!matches?.length && matches.every((e) => e.singleton);
+};
+
+/** The project's defs that replace an engine module's method. A def written
+ * in the module's body counts too: the engine's module extends itself. */
+const overriding = (ctx: Ctx, module: string, name: string): Def[] => {
+  const singleton = ctx.resolver.nearestMethods(module, name, true);
+  return singleton.length > 0
+    ? singleton
+    : (ctx.ws.defs.get(name) ?? []).filter((d) =>
+      d.kind === "method" && d.container === module
+    );
 };
 
 /** True when the cursor is among this call's arguments: between its
@@ -122,6 +113,16 @@ const closedBefore = (call: Node, pos: Pos): boolean => {
   const close = args?.lastChild;
   return !!close && close.type === ")" && !close.isMissing &&
     beforeOrAt(pos, close.endPosition.row, close.endPosition.column);
+};
+
+/** True when the cursor is inside the block of a call written without
+ * parentheses: what is typed there is no argument of that call. */
+const inBlock = (call: Node, pos: Pos): boolean => {
+  const args = call.childForFieldName("arguments");
+  if (args?.firstChild?.type === "(") return false;
+  const block = call.childForFieldName("block")?.startPosition;
+  return !!block && (pos.line > block.row ||
+    (pos.line === block.row && pos.character > block.column));
 };
 
 /** Stands in for the argument not typed yet. */
@@ -199,7 +200,7 @@ const blankedAt = (
 /** The token before the cursor that leaves a call waiting for an argument,
  * read from the text where the tree does not hold it. */
 type Waiting = {
-  kind: "comma" | "keyword" | "name" | "(";
+  kind: "comma" | "keyword" | "arrow" | "name" | "(";
   start: number;
   end: number;
   row: number;
@@ -219,6 +220,7 @@ const waitingText = (
   });
   if (head.endsWith(",")) return at("comma", 1);
   if (head.endsWith("(")) return at("(", 1);
+  if (head.endsWith("=>")) return at("arrow", 2);
   if (/[\p{L}\p{N}_?!]:$/u.test(head)) return at("keyword", 1);
   const name = /(?<![:@$\p{L}\p{N}_])[\p{L}_][\p{L}\p{N}_]*[?!]?$/u.exec(head);
   return name && at("name", name[0].length);
@@ -235,18 +237,13 @@ const openCall = (token: Node): Node | null => {
     : null;
 };
 
-// One per grammar, to parse a buffer the workspace does not hold.
-const sideParsers = new WeakMap<Tree["language"], Parser>();
+/** CPU time in ms for parsing the buffer again. Whole code takes about 1.2 ms
+ * per 1,000 characters; a long broken file can take seconds, and then there
+ * is no answer. */
+const asideTime = (text: string): number => 50 + text.length * 0.002;
 
-const parseAside = (like: Tree, text: string): Tree | null => {
-  let parser = sideParsers.get(like.language);
-  if (!parser) {
-    parser = new Parser();
-    parser.setLanguage(like.language);
-    sideParsers.set(like.language, parser);
-  }
-  return parseWith(parser, text);
-};
+const parseAside = (ctx: Ctx, text: string): Tree | null =>
+  ctx.ws.parseWithin(text, asideTime(text));
 
 /** The signature of this call, if it takes an argument. */
 const signTaking = (ctx: Ctx, uri: string, call: Node, pos: Pos): unknown => {
@@ -309,9 +306,40 @@ const waitingSignature = (
   return signTaking(ctx, uri, token, pos);
 };
 
+/** The text with the `(` of each call left open on a line above `row` blanked:
+ * the repair closed it, which a plain parse of the typed text cannot, and then
+ * the calls below are read as its arguments. */
+const withoutOpenAbove = (
+  tree: Tree,
+  text: string,
+  end: number,
+  row: number,
+): string => {
+  const lines = text.split("\n");
+  let out = text;
+  for (
+    let node = leafBefore(tree, text, end);
+    node;
+    node = node.parent
+  ) {
+    const open = node.type === "argument_list" ? node.firstChild : null;
+    if (open?.type !== "(" || open.startPosition.row >= row) continue;
+    const close = node.lastChild!;
+    const { row: r, column } = close.startPosition;
+    // A `)` past the end of the real line is not one that was typed.
+    if (close.type === ")" && column < lines[r]!.trimEnd().length) continue;
+    const at = offsetOf(text, {
+      line: open.startPosition.row,
+      character: open.startPosition.column,
+    });
+    out = out.slice(0, at) + " " + out.slice(at + 1);
+  }
+  return out;
+};
+
 /** The signature of the call that `token`, blanked in the workspace tree,
  * leaves waiting for an argument: the buffer is parsed again as typed, with a
- * name at the cursor. This is the one parse a request may cost. */
+ * name at the cursor, and `closers` after it. */
 const pendingSignature = (
   ctx: Ctx,
   uri: string,
@@ -319,6 +347,7 @@ const pendingSignature = (
   text: string,
   token: Waiting,
   pos: Pos,
+  closers = "",
 ): unknown => {
   const offset = offsetOf(text, pos);
   const name = token.kind === "name";
@@ -328,10 +357,10 @@ const pendingSignature = (
   ) return null;
   const after = text.slice(offset);
   const space = /^[\p{L}\p{N}_]/u.test(after) ? " " : "";
+  const typed = withoutOpenAbove(tree, text, token.end, token.row);
   const patched = parseAside(
-    tree,
-    text.slice(0, offset) + PENDING + space +
-      after,
+    ctx,
+    typed.slice(0, offset) + PENDING + space + closers + typed.slice(offset),
   );
   if (!patched) return null;
   try {
@@ -412,12 +441,183 @@ const commandSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   return call ? signCall(ctx, uri, call, pos) : null;
 };
 
-export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
+/** What closes the `#{` the line is left in, inside a string not closed yet:
+ * the open brackets, the `}` and the quote. Null anywhere else. */
+const openInterpolation = (line: string): string | null => {
+  const open: string[] = [];
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    const top = open.at(-1);
+    if (top === '"' || top === "'") {
+      if (ch === "\\") i++;
+      else if (ch === top) open.pop();
+      else if (top === '"' && ch === "#" && line[i + 1] === "{") {
+        open.push("}");
+        i++;
+      }
+    } else if (ch === "#") return null;
+    else if (ch === '"' || ch === "'") open.push(ch);
+    else if ("([{".includes(ch)) open.push(")]}"["([{".indexOf(ch)]!);
+    else if (ch === top) open.pop();
+  }
+  return open.includes("}") && open.includes('"')
+    ? open.reverse().join("")
+    : null;
+};
+
+/** Signature help inside `"#{…` before the string is closed: the tree holds
+ * none of it, so the buffer is parsed again with it closed. Undefined where
+ * the line leaves no `#{` open, and nothing is parsed. */
+const stringSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
+  const tree = ctx.ws.fileTree(uri);
+  const text = ctx.ws.fileText(uri);
+  if (!tree || text === undefined) return undefined;
+  const line = text.split("\n")[pos.line] ?? "";
+  const closers = openInterpolation(line.slice(0, pos.character));
+  if (!closers || line.slice(pos.character).trim()) return undefined;
+  const offset = offsetOf(text, pos);
+  const waiting = waitingText(
+    text,
+    text.slice(0, offset).trimEnd().length,
+    pos.line,
+  );
+  const named = waiting?.kind === "name" || waiting?.kind === "keyword";
+  if (waiting && !(named && waiting.end === offset)) {
+    return pendingSignature(ctx, uri, tree, text, waiting, pos, closers);
+  }
+  const patched = parseAside(
+    ctx,
+    text.slice(0, offset) + closers + text.slice(offset),
+  );
+  if (!patched) return null;
+  try {
+    return enclosingSignature(ctx, uri, patched, pos);
+  } finally {
+    patched.delete();
+  }
+};
+
+/** A writer or index call the cursor is giving an argument to: `x.hp = |`,
+ * `x[|`, `x[1] = |`. `column` is where its receiver ends, `active` the
+ * argument, `value` what is typed after the `[` or `=`. */
+type Written = {
+  method: string;
+  column: number;
+  active: number;
+  value: string;
+};
+
+const writtenAt = (line: string): Written | null => {
+  // Strings hold no brackets. A quote left over is the one the cursor is in.
+  const code = line.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
+    (s) => "s".repeat(s.length),
+  );
+  if (/["'#]|^\s*def\b/.test(code)) return null;
+  /** The `[` that the text before `end` is left inside, and its commas. */
+  const bracket = (end: number): { at: number; commas: number } | null => {
+    let depth = 0;
+    let commas = 0;
+    for (let i = end - 1; i >= 0; i--) {
+      const ch = code[i]!;
+      if (")]}".includes(ch)) depth++;
+      else if ("([{".includes(ch)) {
+        if (depth-- === 0) return ch === "[" ? { at: i, commas } : null;
+      } else if (ch === "," && depth === 0) commas++;
+    }
+    return null;
+  };
+  // `x[` reads an element. `puts [` is an array.
+  const indexes = (at: number) => /[\p{L}\p{N}_)\]}]$/u.test(code.slice(0, at));
+  let depth = 0;
+  let commas = 0;
+  for (let i = code.length - 1; i >= 0; i--) {
+    const ch = code[i]!;
+    const value = code.slice(i + 1);
+    if (")]}".includes(ch)) depth++;
+    else if ("([{".includes(ch)) {
+      if (depth > 0) depth--;
+      else if (ch === "[" && indexes(i)) {
+        return { method: "[]", column: i, active: commas, value };
+      } // `x.hp=(|`
+      else if (ch !== "(" || !/=\s*$/.test(code.slice(0, i))) return null;
+    } else if (depth > 0) continue;
+    else if (ch === ",") commas++;
+    else if (ch === ";") return null;
+    else if (
+      ch === "=" && !/[=<>!+\-*\/%|&^~]$/.test(code.slice(0, i)) &&
+      !/^[=~>]/.test(value)
+    ) {
+      if (commas > 0) return null;
+      const left = code.slice(0, i).trimEnd();
+      const name = /(?:&\.|\.)([\p{L}_][\p{L}\p{N}_]*)$/u.exec(left);
+      if (name) {
+        return { method: `${name[1]}=`, column: name.index, active: 0, value };
+      }
+      const inner = left.endsWith("]") ? bracket(left.length - 1) : null;
+      if (!inner || !indexes(inner.at)) return null;
+      const empty = !left.slice(inner.at + 1, -1).trim();
+      return {
+        method: "[]=",
+        column: inner.at,
+        active: empty ? 0 : inner.commas + 1,
+        value,
+      };
+    }
+  }
+  return null;
+};
+
+/** The expression of the tree that ends at this column. */
+const endingAt = (tree: Tree, row: number, column: number): Node | null => {
+  let node = tree.rootNode.descendantForPosition(
+    { row, column: Math.max(0, column - 1) },
+    { row, column },
+  );
+  const ends = (n: Node) =>
+    n.endPosition.row === row && n.endPosition.column === column;
+  if (!node || !ends(node)) return null;
+  while (
+    node.parent && ends(node.parent) &&
+    /^(call|element_reference|scope_resolution|parenthesized_statements)$/
+      .test(node.parent.type)
+  ) node = node.parent;
+  // The `)` or `]` that ends a call stands for the call.
+  return node.isNamed ? node : node.parent;
+};
+
+const writtenSignature = (
+  ctx: Ctx,
+  uri: string,
+  written: Written,
+  pos: Pos,
+): unknown => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return null;
-  const command = commandSignature(ctx, uri, pos);
-  if (command) return command;
+  const recv = endingAt(tree, pos.line, written.column);
+  if (!recv || engineChain(ctx, uri, recv)) return null;
+  const def = memberDef(ctx, uri, recv, recv, written.method);
+  return def
+    ? renderUser(
+      ctx,
+      uri,
+      def,
+      recv,
+      pos,
+      `${recv.text}.${written.method}`,
+      written.active,
+    )
+    : null;
+};
 
+/** The signature of the nearest call of the tree whose arguments hold the
+ * cursor, else of the call just before it. */
+const enclosingSignature = (
+  ctx: Ctx,
+  uri: string,
+  tree: Tree,
+  pos: Pos,
+): unknown => {
   const at = (column: number): Node | null =>
     tree.rootNode.descendantForPosition({
       row: pos.line,
@@ -431,8 +631,31 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const owner = argumentOwner(node, pos);
   if (owner) node = owner;
   // `f.go(1, 2)|` and the block after it are past that call.
-  while (node && closedBefore(node, pos)) node = callFrom(node.parent);
+  while (node && (closedBefore(node, pos) || inBlock(node, pos))) {
+    node = callFrom(node.parent);
+  }
   return node ? signCall(ctx, uri, node, pos) : null;
+};
+
+export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
+  const tree = ctx.ws.fileTree(uri);
+  if (!tree) return null;
+  const line = ctx.ws.fileText(uri)?.split("\n")[pos.line] ?? "";
+  const written = writtenAt(line.slice(0, pos.character));
+  // `x.hp = take |` may be typing an argument of `take`, not of `hp=`.
+  const command = !!written &&
+    /[\p{L}\p{N}_?!][ \t]+(?![-=+*\/<>&|?:.,)\]}])/u.test(
+      written.value.trimStart(),
+    );
+  const own = () => written && writtenSignature(ctx, uri, written, pos);
+  const first = !command && own();
+  if (first) return first;
+  // One parse of the buffer a request: after that of a string not closed yet,
+  // only the tree is read.
+  const inString = stringSignature(ctx, uri, pos);
+  return inString ||
+    (inString === undefined && commandSignature(ctx, uri, pos)) ||
+    enclosingSignature(ctx, uri, tree, pos) || own() || null;
 };
 
 /** The signature of this call, with the parameter being typed at `pos`. A
@@ -465,15 +688,18 @@ const signCall = (ctx: Ctx, uri: string, node: Node, pos: Pos): unknown => {
 
   // Direct engine receiver (Geometry, args.*, …), else one-hop typed variable.
   // An engine entry wins unchanged: no YARD types and no arrow.
-  // `(Geometry)` and `::Geometry` are that engine module. The label keeps
-  // the receiver text the cursor is on.
-  let entry = entryFor(
-    ctx,
-    engineChain(ctx, uri, receiverNode) ?? engineReceiverKey(receiverNode) ??
-      receiver,
-    method,
-    true,
-  );
+  // `(Geometry)` and `::Geometry` are that engine module, a project's
+  // `Game::Geometry` is not. The label keeps the receiver text.
+  const chain = engineChain(ctx, uri, receiverNode);
+  // `module Geometry; def self.distance` in the project replaces the
+  // engine's, as hover and diagnostics have it.
+  if (chain && definedInWorkspace(ctx, chain, method)) {
+    const def = settled(overriding(ctx, chain, method), uri);
+    return def
+      ? renderUser(ctx, uri, def, node, pos, `${receiver}.${method}`)
+      : null;
+  }
+  let entry = chain ? entryFor(ctx, chain, method, true) : undefined;
   if (!entry && receiverNode) {
     const cls = ctx.resolver.receiverType(uri, receiverNode)?.class;
     if (cls) {
@@ -492,6 +718,7 @@ const signCall = (ctx: Ctx, uri: string, node: Node, pos: Pos): unknown => {
       node,
       pos,
       reads(ctx, uri, pos),
+      arrowKey(ctx, uri, pos),
     );
     return {
       signatures: [{
@@ -611,6 +838,15 @@ const wordAt = (call: Node, pos: Pos): Node | undefined => {
 const skippable = (labels: string[], slot: number): boolean =>
   paramKind(labels[slot]!) === "rest" || labels[slot]!.includes("=");
 
+/** The name of a `:name =>` key written just before the cursor with no value
+ * yet. The tree holds no pair for it. */
+const arrowKey = (ctx: Ctx, uri: string, pos: Pos): string | undefined => {
+  const text = ctx.ws.fileText(uri) ?? "";
+  const end = offsetOf(text, pos);
+  return /(?<![\p{L}\p{N}_:]):([\p{L}_][\p{L}\p{N}_]*[?!]?)\s*=>\s*$/u
+    .exec(text.slice(Math.max(0, end - 200), end))?.[1];
+};
+
 /** The parameter for the argument at the cursor, or `labels.length` when there
  * is none: a client highlights nothing for an index out of range. A keyword goes to the
  * parameter of that name wherever it is written, else to `**`. Positional
@@ -623,6 +859,7 @@ const activeParameter = (
   call: Node,
   pos: Pos,
   known: (word: Node) => boolean,
+  arrow?: string,
 ): number => {
   const typed = typedIndex(call, pos);
   const none = labels.length;
@@ -654,8 +891,10 @@ const activeParameter = (
   const startingWith = (text: string) =>
     open.find((k) => k.name.startsWith(text))?.index;
 
-  if (current && isHashArgument(current)) {
-    const name = keywordOf(current);
+  const arrowed = arrow !== undefined &&
+    (!current || current.text === `:${arrow}`);
+  if (arrowed || (current && isHashArgument(current))) {
+    const name = arrowed ? arrow : keywordOf(current!);
     if (name === undefined) return other;
     const exact = labels.findIndex((label, i) =>
       kinds[i] === "keyword" && label.startsWith(`${name}:`)
@@ -888,11 +1127,18 @@ const pickOverload = (
   return fit.length === 1 ? fit[0]!.sig : null;
 };
 
+/** A parameter with its type, keeping the `*`, `**` or `&` it is written
+ * with. */
 const pieceOf = (
   name: string,
   label: string,
   type: string | undefined,
-): string => type ? `${name}: ${formatType(type)}` : label;
+): string =>
+  type
+    ? `${/^[*&]*/.exec(label)![0]}${name.replace(/^[*&]+/, "")}: ${
+      formatType(type)
+    }`
+    : label;
 
 const renderUser = (
   ctx: Ctx,
@@ -901,6 +1147,8 @@ const renderUser = (
   call: Node,
   pos: Pos,
   head: string,
+  /** The argument being typed, where `call` has no argument list to say. */
+  argument?: number,
 ): unknown => {
   const { resolver } = ctx;
   const overloads = target.tags?.overloads ?? [];
@@ -909,7 +1157,11 @@ const renderUser = (
   let written: string[];
   let ret: string | undefined;
   if (overloads.length) {
-    const sig = pickOverload(overloads, call, pos, reads(ctx, uri, pos));
+    const sig = argument === undefined
+      ? pickOverload(overloads, call, pos, reads(ctx, uri, pos))
+      : overloads.length === 1
+      ? overloads[0]!
+      : null;
     if (!sig) return null;
     pieces = sig.params.map((p) => pieceOf(p.name, p.label, p.type));
     written = sig.params.map((p) => p.label);
@@ -925,7 +1177,15 @@ const renderUser = (
   // `new` returns the instance, whatever `initialize` does.
   if (target.name === "initialize" && head !== "super") ret = undefined;
 
-  const active = activeParameter(written, call, pos, reads(ctx, uri, pos));
+  const active = argument === undefined
+    ? activeParameter(
+      written,
+      call,
+      pos,
+      reads(ctx, uri, pos),
+      arrowKey(ctx, uri, pos),
+    )
+    : positionalSlot(written.map(paramKind), argument) ?? written.length;
   const arrow = ret ? ` → ${formatType(ret)}` : "";
   const doc = target.doc
     ? {
@@ -982,6 +1242,49 @@ const superSignature = (
   return def ? renderUser(ctx, uri, def, call, pos, "super") : null;
 };
 
+/** The project method that a call of `method` on `recv` at `call` runs. */
+const memberDef = (
+  ctx: Ctx,
+  uri: string,
+  call: Node,
+  recv: Node,
+  method: string,
+): Def | undefined => {
+  const { resolver } = ctx;
+  const bare = unwrapParens(recv) ?? recv;
+  // `(Game)::Host` and `(Foo::Bar)` name that class. `Game::(Host)` is a call.
+  // `HERO = Player.new` is an instance.
+  const at = resolver.receiverClass(uri, recv);
+  if (bare.type === "self") return selfMethod(ctx, uri, call, method);
+  if (at?.singleton) {
+    return settled(
+      constructors(ctx, uri, call) ??
+        resolver.nearestMethods(at.cls, method, true),
+      uri,
+    );
+  }
+  const guess = resolver.receiverType(uri, recv);
+  const arms = guess?.classes ?? (guess?.class ? [guess.class] : []);
+  const found: Def[] = [];
+  for (const cls of arms) {
+    if (!cls || CORE_CLASSES.has(cls)) continue;
+    const copies = resolver.nearestMethods(cls, method);
+    if (copies.length === 0) continue;
+    const hit = settled(copies, uri);
+    if (!hit) return undefined;
+    found.push(hit);
+  }
+  const own = new Set(found).size === 1 ? found[0] : undefined;
+  if (own || (guess?.classes?.length ?? 1) !== 1 || method === "new") {
+    return own;
+  }
+  // What hover finds past the class itself: `K.include M`, `obj.extend(M)`.
+  return onlyOwner(
+    reached(ctx, uri, call.childForFieldName("method"), method) ?? [],
+    uri,
+  );
+};
+
 const userSignature = (
   ctx: Ctx,
   uri: string,
@@ -991,42 +1294,8 @@ const userSignature = (
   method: string,
   pos: Pos,
 ): unknown => {
-  const { resolver } = ctx;
-  let def: Def | undefined;
-  const bare = unwrapParens(recv) ?? recv;
-  // `(Game)::Host` and `(Foo::Bar)` name that class. `Game::(Host)` is a call.
-  // `HERO = Player.new` is an instance.
-  const at = resolver.receiverClass(uri, recv);
-  if (bare.type === "self") {
-    def = selfMethod(ctx, uri, call, method);
-  } else if (at?.singleton) {
-    def = settled(
-      constructors(ctx, uri, call) ??
-        resolver.nearestMethods(at.cls, method, true),
-      uri,
-    );
-  } else {
-    const guess = resolver.receiverType(uri, recv);
-    const arms = guess?.classes ?? (guess?.class ? [guess.class] : []);
-    const found: Def[] = [];
-    for (const cls of arms) {
-      if (!cls || CORE_CLASSES.has(cls)) continue;
-      const copies = resolver.nearestMethods(cls, method);
-      if (copies.length === 0) continue;
-      const hit = settled(copies, uri);
-      if (!hit) return null;
-      found.push(hit);
-    }
-    if (new Set(found).size === 1) def = found[0];
-  }
-  // What hover finds past the class itself: `K.include M`, `obj.extend(M)`.
-  const one = (resolver.receiverType(uri, recv)?.classes?.length ?? 1) === 1;
-  if (!def && one && bare.type !== "self" && method !== "new") {
-    def = onlyOwner(
-      reached(ctx, uri, call.childForFieldName("method"), method) ?? [],
-      uri,
-    );
-  }
-  if (!def) return null;
-  return renderUser(ctx, uri, def, call, pos, `${receiver}.${method}`);
+  const def = memberDef(ctx, uri, call, recv, method);
+  return def
+    ? renderUser(ctx, uri, def, call, pos, `${receiver}.${method}`)
+    : null;
 };

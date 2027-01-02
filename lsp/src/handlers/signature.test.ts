@@ -13,6 +13,7 @@ import { YardRenderer } from "../yard.ts";
 import { EngineIndex } from "../engine.ts";
 import type { Ctx } from "./ctx.ts";
 import { signatureHelp } from "./signature.ts";
+import process from "node:process";
 
 const GEOMETRY_RB = `module Geometry
   # Instance wrapper. Constant calls must not use this signature.
@@ -1075,7 +1076,7 @@ describe("signature help for a half-typed keyword", () => {
     inside(2, "go(1, spe«)");
     assertEquals(
       sig("end\nShip.new.many(1, la«)"),
-      "Ship.new.many(more: Integer, last: 1) @1",
+      "Ship.new.many(*more: Integer, last: 1) @1",
     );
   });
 
@@ -1529,6 +1530,38 @@ end
     ) assertEquals(parses(FILE(line)), [0, true], line);
   });
 
+  it("gives no answer when parsing the text again takes too long", () => {
+    // One unclosed row of a data table: a plain parse takes seconds.
+    const rows = Array.from(
+      { length: 12_000 },
+      (_, i) => `  { id: ${i}, x: 1, y: 2 },`,
+    );
+    rows[10] = "  { id: 10, x: 1, ";
+    const line = 's = "#{two(1,';
+    const ws = new Workspace(ruby);
+    const resolver = new Resolver(ws);
+    const yard = new YardRenderer(resolver);
+    const uri = "file:///test/slow.rb";
+    ws.indexFile(
+      uri,
+      `def two(a, b); end\ndef f\n${line}\nend\nE = [\n${rows.join("\n")}\n]\n`,
+    );
+    // CPU time, so that a busy computer does not fail the test.
+    const start = process.cpuUsage();
+    const help = signatureHelp(
+      { ws, resolver, yard, engine: ctx.engine },
+      uri,
+      { line: 2, character: line.length },
+    );
+    const used = process.cpuUsage(start);
+    const took = (used.user + used.system) / 1000;
+    assertEquals(help, null);
+    assert(took < 2500, `${took} ms`);
+    // The parser goes on working.
+    ws.indexFile(uri, "def two(a, b); end\ntwo 1, 2\n");
+    assertEquals(ws.fileTree(uri)!.rootNode.hasError, false);
+  });
+
   it("parses once when what was typed is blanked", () => {
     assertEquals(parses("def two(a, b); end\ndef f\n  two 1,‸\nend\n"), [
       1,
@@ -1554,5 +1587,169 @@ describe("signature help past the last parameter", () => {
         ["a, ...", "1, 2, 3, ", "1"],
       ]
     ) assertEquals(active(params, args), want, `(${params}) ${args}`);
+  });
+});
+
+describe("signature help shows the call being typed", () => {
+  const SRC = (body: string) =>
+    `class Player
+  def m(a, b, c = 1); end
+  def kw(a, speed: 1, mode: 2); end
+end
+def take(n, k = 1); end
+def tick args
+  pl = Player.new
+  top = 1
+${body}
+end
+`;
+  const sig = (body: string) => helpIn({ "main.rb": SRC(body) }).sig;
+
+  it("does not sign a paren-less call from inside its do block", () => {
+    for (
+      const body of [
+        "  pl.m 1, 2 do |q|\n    top ‸\n  end",
+        "  pl.m 1, 2 do |q|\n    ‸\n  end",
+        "  pl.m 1, 2 do |q‸|\n  end",
+        "  pl.m 1, 2 do ‸\n  end",
+      ]
+    ) assertEquals(sig(body), null, body);
+    assertEquals(
+      sig("  pl.m 1, 2 do |q|\n    take ‸\n  end"),
+      "take(n, k = 1) @0",
+    );
+    // The block of an argument leaves the outer parentheses signed.
+    assertEquals(
+      sig("  take(pl.m 1 do\n    ‸\n  end)"),
+      "take(n, k = 1) @0",
+    );
+  });
+
+  it("reads `:mode =>` with no value as that keyword", () => {
+    const want = "pl.kw(a, speed: 1, mode: 2) @2";
+    for (
+      const line of [
+        "  pl.kw(1, :mode => ‸)",
+        "  pl.kw 1, :mode => ‸",
+        "  pl.kw(1, :mode =>‸",
+      ]
+    ) assertEquals(sig(line), want, line);
+  });
+
+  it("is not taken over by a `(` left open on an earlier line", () => {
+    for (const open of ["take(top", "take(top,", "take("]) {
+      for (const after of ["", "\n", "\n  x = 1"]) {
+        const body = `  y = ${open}\n  pl.m 1, ‸${after}`;
+        assertEquals(sig(body), "pl.m(a, b, c = 1) @1", body);
+      }
+    }
+  });
+});
+
+describe("signature help for writers, index calls and open strings", () => {
+  const SRC = (body: string) =>
+    `class Player
+  attr_accessor :hp
+  def [](i); end
+  def []=(i, v); end
+  def m(a, b); end
+end
+def take(n); end
+def tick args
+  pl = Player.new
+  i = 1
+${body}
+end
+`;
+  const sig = (body: string) => helpIn({ "main.rb": SRC(body) }).sig;
+
+  it("signs them", () => {
+    for (
+      const [line, want] of [
+        ["pl.hp = ‸", "pl.hp=(hp) @0"],
+        ["pl.hp=‸", "pl.hp=(hp) @0"],
+        ["pl.hp=(‸)", "pl.hp=(hp) @0"],
+        ["pl.hp = 1 + ‸", "pl.hp=(hp) @0"],
+        ["pl[‸]", "pl.[](i) @0"],
+        ["pl[‸", "pl.[](i) @0"],
+        ["pl[i ‸]", "pl.[](i) @0"],
+        ["pl[1] = ‸", "pl.[]=(i, v) @1"],
+        ["pl.[](‸)", "pl.[](i) @0"],
+        ["take(pl[‸])", "pl.[](i) @0"],
+        ["pl[take(‸)]", "take(n) @0"],
+        ["pl.hp = take ‸", "take(n) @0"],
+        ['s = "#{pl.m(1,‸', "pl.m(a, b) @1"],
+        ['s = "#{pl.m(‸', "pl.m(a, b) @0"],
+        ['s = "#{pl.m(1‸', "pl.m(a, b) @0"],
+        ['s = "a #{1} #{pl.m 1, ‸', "pl.m(a, b) @1"],
+      ]
+    ) assertEquals(sig(`  ${line}`), want, line);
+  });
+
+  it("stays quiet where there is no such call", () => {
+    for (
+      const line of [
+        "pl.hp == ‸",
+        "pl.hp += ‸",
+        "x = ‸",
+        "x = [‸]",
+        "take [‸]",
+        "# pl[‸",
+        's = "pl[‸"',
+        "a = [1]\n  a[‸]",
+      ]
+    ) assertEquals(sig(`  ${line}`)?.startsWith("pl.") ?? false, false, line);
+  });
+});
+
+describe("signature help on a project's own `Geometry`", () => {
+  const sig = (src: string) => helpIn({ "main.rb": src }).sig;
+
+  it("signs the module Ruby calls, not the engine's by name", () => {
+    const nested = (body: string) =>
+      `module Game\n  module Geometry\n${body}  end\n  def self.go\n    Geometry.distance(‸)\n  end\nend\n`;
+    assertEquals(
+      sig(nested("    def self.distance(a, b, c); end\n")),
+      "Geometry.distance(a, b, c) @0",
+    );
+    // Ruby raises there.
+    assertEquals(sig(nested("")), null);
+  });
+
+  it("signs the project's def that replaces the engine's", () => {
+    for (
+      const def of [
+        "module Geometry\n  def self.distance(a, b, c); end\nend\n",
+        "module Geometry\n  def distance(a, b, c); end\nend\n",
+        "def Geometry.distance(a, b, c); end\n",
+        "module Geometry\n  class << self\n    def distance(a, b, c); end\n  end\nend\n",
+      ]
+    ) {
+      assertEquals(
+        sig(`${def}Geometry.distance(1, ‸)\n`),
+        "Geometry.distance(a, b, c) @1",
+        def,
+      );
+    }
+  });
+});
+
+describe("typed signature labels", () => {
+  it("keeps the `*`, `**` and `&` of each parameter", () => {
+    const src = `# @param a [Integer]
+# @param b [Integer]
+# @param rest [String]
+# @param speed [Float]
+# @param mode [Symbol]
+# @param opts [Hash]
+# @param blk [Proc]
+def go(a, b = 2, *rest, speed:, mode: :x, **opts, &blk); end
+go(‸)
+`;
+    assertEquals(
+      helpIn({ "main.rb": src }).sig,
+      "go(a: Integer, b: Integer, *rest: String, speed: Float, " +
+        "mode: Symbol, **opts: Hash, &blk: Proc) @0",
+    );
   });
 });

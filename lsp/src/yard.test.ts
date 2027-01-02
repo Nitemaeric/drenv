@@ -90,7 +90,7 @@ describe("YardRenderer.render — tags", () => {
       out,
       "**Yields** (`frame`) each frame\n" +
         "- `frame` ([`Animation`](file:///animation.rb#L5)) — the current frame\n" +
-        "**Yield returns** (`Boolean`) whether to keep going",
+        "\n**Yield returns** (`Boolean`) whether to keep going",
     );
   });
 
@@ -389,6 +389,43 @@ describe("YARD tag types", () => {
     assertEquals(
       y.render("@return [Enemy\n] the foe"),
       "**Returns** (`Enemy`) the foe",
+    );
+  });
+});
+
+describe("YardRenderer.render — what a client would otherwise drop", () => {
+  const y = new YardRenderer(new StubResolver());
+
+  it("keeps angle brackets in prose, and turns RDoc tags to markdown", () => {
+    assertEquals(
+      y.render(
+        "Takes <b>angle</b> in <tt>Array<String></tt>, not Array<Hash>.",
+      ),
+      "Takes **angle** in `Array<String>`, not Array\\<Hash>.",
+    );
+    assertEquals(
+      y.render("a < b, `x<y>` and <https://example.com>"),
+      "a < b, `x<y>` and <https://example.com>",
+    );
+    for (const code of ["```\nList<String>\n```", "Use:\n\n    List<String>"]) {
+      assertEquals(y.render(code), code);
+    }
+  });
+
+  it("lists `@option` keys", () => {
+    assertEquals(
+      y.render(
+        "@option opts [String] :name the name\n@option opts :size (3) the size",
+      ),
+      "**Options**\n- `opts[:name]` (`String`) — the name\n" +
+        "- `opts[:size]` — (3) the size",
+    );
+  });
+
+  it("keeps `@yieldreturn` out of the list above it", () => {
+    assertStringIncludes(
+      y.render("@yieldparam x [Integer]\n@yieldreturn [Boolean] keep it"),
+      "`)\n\n**Yield returns** (`Boolean`) keep it",
     );
   });
 });

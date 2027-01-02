@@ -196,6 +196,12 @@ export class Workspace {
     return this.#fileTree.get(uri);
   }
 
+  /** A parse of text that is not indexed, given up after `ms`: see
+   * `Ruby.parseWithin`. */
+  parseWithin(text: string, ms: number): Tree | null {
+    return this.#ruby.parseWithin(text, ms);
+  }
+
   /** What the stored tree holds differently from the text: half-typed code
    * blanked with spaces, or a closer added at the end of a line. */
   fileRepairs(uri: string): readonly Repair[] {
