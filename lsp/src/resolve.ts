@@ -1455,23 +1455,22 @@ export class Resolver implements ConstResolver {
 
   /** The defs a call of `name` on `recv` dispatches to — hover and definition
    * share this. The nearest owner by Ruby's method resolution order
-   * (`nearestMethods`). When that side has none, the other side stands in so a
-   * lone method stays visible. Empty when the receiver does not type. */
+   * (`nearestMethods`), on the side the receiver is: an instance method is not
+   * there on the class, nor a class method on an instance. Empty when the
+   * receiver does not type. */
   callTargets(uri: string, recv: Node, name: string): Def[] {
     const at = this.receiverClass(uri, recv);
     if (!at) return [];
-    const own = this.nearestMethods(at.cls, name, at.singleton);
-    return own.length > 0
-      ? own
-      : this.nearestMethods(at.cls, name, !at.singleton);
+    return this.nearestMethods(at.cls, name, at.singleton);
   }
 
   /** A module's `def self.x` is answered only by that module: `extend` and
    * `include` hand on its instance methods, never these. And a bare `x` or
    * `self.x` reaches only the side of its class that `self` is on. True when
    * the call of `def` at `node` (`recv.x`, `self.x` or a bare `x`) cannot
-   * reach it, so a word match must not stand in for dispatch. A receiver that
-   * does not type keeps it. */
+   * reach it, so a word match must not stand in for dispatch. The same goes for
+   * the other side of a receiver's class. A receiver that does not type keeps
+   * it. */
   outOfReach(uri: string, node: Node | null | undefined, def: Def): boolean {
     if (node?.type !== "identifier" || !def.container) return false;
     const call = node.parent?.type === "call" &&
@@ -1483,6 +1482,12 @@ export class Resolver implements ConstResolver {
       (!recv || recv.type === "self") && !NAMES_METHOD.has(node.parent!.type) &&
       this.#onOtherSide(node, def)
     ) return true;
+    if (recv && recv.type !== "self") {
+      const at = this.receiverClass(uri, recv);
+      const on = (singleton: boolean) =>
+        this.methodsOf(at!.cls, { singleton }).includes(def);
+      if (at && on(!at.singleton) && !on(at.singleton)) return true;
+    }
     if (!def.singleton) return false;
     if (this.namespaceIndex().get(def.container)?.kind !== "module") {
       return false;

@@ -231,7 +231,7 @@ describe("definition", () => {
     const src = [
       "module Foo",
       "  class Bar",
-      "    def baz",
+      "    def self.baz",
       "    end",
       "  end",
       "  def baz",
@@ -381,7 +381,7 @@ describe("definition", () => {
     const src = [
       "module Foo",
       "  class Bar",
-      "    def baz",
+      "    def self.baz",
       "    end",
       "  end",
       "  def baz",

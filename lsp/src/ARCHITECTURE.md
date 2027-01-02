@@ -459,7 +459,7 @@ export class Resolver implements ConstResolver {
     recv: Node,
   ): { cls: string; singleton: boolean } | null;
   /** The defs `recv.name` dispatches to: `nearestMethods` on the receiver's
-   * class and side, the other side when that is empty. Hover and definition
+   * class and side, never the other side. Hover and definition
    * both read this, so they name the same override (`extend` before the
    * superclass for `Kid.walk`). */
   callTargets(uri: string, recv: Node, name: string): Def[];
