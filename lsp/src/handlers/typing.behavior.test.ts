@@ -815,3 +815,19 @@ describe("`it`, the argument of a block without parameters", () => {
     ) assertEquals(await typed(body), false, body);
   });
 });
+
+describe("an instance of a class with `attr_gtk`", () => {
+  it("has its readers after a dot", async () => {
+    const menuOf = async (body: string) =>
+      (await given({
+        "app/main.rb":
+          `class Game\n  attr_gtk\n  def outputs; 1; end\nend\nclass Foo; end\ndef tick args\n  ${body}.‸\nend\n`,
+      })).complete();
+    const menu = await menuOf("Game.new");
+    assertEquals(menu.item("args")?.detail, "args");
+    assertEquals(menu.item("state")?.detail, "args.state");
+    assertEquals(menu.all("outputs").length, 1);
+    assertEquals(menu.item("outputs")?.detail === "args.outputs", false);
+    assertEquals((await menuOf("Foo.new")).has("state"), false);
+  });
+});

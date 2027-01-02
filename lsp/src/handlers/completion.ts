@@ -9,7 +9,7 @@ import {
   selfKind,
   unwrapParens,
 } from "../resolve.ts";
-import { attrGtkMethods, GLOBALS } from "../chain.ts";
+import { attrGtkMethods, attrGtkOf, GLOBALS } from "../chain.ts";
 import type { Node, Tree } from "../ruby.ts";
 import type { ApiEntry, Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
@@ -290,6 +290,16 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       ) {
         return ranked([
           { origin: "user", items: [...keyItems, ...own] },
+          {
+            origin: "provided",
+            // `game.args = args` is how such an object is handed them.
+            items: readerItems(
+              ctx,
+              attrGtkOf(ctx, guess.class).filter(([name]) =>
+                !own.some((i) => (i as { label: string }).label === name)
+              ),
+            ),
+          },
           ...(resolver.isException(guess.class)
             ? [{
               origin: "provided" as const,
@@ -429,14 +439,12 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   }
   // `outputs`, `state`, … in a class with `attr_gtk`.
   const known = new Set(items.map((i) => i.label));
-  const readers = (node ? attrGtkMethods(ctx, node) : [])
-    .filter(([name]) => !known.has(name))
-    .map(([label, reads]) => ({
-      label,
-      kind: 2, // Method
-      detail: reads,
-      documentation: { kind: "markdown", value: engineDoc(ctx, reads) },
-    }));
+  const readers = readerItems(
+    ctx,
+    (node ? attrGtkMethods(ctx, node) : []).filter(([name]) =>
+      !known.has(name)
+    ),
+  );
   const modules: unknown[] = [];
   for (
     const mod of ["Geometry", "Easing", "GTK", "DR", "Layout", "Grid"]
@@ -570,6 +578,18 @@ const engineDoc = (ctx: Ctx, path: string): string => {
     e.label === path.slice(at + 1)
   )?.doc ?? `DragonRuby \`${path}\``;
 };
+
+/** The rows of the methods `attr_gtk` gives a class, with what each reads. */
+const readerItems = (
+  ctx: Ctx,
+  readers: [name: string, reads: string][],
+): unknown[] =>
+  readers.map(([label, reads]) => ({
+    label,
+    kind: 2, // Method
+    detail: reads,
+    documentation: { kind: "markdown", value: engineDoc(ctx, reads) },
+  }));
 
 /** Keywords as typed. `redo` is one, though it is not offered. */
 const IS_KEYWORD: ReadonlySet<string> = new Set([...KEYWORDS, "redo"]);
