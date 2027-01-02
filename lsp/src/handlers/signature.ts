@@ -122,6 +122,16 @@ const closedBefore = (call: Node, pos: Pos): boolean => {
     beforeOrAt(pos, close.endPosition.row, close.endPosition.column);
 };
 
+/** True when the cursor is inside the block of a call written without
+ * parentheses: what is typed there is no argument of that call. */
+const inBlock = (call: Node, pos: Pos): boolean => {
+  const args = call.childForFieldName("arguments");
+  if (args?.firstChild?.type === "(") return false;
+  const block = call.childForFieldName("block")?.startPosition;
+  return !!block && (pos.line > block.row ||
+    (pos.line === block.row && pos.character > block.column));
+};
+
 /** Stands in for the argument not typed yet. */
 const PENDING = "__drenv_pending";
 
@@ -197,7 +207,7 @@ const blankedAt = (
 /** The token before the cursor that leaves a call waiting for an argument,
  * read from the text where the tree does not hold it. */
 type Waiting = {
-  kind: "comma" | "keyword" | "name" | "(";
+  kind: "comma" | "keyword" | "arrow" | "name" | "(";
   start: number;
   end: number;
   row: number;
@@ -217,6 +227,7 @@ const waitingText = (
   });
   if (head.endsWith(",")) return at("comma", 1);
   if (head.endsWith("(")) return at("(", 1);
+  if (head.endsWith("=>")) return at("arrow", 2);
   if (/[\p{L}\p{N}_?!]:$/u.test(head)) return at("keyword", 1);
   const name = /(?<![:@$\p{L}\p{N}_])[\p{L}_][\p{L}\p{N}_]*[?!]?$/u.exec(head);
   return name && at("name", name[0].length);
@@ -307,6 +318,37 @@ const waitingSignature = (
   return signTaking(ctx, uri, token, pos);
 };
 
+/** The text with the `(` of each call left open on a line above `row` blanked:
+ * the repair closed it, which a plain parse of the typed text cannot, and then
+ * the calls below are read as its arguments. */
+const withoutOpenAbove = (
+  tree: Tree,
+  text: string,
+  end: number,
+  row: number,
+): string => {
+  const lines = text.split("\n");
+  let out = text;
+  for (
+    let node = leafBefore(tree, text, end);
+    node;
+    node = node.parent
+  ) {
+    const open = node.type === "argument_list" ? node.firstChild : null;
+    if (open?.type !== "(" || open.startPosition.row >= row) continue;
+    const close = node.lastChild!;
+    const { row: r, column } = close.startPosition;
+    // A `)` past the end of the real line is not one that was typed.
+    if (close.type === ")" && column < lines[r]!.trimEnd().length) continue;
+    const at = offsetOf(text, {
+      line: open.startPosition.row,
+      character: open.startPosition.column,
+    });
+    out = out.slice(0, at) + " " + out.slice(at + 1);
+  }
+  return out;
+};
+
 /** The signature of the call that `token`, blanked in the workspace tree,
  * leaves waiting for an argument: the buffer is parsed again as typed, with a
  * name at the cursor. This is the one parse a request may cost. */
@@ -326,10 +368,10 @@ const pendingSignature = (
   ) return null;
   const after = text.slice(offset);
   const space = /^[\p{L}\p{N}_]/u.test(after) ? " " : "";
+  const typed = withoutOpenAbove(tree, text, token.end, token.row);
   const patched = parseAside(
     tree,
-    text.slice(0, offset) + PENDING + space +
-      after,
+    typed.slice(0, offset) + PENDING + space + typed.slice(offset),
   );
   if (!patched) return null;
   try {
@@ -429,7 +471,9 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const owner = argumentOwner(node, pos);
   if (owner) node = owner;
   // `f.go(1, 2)|` and the block after it are past that call.
-  while (node && closedBefore(node, pos)) node = callFrom(node.parent);
+  while (node && (closedBefore(node, pos) || inBlock(node, pos))) {
+    node = callFrom(node.parent);
+  }
   return node ? signCall(ctx, uri, node, pos) : null;
 };
 
@@ -490,6 +534,7 @@ const signCall = (ctx: Ctx, uri: string, node: Node, pos: Pos): unknown => {
       node,
       pos,
       reads(ctx, uri, pos),
+      arrowKey(ctx, uri, pos),
     );
     return {
       signatures: [{
@@ -611,6 +656,15 @@ const wordAt = (call: Node, pos: Pos): Node | undefined => {
 const skippable = (labels: string[], slot: number): boolean =>
   paramKind(labels[slot]!) === "rest" || labels[slot]!.includes("=");
 
+/** The name of a `:name =>` key written just before the cursor with no value
+ * yet. The tree holds no pair for it. */
+const arrowKey = (ctx: Ctx, uri: string, pos: Pos): string | undefined => {
+  const text = ctx.ws.fileText(uri) ?? "";
+  const end = offsetOf(text, pos);
+  return /(?<![\p{L}\p{N}_:]):([\p{L}_][\p{L}\p{N}_]*[?!]?)\s*=>\s*$/u
+    .exec(text.slice(Math.max(0, end - 200), end))?.[1];
+};
+
 /** The parameter for the argument at the cursor, or `labels.length` when there
  * is none: a client highlights nothing for an index out of range. A keyword goes to the
  * parameter of that name wherever it is written, else to `**`. Positional
@@ -623,6 +677,7 @@ const activeParameter = (
   call: Node,
   pos: Pos,
   known: (word: Node) => boolean,
+  arrow?: string,
 ): number => {
   const typed = typedIndex(call, pos);
   const none = labels.length;
@@ -654,8 +709,10 @@ const activeParameter = (
   const startingWith = (text: string) =>
     open.find((k) => k.name.startsWith(text))?.index;
 
-  if (current && isHashArgument(current)) {
-    const name = keywordOf(current);
+  const arrowed = arrow !== undefined &&
+    (!current || current.text === `:${arrow}`);
+  if (arrowed || (current && isHashArgument(current))) {
+    const name = arrowed ? arrow : keywordOf(current!);
     if (name === undefined) return other;
     const exact = labels.findIndex((label, i) =>
       kinds[i] === "keyword" && label.startsWith(`${name}:`)
@@ -906,7 +963,13 @@ const renderUser = (
   // `new` returns the instance, whatever `initialize` does.
   if (target.name === "initialize" && head !== "super") ret = undefined;
 
-  const active = activeParameter(written, call, pos, reads(ctx, uri, pos));
+  const active = activeParameter(
+    written,
+    call,
+    pos,
+    reads(ctx, uri, pos),
+    arrowKey(ctx, uri, pos),
+  );
   const arrow = ret ? ` → ${formatType(ret)}` : "";
   const doc = target.doc
     ? {

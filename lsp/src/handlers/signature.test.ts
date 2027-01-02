@@ -1556,3 +1556,59 @@ describe("signature help past the last parameter", () => {
     ) assertEquals(active(params, args), want, `(${params}) ${args}`);
   });
 });
+
+describe("signature help shows the call being typed", () => {
+  const SRC = (body: string) =>
+    `class Player
+  def m(a, b, c = 1); end
+  def kw(a, speed: 1, mode: 2); end
+end
+def take(n, k = 1); end
+def tick args
+  pl = Player.new
+  top = 1
+${body}
+end
+`;
+  const sig = (body: string) => helpIn({ "main.rb": SRC(body) }).sig;
+
+  it("does not sign a paren-less call from inside its do block", () => {
+    for (
+      const body of [
+        "  pl.m 1, 2 do |q|\n    top ‸\n  end",
+        "  pl.m 1, 2 do |q|\n    ‸\n  end",
+        "  pl.m 1, 2 do |q‸|\n  end",
+        "  pl.m 1, 2 do ‸\n  end",
+      ]
+    ) assertEquals(sig(body), null, body);
+    assertEquals(
+      sig("  pl.m 1, 2 do |q|\n    take ‸\n  end"),
+      "take(n, k = 1) @0",
+    );
+    // The block of an argument leaves the outer parentheses signed.
+    assertEquals(
+      sig("  take(pl.m 1 do\n    ‸\n  end)"),
+      "take(n, k = 1) @0",
+    );
+  });
+
+  it("reads `:mode =>` with no value as that keyword", () => {
+    const want = "pl.kw(a, speed: 1, mode: 2) @2";
+    for (
+      const line of [
+        "  pl.kw(1, :mode => ‸)",
+        "  pl.kw 1, :mode => ‸",
+        "  pl.kw(1, :mode =>‸",
+      ]
+    ) assertEquals(sig(line), want, line);
+  });
+
+  it("is not taken over by a `(` left open on an earlier line", () => {
+    for (const open of ["take(top", "take(top,", "take("]) {
+      for (const after of ["", "\n", "\n  x = 1"]) {
+        const body = `  y = ${open}\n  pl.m 1, ‸${after}`;
+        assertEquals(sig(body), "pl.m(a, b, c = 1) @1", body);
+      }
+    }
+  });
+});
