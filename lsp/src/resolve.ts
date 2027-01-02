@@ -437,6 +437,31 @@ export const selfKind = (selfNode: Node): SelfKind => {
   return kind;
 };
 
+/** Nodes whose identifier names a method and does not call it. */
+const NAMES_METHOD = new Set(["method", "singleton_method", "alias", "undef"]);
+
+/** `selfKind`, and what a block changes: `define_method(:x) { … }` runs on an
+ * instance. `skip` in a block whose `self` is not known. */
+const sideAt = (node: Node): SelfKind => {
+  for (let p: Node | null = node; p; p = p.parent) {
+    if (
+      p.type === "method" || p.type === "singleton_method" ||
+      p.type === "singleton_class" || p.type === "class" || p.type === "module"
+    ) break;
+    const call = isBlockNode(p) && p.parent?.type === "call" ? p.parent : null;
+    const name = call?.childForFieldName("method")?.text ?? "";
+    if (name === "define_method" && !call!.childForFieldName("receiver")) {
+      return selfKind(call!) === "singleton" ? "instance" : "skip";
+    }
+    if (
+      /^((instance|class|module)_(eval|exec)|define_.*method|new)$/.test(name)
+    ) {
+      return "skip";
+    }
+  }
+  return selfKind(node);
+};
+
 export const enclosingMethod = (node: Node): Node | null => {
   for (let p = node.parent; p; p = p.parent) {
     if (p.type === "method" || p.type === "singleton_method") return p;
@@ -1443,21 +1468,26 @@ export class Resolver implements ConstResolver {
   }
 
   /** A module's `def self.x` is answered only by that module: `extend` and
-   * `include` hand on its instance methods, never these. True when the call
-   * of `def` at `node` (`recv.x`, `self.x` or a bare `x`) cannot reach it, so
-   * a word match must not stand in for dispatch. A receiver that does not
-   * type keeps it. */
+   * `include` hand on its instance methods, never these. And a bare `x` or
+   * `self.x` reaches only the side of its class that `self` is on. True when
+   * the call of `def` at `node` (`recv.x`, `self.x` or a bare `x`) cannot
+   * reach it, so a word match must not stand in for dispatch. A receiver that
+   * does not type keeps it. */
   outOfReach(uri: string, node: Node | null | undefined, def: Def): boolean {
-    if (!node || !def.singleton || !def.container) return false;
-    if (this.namespaceIndex().get(def.container)?.kind !== "module") {
-      return false;
-    }
-    if (node.type !== "identifier") return false;
+    if (node?.type !== "identifier" || !def.container) return false;
     const call = node.parent?.type === "call" &&
         node.parent.childForFieldName("method")?.id === node.id
       ? node.parent
       : null;
     const recv = unwrapParens(call?.childForFieldName("receiver") ?? null);
+    if (
+      (!recv || recv.type === "self") && !NAMES_METHOD.has(node.parent!.type) &&
+      this.#onOtherSide(node, def)
+    ) return true;
+    if (!def.singleton) return false;
+    if (this.namespaceIndex().get(def.container)?.kind !== "module") {
+      return false;
+    }
     if (call && recv && recv.type !== "self") {
       const at = this.receiverClass(uri, recv);
       return !!at && !(at.singleton && at.cls === def.container);
@@ -1563,9 +1593,10 @@ export class Resolver implements ConstResolver {
     );
   }
 
-  /** Ranks a bare call's candidate definitions by the call site's enclosing
-   * class, its superclass chain, then same-file — Ruby's own lookup order,
-   * approximately. */
+  /** The definitions a call of `x` or `self.x` reaches from its class: those
+   * of the nearest owner in Ruby's lookup order on the side `self` is on (the
+   * class in `def self.y`, an instance in `def y`), else those in the same
+   * file. */
   contextCandidates(uri: string, pos: Pos, found: Def[]): Def[] | null {
     const tree = this.#ws.fileTree(uri);
     const node = tree?.rootNode.descendantForPosition({
@@ -1574,13 +1605,34 @@ export class Resolver implements ConstResolver {
     });
     if (!node) return null;
 
-    for (const ns of this.ancestors(this.enclosingNamespace(node))) {
-      const hits = found.filter((f) => f.container === ns);
-      if (hits.length > 0) return hits;
+    const ns = this.enclosingNamespace(node);
+    const side = sideAt(node);
+    if (side === "skip") {
+      for (const owner of this.ancestors(ns)) {
+        const hits = found.filter((f) => f.container === owner);
+        if (hits.length > 0) return hits;
+      }
+    } else if (ns) {
+      const own = this.methodsOf(ns, { singleton: side === "singleton" })
+        .filter((m) => found.includes(m));
+      if (own.length > 0) {
+        return own.filter((m) => m.container === own[0]!.container);
+      }
     }
 
     const inFile = found.filter((f) => f.uri === uri);
     return inFile.length > 0 ? inFile : null;
+  }
+
+  /** Whether `def` is on the side of its class that `self` at `node` is not:
+   * `def self.x` for a bare `x` in an instance method. */
+  #onOtherSide(node: Node, def: Def): boolean {
+    const ns = this.enclosingNamespace(node);
+    const side = sideAt(node);
+    if (!ns || side === "skip") return false;
+    const singleton = side === "singleton";
+    return this.methodsOf(ns, { singleton: !singleton }).includes(def) &&
+      !this.methodsOf(ns, { singleton }).includes(def);
   }
 
   /** Instance (default) or singleton method Defs reachable on `qualifiedClass`,

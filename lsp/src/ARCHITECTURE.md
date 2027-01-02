@@ -425,10 +425,11 @@ export class Resolver implements ConstResolver {
   /** A module's `def self.x` that the call at `node` cannot reach: only the
    * module itself answers to it, never a class that `extend`s or `include`s
    * it. Hover and definition drop these from their word-match fallback, as
-   * completion and signature help already do. */
+   * completion and signature help already do. Nor can a bare `x` or `self.x`
+   * reach the side of its class that `self` is not on. */
   outOfReach(uri: string, node: Node | null | undefined, def: Def): boolean;
-  /** Bare-call candidate ranking: enclosing class + its ancestry (superclass
-   * chain and includes), then same-file; null when no tier hits. */
+  /** Bare-call candidate ranking: the enclosing class's `methodsOf` on the
+   * side `self` is on, then same-file; null when no tier hits. */
   contextCandidates(uri: string, pos: Pos, found: Def[]): Def[] | null;
 }
 ```

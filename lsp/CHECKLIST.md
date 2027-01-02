@@ -176,6 +176,8 @@ Show every method the engine or the project can actually reach.
 - [x] A call on a typed or constant receiver jumps to the one override Ruby
       calls, the same def hover names: `include`s before the superclass, and
       `extend` for `Kid.walk`. `shipped`
+- [x] A bare `x` and `self.x` reach only the side `self` is on: instance methods
+      in `def y`, class methods in `def self.y` and the class body. `shipped`
 - [x] Mixins follow Ruby's `ancestors`: `include A, B` and `extend A, B` put `A`
       first, a later `include` is nearer, a repeated one does nothing, and
       `prepend P` answers before the class's own method. Hover, definition,
