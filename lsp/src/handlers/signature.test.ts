@@ -257,40 +257,47 @@ describe("signatureHelp", () => {
     );
   });
 
-  it("signs super with the enclosing method", () => {
-    const src = [
-      "def f(a, b)",
-      "  super(a, b)",
-      "end",
-      "# @param [Integer] a",
-      "# @param [String] b",
-      "# @return [Unit]",
-      "def g(a, b)",
-      "  super(a, b)",
-      "end",
-      "",
-    ].join("\n");
-    const uri = "file:///test/super.rb";
-    ctx.ws.indexFile(uri, src);
-    const bareLine = src.split("\n").findIndex((l) => l.includes("super"));
-    const bare: Sig = signatureHelp(ctx, uri, {
-      line: bareLine,
-      character: src.split("\n")[bareLine].indexOf("(a") + 1,
-    });
-    assert(bare);
-    assertEquals(bare.signatures[0].label, "super(a, b)");
-    const typedLine = src.split("\n").findIndex((l, i) =>
-      i > bareLine && l.includes("super")
-    );
-    const typed: Sig = signatureHelp(ctx, uri, {
-      line: typedLine,
-      character: src.split("\n")[typedLine].indexOf("(a") + 1,
-    });
-    assert(typed);
-    assertEquals(
-      typed.signatures[0].label,
-      "super(a: Integer, b: String) → Unit",
-    );
+  it("signs super with the method it reaches", () => {
+    const FILE = (line: string) =>
+      `module Loud
+  def say(word, times); end
+end
+class Base
+  # @param [Integer] a
+  # @param [String] b
+  # @return [Unit]
+  def initialize(a, b); end
+  def self.build(kind); end
+end
+class Kid < Base
+  include Loud
+  def initialize(x)
+    INIT
+  end
+  def say(x)
+    SAY
+  end
+  def self.build(x)
+    BUILD
+  end
+  def only_here(x)
+    ONLY
+  end
+end
+def top(a)
+  TOP
+end
+`.replace(line, "super(‸)");
+    for (
+      const [place, want] of [
+        ["INIT", "super(a: Integer, b: String) → Unit @0"],
+        ["SAY", "super(word, times) @0"],
+        ["BUILD", "super(kind) @0"],
+        // Nothing above: the method's own parameters are not what `super` takes.
+        ["ONLY", null],
+        ["TOP", null],
+      ] as const
+    ) assertEquals(helpIn({ "super.rb": FILE(place) }).sig, want, place);
   });
 
   it("signs the writer on mp and the reader on =", () => {

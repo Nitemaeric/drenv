@@ -926,23 +926,40 @@ const renderUser = (
   };
 };
 
+/** The method `super` reaches from `name` in this namespace: the nearest
+ * copy above the namespace itself. Nothing when the workspace holds none. */
+const superMethod = (
+  ctx: Ctx,
+  uri: string,
+  call: Node,
+  name: string,
+): Def | undefined => {
+  const kind = selfKind(call);
+  const ns = ctx.resolver.enclosingNamespace(call);
+  if (!ns || kind === "skip") return undefined;
+  const singleton = kind === "singleton";
+  // Modules prepended to the namespace come before it, so `super` in the
+  // namespace's own method never reaches them.
+  const before = singleton ? [] : ctx.resolver.ancestors(ns);
+  const skipped = new Set([ns, ...before.slice(0, before.indexOf(ns))]);
+  const above = ctx.resolver.methodsOf(ns, { singleton }).filter((d) =>
+    d.name === name && !skipped.has(d.container ?? "")
+  );
+  return settled(
+    above.filter((d) => d.container === above[0]!.container),
+    uri,
+  );
+};
+
 const superSignature = (
   ctx: Ctx,
   uri: string,
   call: Node,
   pos: Pos,
 ): unknown => {
-  const method = enclosingMethod(call);
-  const nameNode = method?.childForFieldName("name");
-  if (!method || !nameNode) return null;
-  const def = (ctx.ws.defs.get(nameNode.text) ?? []).find((d) =>
-    d.uri === uri && d.kind === "method" &&
-    d.range.start.line === nameNode.startPosition.row &&
-    d.range.start.character === nameNode.startPosition.column
-  );
-  if (!def) return null;
-  // `super` forwards to the method we're in.
-  return renderUser(ctx, uri, def, call, pos, "super");
+  const name = enclosingMethod(call)?.childForFieldName("name")?.text;
+  const def = name ? superMethod(ctx, uri, call, name) : undefined;
+  return def ? renderUser(ctx, uri, def, call, pos, "super") : null;
 };
 
 const userSignature = (
