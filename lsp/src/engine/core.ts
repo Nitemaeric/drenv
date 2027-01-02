@@ -675,6 +675,22 @@ export const NATIVE_MODULE_METHODS: ReadonlyMap<string, ReadonlySet<string>> =
     ],
   ]);
 
+/** Names the engine's docs or source give a receiver that does not answer them:
+ * keys of a sprite described on the page of `args.outputs`, methods of an
+ * instance, functions of the class. Each raised "method missing" in the
+ * running DragonRuby 7.25 engine. Completion leaves them out. */
+export const NOT_ANSWERED: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  ([
+    ["Geometry", "anchor_rect angle_given_point"],
+    ["args.geometry", "anchor_rect angle_given_point"],
+    ["Easing", "lerp"],
+    ["Grid", "game_metadata"],
+    ["args.grid", "game_metadata"],
+    ["args.outputs", "blendmode shader_path shader_uniforms shader_tex"],
+    ["Numeric", "frame compose_blendmode"],
+  ] as const).map(([on, names]) => [on, new Set(names.split(" "))]),
+);
+
 // mruby's own classes and modules, for `String.` and `Kernel.`. Probed in the
 // running DragonRuby 7.25 engine: each constant exists, `.class` is as listed,
 // and `new` is answered except where `no-new` says mruby undefines it

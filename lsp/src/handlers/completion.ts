@@ -11,7 +11,7 @@ import {
 } from "../resolve.ts";
 import { attrGtkMethods, GLOBALS } from "../chain.ts";
 import type { Node, Tree } from "../ruby.ts";
-import type { Def, Pos } from "../types.ts";
+import type { ApiEntry, Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
 import {
   engineChain,
@@ -32,6 +32,7 @@ import {
   MATH_FUNCTIONS,
   MODULE_METHODS,
   MODULE_ONLY_METHODS,
+  NOT_ANSWERED,
   OBJECT_METHODS,
   VISIBILITY,
 } from "../engine/core.ts";
@@ -60,7 +61,10 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     const docs = engine.methodDocs(cls);
     const labels = new Set(engine.coreMethods(cls) ?? []);
     for (const name of docs?.keys() ?? []) labels.add(name);
-    return [...labels].filter((label) => !(float && INTEGER_ONLY.has(label)))
+    return [...labels].filter((label) =>
+      !NOT_ANSWERED.get(cls)?.has(label) &&
+      !(float && INTEGER_ONLY.has(label))
+    )
       .map((label) => ({
         label,
         kind: 2, // Method
@@ -152,7 +156,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       detail: state,
     }))
     : [];
-  const entries = chain ? engine.api.get(chain) : undefined;
+  const entries = chain ? entriesOf(ctx, chain) : undefined;
   if (chain && entries) {
     const items: unknown[] = entries.map((e) => ({
       label: e.label,
@@ -530,6 +534,25 @@ const lastParam = (params: string): "new" | null => {
 /** Classes, though only their class methods are used. */
 const ENGINE_CLASSES = new Set(["Layout", "Grid"]);
 
+/** What completion lists on the engine's `chain`: each name once, as a call on
+ * the module itself runs it. */
+const entriesOf = (ctx: Ctx, chain: string): ApiEntry[] | undefined => {
+  const entries = ctx.engine.api.get(chain);
+  if (!entries) return undefined;
+  const byName = new Map<string, ApiEntry>();
+  for (const entry of entries) {
+    const known = byName.get(entry.label);
+    if (NOT_ANSWERED.get(chain)?.has(entry.label)) continue;
+    if (!known || (entry.singleton && !known.singleton)) {
+      byName.set(entry.label, {
+        ...entry,
+        doc: entry.doc || known?.doc || "",
+      });
+    }
+  }
+  return [...byName.values()];
+};
+
 /** The docs of `args.outputs`, the member of `args`. */
 const engineDoc = (ctx: Ctx, path: string): string => {
   const at = path.lastIndexOf(".");
@@ -629,7 +652,7 @@ const scopeCompletions = (
   scope: Node,
   typed: string,
 ): unknown[] => {
-  const { ws, resolver, yard, engine } = ctx;
+  const { ws, resolver, yard } = ctx;
   const path = constantPath(scope);
   const q = path
     ? resolver.resolveConstName(path, resolver.lexicalScopes(scope))
@@ -664,7 +687,7 @@ const scopeCompletions = (
     constants.sort(byLabel);
   }
   const name = engineConstant(scope);
-  const entries = name ? engine.api.get(name) ?? [] : [];
+  const entries = name ? entriesOf(ctx, name) ?? [] : [];
   return ranked([
     {
       origin: "user",

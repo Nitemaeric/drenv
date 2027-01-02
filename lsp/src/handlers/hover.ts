@@ -156,8 +156,11 @@ const typeLine = (ctx: Ctx, uri: string, node: Node): string => {
 const typeOf = (ctx: Ctx, uri: string, value: Node): string => {
   const guess = ctx.resolver.receiverType(uri, value);
   const classes = guess?.classes ?? (guess?.class ? [guess.class] : []);
-  // `nil` alone is where a variable starts.
-  if (classes.length === 0 || classes.every((c) => c === "NilClass")) return "";
+  // `nil` alone is where a variable starts. The engine has no Regexp.
+  if (
+    classes.length === 0 ||
+    classes.every((c) => c === "NilClass" || c === "Regexp")
+  ) return "";
   const element = guess?.element?.class;
   const type = classes.map((cls) =>
     cls === "Array" && element ? `Array<${element}>` : WRITTEN[cls] ?? cls

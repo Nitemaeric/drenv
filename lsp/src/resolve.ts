@@ -2547,6 +2547,11 @@ export class Resolver implements ConstResolver {
       if (one) return one.guess;
     }
     if (!cls) return null;
+    // `("a".."c").size` is nil.
+    if (
+      on.class === "Range" && name === "size" &&
+      on.element?.class !== "Numeric"
+    ) return null;
     const guess = this.#computed(on.class, name, cls, call, on.float);
     if (cls === "Array") return holding(guess, this.#listed(on, name, call));
     if (cls === "Enumerator") {

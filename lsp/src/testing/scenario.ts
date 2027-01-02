@@ -166,6 +166,13 @@ const ENGINE_FILES: Record<string, string> = {
       rect_props_ffi r
     end
 
+    # The one a call on the module runs.
+    def distance point_one, point_two
+    end
+
+    def anchor_rect r
+    end
+
     alias_method :rect, :rect_props
     alias_method :gap_between, :distance
   end

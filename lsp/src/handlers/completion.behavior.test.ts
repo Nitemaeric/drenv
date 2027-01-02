@@ -2,7 +2,12 @@
 // editor asks for completions, then this is the menu. Nothing here asserts on
 // the server's internal lists.
 import { describe, it } from "@std/testing/bdd";
-import { assert, assertEquals, assertFalse } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertFalse,
+  assertStringIncludes,
+} from "@std/assert";
 
 import { given, Kind, type Menu, type Scenario } from "../testing/scenario.ts";
 
@@ -1921,5 +1926,44 @@ SIZE = 3
   it("a local is offered from where it is written on", async () => {
     const menu = await menuAt("def go\n  a_one = 1\n  a_‸\n  a_two = 2\nend");
     assertEquals([menu.has("a_one"), menu.has("a_two")], [true, false]);
+  });
+});
+
+describe("rows after a dot on the engine's own objects", () => {
+  const at = async (
+    body: string,
+  ) => (await given({ "app/main.rb": `def tick args\n  ${body}\nend\n` }));
+
+  it("each name once", async () => {
+    for (const body of ["Geometry.‸", "args.geometry.‸", "Geometry::‸"]) {
+      const { labels } = (await at(body)).complete();
+      assertEquals(
+        labels.filter((l, i) => labels.indexOf(l) !== i),
+        [],
+        body,
+      );
+      assertEquals(labels.includes("distance"), true, body);
+    }
+    const row = (await at("Geometry.‸")).complete().item("distance");
+    assertStringIncludes(row!.documentation!.value, "The one a call");
+  });
+
+  it("not a name that raises there", async () => {
+    for (const body of ["Geometry.‸", "args.geometry.‸", "Geometry::‸"]) {
+      assertEquals((await at(body)).complete().has("anchor_rect"), false, body);
+    }
+  });
+
+  it("the size of a Range that is not of numbers has no class", async () => {
+    assertEquals((await at("(1..3).size.‸")).complete().has("floor"), true);
+    assertEquals(
+      (await at("('a'..'c').size.‸")).complete().has("floor"),
+      false,
+    );
+  });
+
+  it("hover names no Regexp, which the engine does not have", async () => {
+    const text = (await at("x = /re/\n  x‸")).hover()!;
+    assertEquals(text.includes("Type"), false);
   });
 });
