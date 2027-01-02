@@ -689,31 +689,37 @@ Thin: parse args → `Ruby.init` → dispatch loop over
 first `didOpen`, and serializes `indexFile`/`generation` bumps and diagnostic
 publication). `EngineIndex.build`, workspace scan, and dormant detection run
 inside the `initialize` handler (they need `rootUri`/`rootPath`); `Ruby.init` is
-the only pre-loop setup. With no project markers the server goes dormant:
-respond with empty `capabilities` and a `serverInfo.version` whose string
-contains `"dormant"` (client-test asserts on it). didOpen/didChange reindex +
-publish diagnostics for a Ruby document only (`languageId` `ruby` or a `.rb`
-path); any other non-manifest document (a README) is ignored. After a
+the only pre-loop setup. A request the server does not serve is answered
+MethodNotFound, a handler that throws InternalError, and a frame that is not a
+request ParseError or InvalidRequest. A bare `\r` in a document is turned into
+`\n`, which moves no position. Watched files are registered only with a client
+that declares `dynamicRegistration`. With no project markers the server goes
+dormant: respond with empty `capabilities` and a `serverInfo.version` whose
+string contains `"dormant"` (client-test asserts on it). didOpen/didChange
+reindex + publish diagnostics for a Ruby document only (`languageId` `ruby` or a
+`.rb` path); any other non-manifest document (a README) is ignored. After a
 `didChange` they are published once the editor has been quiet for 150 ms; the
-next edit starts the wait over. Other open files are published again when what
-they are told changed, and a closed file is sent an empty list. didClose (new
-behavior, not in the spike) re-reads the uri from disk and re-indexes it if it
-still exists and `wouldScan` accepts it, calling `removeFile` otherwise —
-closing a still-on-disk file must not drop its defs or `fileText` (references
-scans every `fileText` entry), and closing a vendored twin or a file outside the
-scanned trees must not leave it indexed. Watch events for a `.rb` apply the same
-`wouldScan` test. **Every request or notification is wrapped in try/catch: a
-handler failure logs to stderr and answers `null` (never an LSP error object) —
-it must never kill the server.** Unknown methods: respond `null` to requests,
-ignore notifications. Preserve the spike's initialize response shape. Every uri
-the client sends (document sync, watch events, request params) is mapped through
-`workspaceUri`, so one file on disk is one index entry: `canonicalUri` fixes the
-spelling (percent-escapes, drive letter, `.`, `..`, `//`), then a file whose
-real path lies in an indexed root is spelled under that root as `scan` spells
-it, however the client reached it (a symlinked root, macOS `/private/tmp`). A
-file that does not exist yet resolves through its nearest existing directory.
-Diagnostics and locations for an open document use the spelling the client
-opened it with; other files use the root's spelling.
+next edit starts the wait over. Until the workspace has been walked once for the
+perf hints, `didOpen` answers without them and the publish that follows adds
+them. Other open files are published again when what they are told changed, and
+a closed file is sent an empty list. didClose (new behavior, not in the spike)
+re-reads the uri from disk and re-indexes it if it still exists and `wouldScan`
+accepts it, calling `removeFile` otherwise — closing a still-on-disk file must
+not drop its defs or `fileText` (references scans every `fileText` entry), and
+closing a vendored twin or a file outside the scanned trees must not leave it
+indexed. Watch events for a `.rb` apply the same `wouldScan` test. **Every
+request or notification is wrapped in try/catch: a handler failure logs to
+stderr and answers `null` (never an LSP error object) — it must never kill the
+server.** Unknown methods: respond `null` to requests, ignore notifications.
+Preserve the spike's initialize response shape. Every uri the client sends
+(document sync, watch events, request params) is mapped through `workspaceUri`,
+so one file on disk is one index entry: `canonicalUri` fixes the spelling
+(percent-escapes, drive letter, `.`, `..`, `//`), then a file whose real path
+lies in an indexed root is spelled under that root as `scan` spells it, however
+the client reached it (a symlinked root, macOS `/private/tmp`). A file that does
+not exist yet resolves through its nearest existing directory. Diagnostics and
+locations for an open document use the spelling the client opened it with; other
+files use the root's spelling.
 
 ## Fleet contracts (P2 + P3)
 

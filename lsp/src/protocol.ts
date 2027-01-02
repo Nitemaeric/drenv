@@ -22,6 +22,7 @@ const findHeaderEnd = (buf: Uint8Array): number => {
  * reassembled correctly. */
 export async function* readMessages(
   input: ReadableStream<Uint8Array>,
+  onMalformed?: () => void,
 ): AsyncGenerator<RpcMessage> {
   const decoder = new TextDecoder();
   let buffer = new Uint8Array(0);
@@ -50,6 +51,7 @@ export async function* readMessages(
         // A malformed frame (bad JSON, or an empty body from a missing/zero
         // Content-Length) must not kill the reader — skip it and stay framed.
         console.error("drenv-lsp: dropping malformed message:", error);
+        onMalformed?.();
         continue;
       }
       yield message;
@@ -99,7 +101,12 @@ export class Connection {
     return this.#send({ jsonrpc: "2.0", id, result });
   }
 
-  error(id: number | string, code: number, message: string): Promise<void> {
+  /** `id` is null when the message it answers gave none that can be read. */
+  error(
+    id: number | string | null,
+    code: number,
+    message: string,
+  ): Promise<void> {
     return this.#send({ jsonrpc: "2.0", id, error: { code, message } });
   }
 

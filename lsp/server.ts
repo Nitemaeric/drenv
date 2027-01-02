@@ -25,7 +25,8 @@ import {
   manifestCompletion,
   manifestDiagnostics,
 } from "./src/handlers/manifest.ts";
-import type { Pos } from "./src/types.ts";
+import { nodeRange } from "./src/analyze.ts";
+import type { Loc, Pos } from "./src/types.ts";
 
 /** How long the editor must be quiet before diagnostics follow an edit. */
 const DEBOUNCE_MS = 150;
@@ -43,6 +44,53 @@ const isRuby = (uri: string, languageId: unknown) =>
 // Only a file on disk is a manifest: `fromFileUrl` throws on `untitled:`.
 const isManifest = (uri: string) =>
   uri.startsWith("file:") && basename(fromFileUrl(uri)) === "drenv.toml";
+
+/** LSP ends a line at a bare `\r` too. The parser and the handlers end one at
+ * `\n` only, and the swap moves no position. */
+const newlines = (text: string): string => text.replace(/\r(?!\n)/g, "\n");
+
+/** The requests this server answers. */
+const REQUESTS = new Set(
+  [
+    "didOpen",
+    "didChange",
+    "didSave",
+    "didClose",
+    "completion",
+    "signatureHelp",
+    "hover",
+    "definition",
+    "references",
+  ].map((name) => `textDocument/${name}`),
+);
+
+/** `locs` less the places that declare what was asked about: the binding of a
+ * local, or else every def written there. */
+const withoutDeclarations = (
+  { ws, resolver }: Ctx,
+  uri: string,
+  pos: Pos,
+  locs: Loc[],
+): Loc[] => {
+  const word = resolver.wordAt(uri, pos);
+  const local = word ? resolver.resolveLocal(uri, pos, word) : null;
+  const sites: Loc[] = local
+    ? [{ uri, range: nodeRange(local.node) }]
+    : [...ws.defs.values()].flat();
+  const byLine = new Map<string, Loc[]>();
+  for (const site of sites) {
+    const key = `${site.range.start.line} ${site.uri}`;
+    const line = byLine.get(key);
+    if (line) line.push(site);
+    else byLine.set(key, [site]);
+  }
+  return locs.filter((loc) =>
+    !byLine.get(`${loc.range.start.line} ${loc.uri}`)?.some(({ range }) =>
+      range.start.character <= loc.range.start.character &&
+      range.end.character >= loc.range.end.character
+    )
+  );
+};
 
 // Apply LSP contentChanges to a plain string (manifest buffers stay out of the
 // tree-sitter overlay). JS string indices are UTF-16 code units, matching the
@@ -83,20 +131,45 @@ const applyTextChanges = (text: string, changes: any[]): string => {
 };
 
 // A watch event can fire before the writer's bytes are flushed to a state a
-// separate process reads, and heavy fd pressure makes an open transiently fail;
-// a genuine deletion arrives as its own Deleted event, so a Created/Changed read
-// is worth a few short retries before we treat the file as gone.
+// separate process reads, and heavy fd pressure makes an open transiently fail.
 // Freshly created files can be transiently locked (Windows antivirus scans
 // hold them for hundreds of ms) — back off up to ~1.5s before giving up.
+// A file that is not there is not locked: it gets one short retry, since every
+// request waits behind this read, and its deletion arrives as its own event.
 const readWatchedFile = async (path: string): Promise<string> => {
   for (let attempt = 0;; attempt++) {
     try {
       return await Deno.readTextFile(path);
     } catch (error) {
-      if (attempt >= 6) throw error;
+      const gone = error instanceof Deno.errors.NotFound ||
+        error instanceof Deno.errors.IsADirectory;
+      if (attempt >= (gone ? 1 : 6)) throw error;
       await new Promise((r) => setTimeout(r, 25 * 2 ** attempt));
     }
   }
+};
+
+/** The directory a `file:` uri names, or null: other schemes have none. */
+const folderPath = (uri: string): string | null => {
+  try {
+    return resolve(fromFileUrl(uri));
+  } catch {
+    return null;
+  }
+};
+
+const folderPaths = (folders: { uri: string }[]): string[] =>
+  folders.flatMap((f) => folderPath(f.uri) ?? []);
+
+/** The directories the editor has open. `workspaceFolders` wins over the
+ * deprecated `rootUri` and `rootPath`. */
+// deno-lint-ignore no-explicit-any
+const openedFolders = (params: any): string[] => {
+  if (params.workspaceFolders?.length) {
+    return folderPaths(params.workspaceFolders);
+  }
+  if (params.rootUri) return folderPaths([{ uri: params.rootUri }]);
+  return [resolve(params.rootPath ?? Deno.cwd())];
 };
 
 export default async function lsp() {
@@ -105,8 +178,11 @@ export default async function lsp() {
 
   let ctx: Ctx | null = null;
   let dormant = false;
+  // Whether the client takes `client/registerCapability` for watched files.
+  let watches = false;
   let initialized = false;
   let shutdownReceived = false;
+  let folders: string[] = [];
   let roots: string[] = [];
   let indexedRoots = new Set<string>();
 
@@ -121,7 +197,10 @@ export default async function lsp() {
   // that file on disk. Replies about an open document use the spelling the
   // client opened it with.
   let aliases: RootAlias[] = [];
-  const toKey = (uri: string) => workspaceUri(uri, aliases);
+  // An open document keeps its key if the folders change under it.
+  const openKeys = new Map<string, string>();
+  const toKey = (uri: string) =>
+    openKeys.get(uri) ?? workspaceUri(uri, aliases);
   const clientUris = new Map<string, string>();
   const toClient = (uri: string) => clientUris.get(uri) ?? uri;
   const locsToClient = (locs: { uri: string }[]) =>
@@ -129,8 +208,16 @@ export default async function lsp() {
 
   // What was last sent for each open Ruby buffer.
   const published = new Map<string, string>();
-  const publishDiagnostics = async (uri: string, onlyIfChanged = false) => {
-    const found = ctx ? diagnostics(ctx, uri) : [];
+  // False until the workspace has been walked for the perf hints, which takes
+  // a while in a large one. A file opened before then is answered without
+  // them, and the publish that follows adds them.
+  let walked = false;
+  const publishDiagnostics = async (
+    uri: string,
+    { onlyIfChanged = false, hints = true } = {},
+  ) => {
+    const found = ctx ? diagnostics(ctx, uri, { hints }) : [];
+    walked ||= hints;
     const sent = JSON.stringify(found);
     if (onlyIfChanged && published.get(uri) === sent) return;
     published.set(uri, sent);
@@ -151,7 +238,9 @@ export default async function lsp() {
       if (openUris.has(u)) await publishDiagnostics(u);
     }
     for (const u of openUris) {
-      if (!now.includes(u)) await publishDiagnostics(u, true);
+      if (!now.includes(u)) {
+        await publishDiagnostics(u, { onlyIfChanged: true });
+      }
     }
   };
   const publishSoon = (uri?: string) => {
@@ -173,13 +262,32 @@ export default async function lsp() {
       diagnostics: manifestDiagnostics(tomlDocs.get(uri) ?? ""),
     });
 
+  /** The project directories in `folders`, and what follows from them. */
+  const locateProjects = async () => {
+    const found = await Promise.all(folders.map(detectProjectDirs));
+    roots = [...new Set(found.flat())];
+    indexedRoots = new Set([...folders, ...roots].map((p) => resolve(p)));
+    aliases = rootAliases(indexedRoots);
+  };
+
+  /** Re-reads the workspace from disk. Open buffers keep their own text. */
+  const rescan = async () => {
+    if (!ctx) return;
+    const overlays = new Map<string, string>();
+    for (const u of openUris) {
+      const t = ctx.ws.fileText(u);
+      if (t !== undefined) overlays.set(u, t);
+    }
+    await ctx.ws.scan(roots, indexedRoots);
+    for (const [u, t] of overlays) ctx.ws.indexFile(u, t);
+  };
+
   const initialize = async (id: number | string, params: any) => {
     initialized = true;
-    const root = params.rootUri
-      ? fromFileUrl(params.rootUri)
-      : params.rootPath ?? Deno.cwd();
-
-    roots = await detectProjectDirs(root);
+    watches = params.capabilities?.workspace?.didChangeWatchedFiles
+      ?.dynamicRegistration === true;
+    folders = openedFolders(params);
+    await locateProjects();
     if (roots.length === 0) {
       dormant = true;
       await conn.respond(id, {
@@ -193,12 +301,13 @@ export default async function lsp() {
     // An engine unpacked in the workspace (docs/oss beside mygame/) wins over
     // drenv-managed versions: it's the version the project actually runs, and
     // works even when drenv manages no copy of it.
-    const wsEngine = await detectWorkspaceEngine(root, roots);
+    let wsEngine: string | null = null;
+    for (const folder of folders) {
+      wsEngine ??= await detectWorkspaceEngine(folder, roots);
+    }
     const engine = wsEngine
       ? await EngineIndex.build(ruby, { rootDir: wsEngine })
       : await EngineIndex.build(ruby);
-    indexedRoots = new Set([root, ...roots].map((p) => resolve(p)));
-    aliases = rootAliases(indexedRoots);
     await ws.scan(roots, indexedRoots);
 
     const resolver = new Resolver(ws);
@@ -212,6 +321,9 @@ export default async function lsp() {
       hoverProvider: true,
       definitionProvider: true,
       referencesProvider: true,
+      workspace: {
+        workspaceFolders: { supported: true, changeNotifications: true },
+      },
     };
     // Our internals are UTF-16 already; only advertise it when the client asks.
     if (Array.isArray(params.capabilities?.general?.positionEncodings)) {
@@ -245,7 +357,7 @@ export default async function lsp() {
 
   const didChangeWatchedFiles = async (params: any) => {
     if (!ctx) return;
-    let rescan = false;
+    let stale = false;
     for (const ev of params?.changes ?? []) {
       const uri = toKey(ev.uri);
       const type: number = ev.type; // 1 Created, 2 Changed, 3 Deleted
@@ -278,12 +390,12 @@ export default async function lsp() {
           }
         }
       } else if (uri.endsWith("drenv.lock")) {
-        rescan = true;
+        stale = true;
       } else if (isManifest(uri)) {
         // A manifest change may alter the dependency graph (re-scan), and — for
         // a drenv.toml with no open buffer — refreshes its manifest diagnostics
         // from disk. Open buffers keep their overlay and refresh via didChange.
-        rescan = true;
+        stale = true;
         if (!tomlDocs.has(uri)) {
           const diagnostics = await Deno.readTextFile(fromFileUrl(uri))
             .then((t) => manifestDiagnostics(t))
@@ -296,17 +408,31 @@ export default async function lsp() {
       }
     }
 
-    if (rescan) {
-      // scan() re-reads from disk, so snapshot and re-apply open overlays.
-      const overlays = new Map<string, string>();
-      for (const u of openUris) {
-        const t = ctx.ws.fileText(u);
-        if (t !== undefined) overlays.set(u, t);
-      }
-      await ctx.ws.scan(roots, indexedRoots);
-      for (const [u, t] of overlays) ctx.ws.indexFile(u, t);
-    }
+    if (stale) await rescan();
 
+    for (const u of openUris) await publishDiagnostics(u);
+  };
+
+  // The engine stays the one chosen at `initialize`.
+  // deno-lint-ignore no-explicit-any
+  const didChangeWorkspaceFolders = async (params: any) => {
+    if (!ctx) return;
+    const removed = new Set(folderPaths(params.event.removed));
+    folders = [
+      ...new Set([
+        ...folders.filter((f) => !removed.has(f)),
+        ...folderPaths(params.event.added),
+      ]),
+    ];
+    await locateProjects();
+    await rescan();
+    // A scan drops what is gone from disk, not what is no longer open here.
+    for (const u of [...ctx.ws.fileUris()]) {
+      if (openUris.has(u)) continue;
+      if (!await ctx.ws.wouldScan(u, roots, indexedRoots)) {
+        ctx.ws.removeFile(u);
+      }
+    }
     for (const u of openUris) await publishDiagnostics(u);
   };
 
@@ -344,7 +470,7 @@ export default async function lsp() {
 
     if (method === "exit") Deno.exit(exitStatus(shutdownReceived));
 
-    if (method === "shutdown") {
+    if (method === "shutdown" && !shutdownReceived) {
       shutdownReceived = true;
       return conn.respond(id!, null);
     }
@@ -366,9 +492,19 @@ export default async function lsp() {
       return;
     }
 
-    if (dormant) {
-      if (id !== undefined) await conn.respond(id, null);
+    if (method === "initialize" && initialized) {
+      if (id !== undefined) {
+        await conn.error(id, -32600, "server already initialized");
+      }
       return;
+    }
+
+    const notFound = () =>
+      conn.error(id!, -32601, `method not found: ${method}`);
+
+    if (dormant) {
+      if (id === undefined) return;
+      return REQUESTS.has(method!) ? conn.respond(id, null) : notFound();
     }
 
     const sentUri = params?.textDocument?.uri;
@@ -383,12 +519,13 @@ export default async function lsp() {
       case "initialized":
         // Fire-and-forget: the reply routes back through handleResponse, so
         // awaiting it here would deadlock the single dispatch loop.
-        if (ctx) registerWatchers();
+        if (ctx && watches) registerWatchers();
         return;
 
       case "textDocument/didOpen": {
         const uri = params.textDocument.uri;
         clientUris.set(uri, sentUri);
+        openKeys.set(sentUri, uri);
         if (isToml(uri)) {
           if (isManifest(uri)) {
             tomlDocs.set(uri, params.textDocument.text);
@@ -396,8 +533,8 @@ export default async function lsp() {
           }
         } else if (isRuby(uri, params.textDocument.languageId)) {
           openUris.add(uri);
-          ctx?.ws.indexFile(uri, params.textDocument.text);
-          await publishDiagnostics(uri);
+          ctx?.ws.indexFile(uri, newlines(params.textDocument.text));
+          await publishDiagnostics(uri, { hints: walked });
           publishSoon();
         }
         // These are notifications. A client that sends an id still needs a reply.
@@ -407,7 +544,10 @@ export default async function lsp() {
 
       case "textDocument/didChange": {
         const uri = params.textDocument.uri;
-        const changes = params.contentChanges;
+        const changes = params.contentChanges.map(
+          // deno-lint-ignore no-explicit-any
+          (c: any) => ({ ...c, text: newlines(c.text) }),
+        );
         if (isToml(uri)) {
           if (isManifest(uri)) {
             tomlDocs.set(
@@ -441,6 +581,7 @@ export default async function lsp() {
 
       case "textDocument/didClose": {
         const uri = params.textDocument.uri;
+        openKeys.delete(sentUri!);
         if (isToml(uri)) {
           if (tomlDocs.delete(uri)) {
             await conn.notify("textDocument/publishDiagnostics", {
@@ -470,6 +611,9 @@ export default async function lsp() {
 
       case "workspace/didChangeWatchedFiles":
         return didChangeWatchedFiles(params);
+
+      case "workspace/didChangeWorkspaceFolders":
+        return didChangeWorkspaceFolders(params);
 
       case "textDocument/completion": {
         const uri = params.textDocument.uri;
@@ -518,22 +662,31 @@ export default async function lsp() {
             : [],
         );
 
-      case "textDocument/references":
-        return conn.respond(
-          id!,
-          ctx
-            ? locsToClient(
-              references(ctx, params.textDocument.uri, params.position),
-            )
-            : [],
-        );
+      case "textDocument/references": {
+        if (!ctx) return conn.respond(id!, []);
+        const { uri } = params.textDocument;
+        let found = references(ctx, uri, params.position);
+        if (params.context?.includeDeclaration === false) {
+          found = withoutDeclarations(ctx, uri, params.position, found);
+        }
+        return conn.respond(id!, locsToClient(found));
+      }
 
       default:
-        if (id !== undefined) await conn.respond(id, null);
+        if (id !== undefined) await notFound();
     }
   };
 
-  for await (const msg of readMessages(Deno.stdin.readable)) {
+  const messages = readMessages(
+    Deno.stdin.readable,
+    () => conn.error(null, -32700, "parse error").catch(() => {}),
+  );
+  for await (const msg of messages) {
+    // `null`, a batch, or an object that is neither a request nor a response.
+    if (msg?.method === undefined && msg?.id === undefined) {
+      await conn.error(null, -32600, "invalid request").catch(() => {});
+      continue;
+    }
     // A response (id, no method) settles a server→client request; never dispatch.
     if (msg.method === undefined && msg.id !== undefined) {
       conn.handleResponse(msg);
@@ -545,7 +698,7 @@ export default async function lsp() {
       console.error("drenv-lsp:", error instanceof Error ? error.stack : error);
       // A handler crash must never kill the server; requests still get a reply.
       if (msg.id !== undefined) {
-        await conn.respond(msg.id, null).catch(() => {});
+        await conn.error(msg.id, -32603, String(error)).catch(() => {});
       }
     }
   }

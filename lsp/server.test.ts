@@ -35,6 +35,8 @@ type Session = {
   responses: () => any[];
   // deno-lint-ignore no-explicit-any
   inbound: () => any[];
+  /** One frame with `body` as it is. */
+  raw: (body: string) => Promise<void>;
   close: () => Promise<void>;
 };
 
@@ -121,6 +123,12 @@ const openSession = (cwd: string): Session => {
     responses: () =>
       inbound.filter((m) => m.id !== undefined && m.method === undefined),
     inbound: () => inbound,
+    raw: async (body) => {
+      const bytes = encoder.encode(body);
+      await w.write(
+        encoder.encode(`Content-Length: ${bytes.length}\r\n\r\n${body}`),
+      );
+    },
     close: async () => {
       await send({ jsonrpc: "2.0", method: "exit", params: null });
       try {
@@ -740,5 +748,206 @@ Deno.test("a burst of edits publishes diagnostics once", async () => {
     }
     await beat();
     assertEquals(count() - before, 1);
+  });
+});
+
+Deno.test("a watch event for a file that is already gone does not stall", async () => {
+  await withProject({ "mygame/app/a.rb": SPIN }, async (editor, uri) => {
+    const a = uri("mygame/app/a.rb");
+    await editor.open(a, SPIN);
+    const started = performance.now();
+    await editor.notify("workspace/didChangeWatchedFiles", {
+      changes: [1, 2, 3, 4, 5].map((n) => ({
+        uri: uri(`mygame/app/gone${n}.rb`),
+        type: n % 2 + 1,
+      })),
+    });
+    await editor.at("hover", a, { line: 0, character: 5 });
+    // Five full back-offs take 8 s; five short retries take 0.1 s.
+    const took = performance.now() - started;
+    assert(took < 3000, `the next reply took ${took.toFixed(0)} ms`);
+  });
+});
+
+Deno.test("indexes every workspace folder, and follows the list", async () => {
+  const MAIN = "Alpha\nBeta\nGamma\n";
+  const root = await Deno.realPath(
+    await Deno.makeTempDir({ prefix: "drenv-lsp-folders-" }),
+  );
+  try {
+    const files = {
+      "one/mygame/app/main.rb": MAIN,
+      "one/mygame/app/alpha.rb": "class Alpha\nend\n",
+      "two/mygame/app/beta.rb": "class Beta\nend\n",
+      "three/mygame/app/gamma.rb": "class Gamma\nend\n",
+    };
+    for (const [path, text] of Object.entries(files)) {
+      await ensureDir(dirname(join(root, path)));
+      await Deno.writeTextFile(join(root, path), text);
+    }
+    const folder = (name: string) => ({
+      uri: toFileUrl(join(root, name)).href,
+      name,
+    });
+    const editor = new Editor(root);
+    const init = await editor.request("initialize", {
+      processId: null,
+      rootUri: null,
+      workspaceFolders: [folder("one"), folder("two")],
+      capabilities: {},
+    });
+    assertEquals(init.capabilities.workspace.workspaceFolders, {
+      supported: true,
+      changeNotifications: true,
+    });
+    await editor.notify("initialized", {});
+    const main = toFileUrl(join(root, "one/mygame/app/main.rb")).href;
+    await editor.open(main, MAIN);
+    const found = async () => {
+      const out = [];
+      for (const line of [0, 1, 2]) {
+        const at = { line, character: 2 };
+        out.push((await editor.at("definition", main, at)).length);
+      }
+      return out;
+    };
+    assertEquals(await found(), [1, 1, 0]);
+    await editor.notify("workspace/didChangeWorkspaceFolders", {
+      event: { added: [folder("three")], removed: [folder("two")] },
+    });
+    assertEquals(await found(), [1, 0, 1]);
+    await editor.close();
+  } finally {
+    await Deno.remove(root, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("answers what it cannot serve with an error", async () => {
+  const root = await Deno.makeTempDir({ prefix: "drenv-lsp-errors-" });
+  try {
+    const TEXT = "class Foo\n  def bar\n  end\nend\ndef tick args\n" +
+      "  baz = Foo.new\n  baz.bar\nend\n";
+    await ensureDir(join(root, "mygame", "app"));
+    const path = join(root, "mygame", "app", "main.rb");
+    await Deno.writeTextFile(path, TEXT);
+    const uri = toFileUrl(path).href;
+    const params = { processId: null, rootUri: toFileUrl(root).href };
+
+    const sess = openSession(root);
+    await sess.request("initialize", { ...params, capabilities: {} });
+    await sess.notify("initialized", {});
+
+    const code = async (method: string, sent: unknown) =>
+      (await sess.requestBody(method, sent)).error?.code;
+    const at = (line: number, character: number) => ({
+      textDocument: { uri },
+      position: { line, character },
+    });
+    assertEquals(await code("textDocument/rename", at(0, 0)), -32601);
+    // No position: the handler throws.
+    assertEquals(
+      await code("textDocument/hover", { textDocument: { uri } }),
+      -32603,
+    );
+    assertEquals(
+      await code("initialize", { ...params, capabilities: {} }),
+      -32600,
+    );
+
+    const lines = async (line: number, includeDeclaration: boolean) =>
+      (await sess.request("textDocument/references", {
+        ...at(line, line === 6 ? 7 : 3),
+        context: { includeDeclaration },
+      })).map((l: { range: { start: { line: number } } }) =>
+        l.range.start.line
+      );
+    assertEquals(await lines(6, true), [1, 6]);
+    assertEquals(await lines(6, false), [6]);
+    // A local: its first assignment is the declaration.
+    assertEquals(await lines(5, true), [5, 6]);
+    assertEquals(await lines(5, false), [6]);
+
+    await sess.raw("{not json");
+    await sess.raw("null");
+    await beat();
+    assertEquals(
+      sess.responses().filter((m) => m.id === null).map((m) => m.error.code),
+      [-32700, -32600],
+    );
+
+    assertEquals(await sess.request("shutdown", null), null);
+    assertEquals(await code("shutdown", null), -32600);
+    await sess.close();
+  } finally {
+    await Deno.remove(root, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("a bare carriage return ends a line", async () => {
+  const CR = "class Foo\r  def bar(n)\r  end\rend\rdef tick args\r" +
+    "  Foo.new.bar(1)\rend\r";
+  await withProject({ "mygame/app/a.rb": "\n" }, async (editor, uri) => {
+    const a = uri("mygame/app/a.rb");
+    await editor.open(a, CR);
+    const found = async () =>
+      (await editor.at("definition", a, { line: 5, character: 11 })).map(
+        (l: { range: { start: unknown } }) => l.range.start,
+      );
+    assertEquals(await found(), [{ line: 1, character: 6 }]);
+    await editor.change(a, [{
+      range: {
+        start: { line: 0, character: 0 },
+        end: { line: 0, character: 0 },
+      },
+      text: "# one\r",
+    }]);
+    const moved = await editor.at("definition", a, { line: 6, character: 11 });
+    assertEquals(moved.length, 1);
+    assertEquals(moved[0].range.start, { line: 2, character: 6 });
+  });
+});
+
+Deno.test("watchers are registered only with a client that takes them", async () => {
+  await withProject({ "mygame/app/a.rb": SPIN }, async (_, uri) => {
+    const rootUri = uri("");
+    for (const dynamicRegistration of [false, true]) {
+      const editor = new Editor(new URL(rootUri).pathname);
+      await editor.request("initialize", {
+        processId: null,
+        rootUri,
+        capabilities: {
+          workspace: { didChangeWatchedFiles: { dynamicRegistration } },
+        },
+      });
+      await editor.notify("initialized", {});
+      await beat();
+      assertEquals(
+        editor.inbound.some((m) => m.method === "client/registerCapability"),
+        dynamicRegistration,
+      );
+      await editor.close();
+    }
+  });
+});
+
+Deno.test("a file is answered before the workspace is walked for hints", async () => {
+  const BOTH = `${SPIN}x = (1\n`;
+  await withProject({ "mygame/app/a.rb": BOTH }, async (editor, uri) => {
+    const a = uri("mygame/app/a.rb");
+    const sent = () =>
+      editor.inbound.filter((m) =>
+        m.method === "textDocument/publishDiagnostics" && m.params.uri === a
+      ).map((m) =>
+        m.params.diagnostics.map((d: { severity: number }) => d.severity)
+      );
+    await editor.open(a, BOTH);
+    await severities(editor, a, [4, 1]);
+    assertEquals(sent(), [[1], [4, 1]]);
+    // Once walked, a file opened again gets everything at once.
+    await editor.notify("textDocument/didClose", { textDocument: { uri: a } });
+    await severities(editor, a, []);
+    await editor.open(a, BOTH);
+    await severities(editor, a, [4, 1]);
+    assertEquals(sent().slice(2), [[], [4, 1]]);
   });
 });
