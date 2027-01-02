@@ -217,6 +217,14 @@ of its line by the added closer; LSP clients clamp that.
 on the text it stands for (`syntax error: missing \`)\`` on the code of that
 line) instead of one error across the file.
 
+Two other gaps of the grammar are closed before any parse (`grammar-gaps.ts`).
+It takes `list<<item` for a heredoc, where Ruby has the operator: always when
+the `<<` touches a value, and after a space when the word before it is a
+variable. And it takes `def !=(o)` for an endless method named `!`. `Ruby.parse`
+hands the parser `>>` and `!~` in those places, same length and same kind, and
+the tree answers `node.text` from the text as written. So an operator is read by
+its `text`, never by its `type`. Engine files go through the same `parse`.
+
 One valid form is rewritten before all this, and is not a repair: the grammar
 has no rule for `def id = raise "x"`. When the plain tree has an error,
 `parenthesizeEndless` parses the body of each endless method by itself and, when

@@ -1,5 +1,6 @@
 // Repair of half-typed Ruby for `Ruby.parseRepaired`. See "Parse repair" in
 // ARCHITECTURE.md.
+import { asGrammarReads } from "./grammar-gaps.ts";
 import type { Node, Tree } from "./ruby.ts";
 import { walk } from "./walk.ts";
 
@@ -201,13 +202,12 @@ export const segmentsOf = (
     if (!rest.includes("<<")) continue;
     // Heredoc bodies, when every terminator is found.
     let j = i + 1;
-    for (const match of rest.matchAll(HEREDOC)) {
+    for (const match of asGrammarReads(rest).matchAll(HEREDOC)) {
       const [, dash, , id] = match;
       const before = rest[match.index - 1];
       if (
         dash === "" &&
-        (!/^[A-Z_]/.test(id) ||
-          (before !== undefined && /[\w)\]]/.test(before)))
+        (!/^[A-Z_]/.test(id) || (before !== undefined && /[)\]]/.test(before)))
       ) continue;
       const key = dash === "" ? id : `~${id}`;
       if (unterminated.has(key)) break;

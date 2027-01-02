@@ -2,6 +2,7 @@ import { Language, Parser, type Tree } from "npm:web-tree-sitter@0.25.3";
 
 export type { Node, Tree } from "npm:web-tree-sitter@0.25.3";
 
+import { parseWith } from "./grammar-gaps.ts";
 import {
   type BudgetParse,
   collapsed,
@@ -167,7 +168,7 @@ export class Ruby {
     let tree: Tree | null;
     const stack = stackPointer?.value;
     try {
-      tree = this.#parser.parse(text);
+      tree = parseWith(this.#parser, text);
     } catch (error) {
       // A heredoc end longer than the scanner accepts throws, and the wasm
       // parser then rejects every later parse until reset. The throw also

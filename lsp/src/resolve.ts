@@ -685,12 +685,12 @@ const additionTo = (
   uri: string,
 ): { on: Node; added: Addition[] } | null => {
   if (n.type === "binary") {
-    if (n.childForFieldName("operator")?.type !== "<<") return null;
+    if (n.childForFieldName("operator")?.text !== "<<") return null;
     let on = n.childForFieldName("left");
     const right = n.childForFieldName("right");
     // The inner `list << a` is a node of its own.
     while (
-      on?.type === "binary" && on.childForFieldName("operator")?.type === "<<"
+      on?.type === "binary" && on.childForFieldName("operator")?.text === "<<"
     ) on = on.childForFieldName("left");
     return on && right ? { on, added: [{ uri, value: right }] } : null;
   }
