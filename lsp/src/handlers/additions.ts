@@ -1,13 +1,20 @@
-import { literalName, nodeRange } from "../analyze.ts";
+import {
+  commentAbove,
+  literalName,
+  nodeRange,
+  writtenParams,
+} from "../analyze.ts";
 import { constantPath, unwrapParens } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Def } from "../types.ts";
+import { tagsOf } from "../yard.ts";
 import type { Ctx } from "./ctx.ts";
 
 /** Whose methods: a class's `instance`s (or one of them), the `class` itself,
  * or, for code in a method of a module, the classes that `extend` that module
- * (`macro`: `define_method` there runs on them). */
-export type Side = "instance" | "class" | "macro";
+ * (`macro`: `define_method` there runs on them) or `include` it (`hooked`: the
+ * `base` of `def self.included(base)`). */
+export type Side = "instance" | "class" | "macro" | "hooked";
 
 /** A `target` and `side` as one key. */
 export const place = (side: Side, target: string): string =>
@@ -29,9 +36,15 @@ export const ROOTS = new Set(["Object", "Kernel", "BasicObject"]);
  * (`include`, `define_method`). `target` is null when it does not type. */
 type Self = { target: string | null; own: Side | null; inst: Side };
 
-/** `defs`: on that class. `common`: on every object, or on one that does not
- * type. `open`: something may add a method under a name that is not written. */
-export type Additions = { defs: Def[]; common: Def[]; open: boolean };
+/** `defs`: on that class. `common`: on every object. `loose`: on a receiver
+ * that does not type, so perhaps on this one. `open`: something may add a
+ * method under a name that is not written. */
+export type Additions = {
+  defs: Def[];
+  common: Def[];
+  loose: Def[];
+  open: boolean;
+};
 
 /** Arguments of a method that is only named `include` or `extend`. `self` adds
  * nothing the index does not read. */
@@ -51,7 +64,7 @@ const SENDS = new Set(["send", "public_send", "__send__"]);
 
 // Where one may be written. The tree then says whether it is code.
 const HINT =
-  /\b(?:include|extend|prepend|attr\w*|(?:class|module|instance)_(?:eval|exec)|define_(?:singleton_)?method|alias_method|alias|method_missing|(?:def_)?delegat\w+|def(?=\s+[^\s(;]*\.)|def(?=\s*\()|class(?=\s*<<))\b/g;
+  /\b(?:include|extend|prepend|attr\w*|(?:class|module|instance)_(?:eval|exec)|define_(?:singleton_)?method|alias_method|alias|method_missing|module_function|(?:def_)?delegat\w+|def(?=\s+[^\s(;]*\.)|def(?=\s*\()|class(?=\s*<<))\b/g;
 
 // `attr_reader :x, :y`, the common line: it adds those names only.
 const PLAIN_ATTR =
@@ -123,6 +136,29 @@ const selfAt = (ctx: Ctx, uri: string, node: Node): Self | null => {
 const eigen = (of: Self | null): Self | null =>
   of && { ...of, own: null, inst: of.own ?? "instance" };
 
+/** The `base` of `def self.included(base)` in a module: the class that includes
+ * it, whose instances have the module's methods. For `extended` it is what
+ * extends the module. */
+const hookSubject = (ctx: Ctx, node: Node): Self | null => {
+  if (node.type !== "identifier") return null;
+  let def: Node | null = node.parent;
+  while (def && !/^(singleton_)?method$/.test(def.type)) def = def.parent;
+  if (
+    def?.type !== "singleton_method" ||
+    def.childForFieldName("object")?.text !== "self" ||
+    def.childForFieldName("parameters")?.namedChild(0)?.text !== node.text
+  ) return null;
+  const target = ctx.resolver.enclosingNamespace(def);
+  const name = def.childForFieldName("name")?.text ?? "";
+  if (!target) return null;
+  if (name === "included" || name === "prepended") {
+    return { target, own: "hooked", inst: "instance" };
+  }
+  return name === "extended"
+    ? { target, own: "instance", inst: "macro" }
+    : null;
+};
+
 /** What the receiver `node` is, as `self` would be in it. The `x` of
  * `class << x` and `def x.y` is read outside that `scope`. */
 const subject = (
@@ -142,6 +178,8 @@ const subject = (
     if (name === "singleton_class") return eigen(of);
     return of && { ...of, own: "class", inst: "instance" };
   }
+  const hooked = hookSubject(ctx, recv);
+  if (hooked) return hooked;
   const { resolver } = ctx;
   const at = resolver.receiverClass(uri, recv);
   const path = constantPath(recv)?.replace(/^::/, "");
@@ -165,7 +203,7 @@ export const isTopLevel = (ctx: Ctx, def: Def): boolean => {
   return !node || scopeOf(node) === null;
 };
 
-/** What adds `word` to a class from a place the def index does not read as
+/** What adds `word` (any method when null) to a class from a place the def index does not read as
  * that class: `K.include M`, `obj.extend(M)`, a top-level `include`, `def K.x`,
  * `class << K`, `K.class_eval do def x`, `define_method`, `alias`, `attr_*`
  * names and the like, anywhere in the project. `places` are the sides and
@@ -174,12 +212,14 @@ export const isTopLevel = (ctx: Ctx, def: Def): boolean => {
 export const additions = (
   ctx: Ctx,
   places: ReadonlySet<string>,
-  word: string,
+  word: string | null,
 ): Additions => {
   const { ws, resolver } = ctx;
-  const out: Additions = { defs: [], common: [], open: false };
+  const out: Additions = { defs: [], common: [], loose: [], open: false };
+  const wanted = (name: string | null | undefined): name is string =>
+    !!name && (word === null || name === word);
 
-  const attr = `:${word.replace(/=$/, "")}`;
+  const attr = word === null ? null : `:${word.replace(/=$/, "")}`;
 
   const visit = (uri: string, hit: Node) => {
     /** Calls `add` / `open` when code that puts methods on `side` of `of` is
@@ -192,17 +232,38 @@ export const additions = (
       if (!of || !side) return;
       const { target } = of;
       if (target !== null && !places.has(place(side, target))) return;
-      const list = target === null || ROOTS.has(target) ? out.common : out.defs;
+      const list = target === null
+        ? out.loose
+        : ROOTS.has(target)
+        ? out.common
+        : out.defs;
       then((...defs) => list.push(...defs), target !== null);
     };
-    const defAt = (of: Self, side: Side, node: Node, name: string): Def => {
+    /** The method `name` named at `node`, with the parameters of `def` or the
+     * ones given. */
+    const defAt = (
+      of: Self,
+      side: Side,
+      node: Node,
+      name: string,
+      params: Node | NonNullable<Def["rubyParams"]>,
+    ): Def => {
       const range = nodeRange(node);
       const indexed = (ws.defs.get(name) ?? []).find((d) =>
         d.uri === uri && d.range.start.line === range.start.line &&
         d.range.start.character === range.start.character
       );
+      const doc = indexed ? undefined : commentAbove(
+        (ws.fileText(uri) ?? "").split("\n"),
+        range.start.line,
+      );
+      const tags = tagsOf(doc);
       return {
-        ...indexed,
+        ...(indexed ?? {
+          doc,
+          ...(tags ? { tags } : {}),
+          rubyParams: Array.isArray(params) ? params : writtenParams(params),
+        }),
         uri,
         range,
         kind: "method",
@@ -216,8 +277,8 @@ export const additions = (
       about(of, side, (add) => {
         for (const def of scope.descendantsOfType("method")) {
           const name = def?.childForFieldName("name");
-          if (name?.text === word && scopeOf(def!)?.id === scope.id) {
-            add(defAt(of!, side!, name, word));
+          if (wanted(name?.text) && scopeOf(def!)?.id === scope.id) {
+            add(defAt(of!, side!, name!, name!.text, def!));
           }
         }
       });
@@ -227,13 +288,20 @@ export const additions = (
       side: Side | null | undefined,
       args: (Node | null | undefined)[],
       names: (name: string) => string[] = (name) => [name],
+      params: (name: string) => NonNullable<Def["rubyParams"]> = () => [
+        { name: "...", label: "..." },
+      ],
     ) =>
       about(of, side, (add) => {
         for (const arg of args) {
           const name = literalName(arg);
           if (name === null || arg!.type === "identifier") out.open = true;
-          else if (names(name).includes(word)) {
-            add(defAt(of!, side!, arg!, word));
+          else {
+            add(
+              ...names(name).filter(wanted).map((n) =>
+                defAt(of!, side!, arg!, n, params(n))
+              ),
+            );
           }
         }
       });
@@ -244,9 +312,13 @@ export const additions = (
         ? unwrapParens(parent.childForFieldName("object"))
         : null;
       const name = parent?.childForFieldName("name");
-      if (!object || object.type === "self" || name?.text !== word) return;
+      if (!object || object.type === "self" || !wanted(name?.text)) return;
       const of = subject(ctx, uri, object, parent!);
-      about(of, of?.own, (add) => add(defAt(of!, of!.own!, name, word)));
+      about(
+        of,
+        of?.own,
+        (add) => add(defAt(of!, of!.own!, name!, name!.text, parent!)),
+      );
       return;
     }
     if (hit.type === "class") {
@@ -265,8 +337,16 @@ export const additions = (
         ? parent.childForFieldName("name")
         : null;
       const of = name && selfAt(ctx, uri, parent!);
-      if (of && literalName(name) === word) {
-        about(of, of.inst, (add) => add(defAt(of, of.inst, name, word)));
+      const written = literalName(name);
+      if (of && wanted(written)) {
+        about(
+          of,
+          of.inst,
+          (add) =>
+            add(defAt(of, of.inst, name!, written, [
+              { name: "...", label: "..." },
+            ])),
+        );
       }
       return;
     }
@@ -320,7 +400,11 @@ export const additions = (
         const mod = path &&
           resolver.resolveConstName(path, resolver.lexicalScopes(arg));
         if (mod) {
-          mixed.push(...resolver.nearestMethods(mod, word));
+          mixed.push(
+            ...(word === null
+              ? resolver.methodsOf(mod)
+              : resolver.nearestMethods(mod, word)),
+          );
           // `T = Tools` or `T = Module.new`: not read as a module here.
           unwritten ||= resolver.namespaceIndex().get(mod)?.kind === "constant";
         } else if (path) {
@@ -341,14 +425,33 @@ export const additions = (
         if (unwritten || (unresolved && known)) out.open = true;
       });
     } else if (ATTRS.has(name)) {
-      named(of, of?.inst, args, (attr) => [
-        ...(name === "attr_writer" ? [] : [attr]),
-        ...(name === "attr_reader" ? [] : [`${attr}=`]),
-      ]);
-    } else if (name === "define_method" || name === "alias_method") {
-      named(of, of?.inst, args.slice(0, 1));
-    } else if (name === "define_singleton_method") {
-      named(of, of?.own, args.slice(0, 1));
+      named(
+        of,
+        of?.inst,
+        args,
+        (attr) => [
+          ...(name === "attr_writer" ? [] : [attr]),
+          ...(name === "attr_reader" ? [] : [`${attr}=`]),
+        ],
+        (name) =>
+          name.endsWith("=")
+            ? [{ name: name.slice(0, -1), label: name.slice(0, -1) }]
+            : [],
+      );
+    } else if (
+      name === "define_method" || name === "alias_method" ||
+      name === "define_singleton_method"
+    ) {
+      const block = name === "alias_method"
+        ? null
+        : call!.childForFieldName("block");
+      named(
+        of,
+        name === "define_singleton_method" ? of?.own : of?.inst,
+        args.slice(0, 1),
+        undefined,
+        block ? () => writtenParams(block) : undefined,
+      );
     } else if (CLASS_EVALS.has(name) || SELF_EVALS.has(name)) {
       const side = (CLASS_EVALS.has(name) ? of?.inst : of?.own) ?? null;
       const block = call!.childForFieldName("block");
@@ -359,6 +462,25 @@ export const additions = (
       about(of, side, (_, known) => {
         if (text || known) out.open = true;
       });
+    } else if (name === "module_function" && of?.target) {
+      // In the file of the `def`, the index has read it already.
+      const copies = args.flatMap((arg) => {
+        const named = arg.type === "simple_symbol" ? literalName(arg) : null;
+        return wanted(named)
+          ? resolver.nearestMethods(of.target!, named)
+            .filter((d) => d.uri !== uri)
+          : [];
+      });
+      about(
+        of,
+        of.own,
+        (add) =>
+          add(...copies.map((d) => ({
+            ...d,
+            container: of.target!,
+            singleton: true,
+          }))),
+      );
     } else if (/^attr_|^(def_)?delegat/.test(name) && !recv) {
       about(of, of?.inst, () => out.open = true);
     }
@@ -369,7 +491,7 @@ export const additions = (
     const text = ws.fileText(uri);
     if (!root || !text) continue;
     text.split("\n").forEach((line, row) => {
-      if (PLAIN_ATTR.test(line) && !line.includes(attr)) return;
+      if (attr && PLAIN_ATTR.test(line) && !line.includes(attr)) return;
       for (const { index } of line.matchAll(HINT)) {
         const hit = root.descendantForPosition({ row, column: index });
         if (hit) visit(uri, hit);

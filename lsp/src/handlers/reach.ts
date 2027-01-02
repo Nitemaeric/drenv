@@ -79,6 +79,7 @@ const reachOf = (
     const key = place(side, ns);
     if (places.has(key)) continue;
     places.add(key);
+    if (side === "hooked") continue;
     const openings = openingsOf(ctx, ns);
     if (CORE_CLASSES.has(ns) || openings.length === 0) open = true;
     for (const def of openings) {
@@ -88,9 +89,12 @@ const reachOf = (
         if (side === "class") follow("instance", mod, scopes);
         if (side === "instance") follow("macro", mod, scopes);
       }
-      if (side !== "class") {
-        for (const mod of [...def.includes ?? [], ...def.prepends ?? []]) {
-          follow(side, mod, scopes);
+      for (const mod of [...def.includes ?? [], ...def.prepends ?? []]) {
+        if (side !== "class") follow(side, mod, scopes);
+        else {
+          // `def self.included(base)` of `mod` runs on this class.
+          const q = resolver.resolveConstName(mod, scopes);
+          if (q) work.push(["hooked", q]);
         }
       }
       if (def.superclass) {
@@ -138,6 +142,34 @@ const inSubclasses = (ctx: Ctx, cls: string, word: string): Def[] => {
   return [...new Set(found)];
 };
 
+/** `reachOf` for a value of a core class. */
+const corePlaces = (cls: string): Set<string> =>
+  new Set([...coreOwners(cls), ...ROOTS].map((c) => place("instance", c)));
+
+/** The project's methods on `cls` (or, not `singleton`, on its instances) that
+ * `reached` finds, nearest first: its own and inherited ones, what code outside
+ * its body adds (`additions`), and what is on every object. Left out is what
+ * only may be there: an addition to a receiver that does not type, and a
+ * top-level `def`, which is not written after a dot. `word` picks one name. */
+export const reachable = (
+  ctx: Ctx,
+  cls: string,
+  singleton: boolean,
+  word: string | null = null,
+): Def[] => {
+  const { resolver } = ctx;
+  const core = CORE_CLASSES.has(cls) && !singleton;
+  const places = core ? corePlaces(cls) : reachOf(ctx, cls, singleton).places;
+  const own = core
+    ? coreOwners(cls).flatMap((c) => resolver.methodsOf(c))
+    : resolver.methodsOf(cls, { singleton });
+  const { defs, common } = additions(ctx, places, word);
+  const roots = [...(singleton ? ["Class", "Module"] : []), ...ROOTS]
+    .flatMap((root) => resolver.methodsOf(root));
+  return [...new Set([...own, ...defs, ...roots, ...common])]
+    .filter((d) => word === null || d.name === word);
+};
+
 /** The project's defs the call `recv.word` dispatches to, for hover and
  * definition. Empty when it is known to reach none: `recv` is a core value or
  * of a workspace class whose whole chain the index sees (`reachOf`), and
@@ -162,12 +194,7 @@ export const reached = (
   if (core && (union || at.cls === "NilClass")) return null;
 
   const { places, open } = core
-    ? {
-      places: new Set(
-        [...coreOwners(at.cls), ...ROOTS].map((c) => place("instance", c)),
-      ),
-      open: false,
-    }
+    ? { places: corePlaces(at.cls), open: false }
     : reachOf(ctx, at.cls, at.singleton);
   const targets = core
     ? coreOwners(at.cls).map((cls) => resolver.nearestMethods(cls, word))
@@ -183,7 +210,11 @@ export const reached = (
     if (below.length > 0) return below;
   }
   if (open) return null;
-  const common = [...onEveryObject(ctx, word, at.singleton), ...added.common];
+  const common = [
+    ...onEveryObject(ctx, word, at.singleton),
+    ...added.common,
+    ...added.loose,
+  ];
   if (common.length > 0) return common;
   // What a core class has of its own is known, whatever else is added.
   const builtin = core && ctx.engine.coreMethods(at.cls)?.includes(word);

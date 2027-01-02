@@ -203,8 +203,10 @@ Show every method the engine or the project can actually reach.
       `shipped`
 - [x] Methods a class gets from elsewhere are found: a top-level `def` or
       `include`, patches of `Object`, `Module` and `Class`, `K.include M`,
-      `obj.extend(M)`, `K.class_eval`, `def K.x`, `class << K`. Hover and
-      definition only. `shipped`
+      `obj.extend(M)`, `K.class_eval`, `def K.x`, `class << K`, a `base.extend`
+      in `def self.included(base)`. Hover, definition, completion and signature
+      help agree. Two are not in the menu after a dot: a top-level `def`, and an
+      addition to a receiver that does not type. `shipped`
 - [x] References. Locals and parameters stay inside the method. `name`, `name?`,
       `name!`, and `name=` stay apart. An operator method lists its definitions
       and the syntax that calls it, started from any of them, `+=` and `&:+`

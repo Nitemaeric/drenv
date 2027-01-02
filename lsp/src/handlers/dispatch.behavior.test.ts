@@ -77,3 +77,124 @@ class Other; def inst(a); end; def self.cls(a); end; end
     );
   });
 });
+
+describe("a method a class gets from outside its body: all four agree", () => {
+  const HEAD = `module Tools; def tool(a, b = 1); end; end
+class Other; def tool(z); end; def self.tool(z); end; end
+class K; def own(o); end; end
+k = K.new
+`;
+  const cases: [string, string, string, string][] = [
+    ["include Tools\nk.‸tool", "Tools#tool", "1", "k.tool(a, b = 1)"],
+    ["K.include Tools\nk.‸tool", "Tools#tool", "1", "k.tool(a, b = 1)"],
+    ["K.extend Tools\nK.‸tool", "Tools#tool", "1", "K.tool(a, b = 1)"],
+    ["k.extend(Tools)\nk.‸tool", "Tools#tool", "1", "k.tool(a, b = 1)"],
+    ["Array.include Tools\n[1].‸tool", "Tools#tool", "1", "[1].tool(a, b = 1)"],
+    [
+      "class Object; def tool(q); end; end\nk.‸tool",
+      "Object#tool",
+      "5",
+      "k.tool(q)",
+    ],
+    [
+      "class Array; def tool(q); end; end\n[1].‸tool",
+      "Array#tool",
+      "5",
+      "[1].tool(q)",
+    ],
+    [
+      "K.class_eval do\n  def tool(q); end\nend\nk.‸tool",
+      "K#tool",
+      "6",
+      "k.tool(q)",
+    ],
+    ["def K.tool(q); end\nK.‸tool", "K.tool", "5", "K.tool(q)"],
+    [
+      "module Deep\n  K.class_eval do\n    def tool(q); end\n  end\nend\nk.‸tool",
+      "K#tool",
+      "7",
+      "k.tool(q)",
+    ],
+    [
+      "class Zed\n  def K.tool(q); end\nend\nK.‸tool",
+      "K.tool",
+      "6",
+      "K.tool(q)",
+    ],
+    [
+      "K.send(:define_method, :tool) { |q| q }\nk.‸tool",
+      "K#tool",
+      "5",
+      "k.tool(q)",
+    ],
+    [
+      "module Hook\n  def self.included(base); base.extend(Tools); end\nend\n" +
+      "class K; include Hook; end\nK.‸tool",
+      "Tools#tool",
+      "1",
+      "K.tool(a, b = 1)",
+    ],
+  ];
+  for (const [code, title, line, label] of cases) {
+    it(code.replaceAll("\n", "; "), async () => {
+      assertEquals(await ask(HEAD + code), {
+        hover: title,
+        def: [line],
+        menu: true,
+        sign: label,
+      });
+    });
+  }
+
+  it("a bare call completes and signs them too", async () => {
+    for (
+      const code of [
+        "K.include Tools\nclass K; def go; ‸tool; end; end",
+        "K.extend Tools\nclass K; def self.go; ‸tool; end; end",
+        "include Tools\n‸tool",
+      ]
+    ) {
+      const { menu, sign } = await ask(HEAD + code);
+      assertEquals([menu, sign], [true, "tool(a, b = 1)"], code);
+    }
+  });
+
+  it("a comment above one is its documentation", async () => {
+    const s = await given(
+      `${HEAD}module Deep\n  # Lifts it.\n  def K.tool(q); end\nend\nK.‸tool`,
+    );
+    assertEquals(s.hover()?.includes("Lifts it."), true);
+  });
+
+  it("a hook adds to the classes that include its module only", async () => {
+    const hook =
+      "module Hook\n  def self.included(base); base.extend(Tools); end\nend\n";
+    assertEquals(await ask(`${HEAD}${hook}K.‸tool`), NOTHING);
+    assertEquals(
+      await ask(`${HEAD}${hook}class K; include Hook; end\nk.‸tool`),
+      NOTHING,
+    );
+  });
+
+  it("`module_function` in another file than the def", async () => {
+    assertEquals(
+      await ask({
+        "app/a.rb": "module Util; def help(a); end; end\n",
+        [MAIN]: "module Util; module_function :help; end\nUtil.‸help",
+      }),
+      {
+        hover: "Util.help",
+        def: ["app/a.rb:1"],
+        menu: true,
+        sign: "Util.help(a)",
+      },
+    );
+  });
+
+  it("an addition that may be to another class is not in the menu", async () => {
+    // `thing` does not type: hover says what the name is, completion does not
+    // offer it after every dot.
+    const { hover, menu } = await ask(`${HEAD}thing.extend(Tools)\nk.‸tool`);
+    assertEquals([hover, menu], ["Tools#tool", false]);
+  });
+});

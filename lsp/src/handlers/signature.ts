@@ -15,6 +15,7 @@ import { typeArms } from "../yard.ts";
 import { constructors } from "./constructor.ts";
 import type { Ctx } from "./ctx.ts";
 import { engineChain } from "./engine-receiver.ts";
+import { reachable, reached } from "./reach.ts";
 
 const entryFor = (
   ctx: Ctx,
@@ -693,6 +694,12 @@ export const settled = (defs: Def[], uri: string): Def | undefined => {
     : undefined;
 };
 
+/** `settled`, when the copies are all of one class. */
+const onlyOwner = (defs: Def[], uri: string): Def | undefined =>
+  new Set(defs.map((d) => d.container)).size === 1
+    ? settled(defs, uri)
+    : undefined;
+
 /** The enclosing class chain's copies of a method called on `self` at this
  * node, on the instance or singleton side, as `self` is here. */
 const ownMethods = (ctx: Ctx, call: Node, method: string): Def[] => {
@@ -718,6 +725,18 @@ const selfMethod = (
   if (made) return settled(made, uri);
   const own = ownMethods(ctx, call, method);
   if (own.length > 0) return settled(own, uri);
+  const added = reachable(
+    ctx,
+    ctx.resolver.enclosingNamespace(call) || "Object",
+    selfKind(call) === "singleton",
+    method,
+  );
+  if (added.length > 0) {
+    return onlyOwner(
+      added.filter((d) => d.container === added[0]!.container),
+      uri,
+    );
+  }
   const top = (ctx.ws.defs.get(method) ?? []).filter((d) =>
     d.kind === "method" && !d.container && !d.singleton
   );
@@ -999,6 +1018,11 @@ const userSignature = (
       found.push(hit);
     }
     if (new Set(found).size === 1) def = found[0];
+  }
+  // What hover finds past the class itself: `K.include M`, `obj.extend(M)`.
+  const one = (resolver.receiverType(uri, recv)?.classes?.length ?? 1) === 1;
+  if (!def && one && bare.type !== "self" && method !== "new") {
+    def = onlyOwner(reached(ctx, uri, recv, method) ?? [], uri);
   }
   if (!def) return null;
   return renderUser(ctx, uri, def, call, pos, `${receiver}.${method}`);

@@ -16,6 +16,7 @@ import {
   engineConstant,
   ownStatement,
 } from "./engine-receiver.ts";
+import { reachable } from "./reach.ts";
 import { formatType, settled } from "./signature.ts";
 import {
   BODY_METHODS,
@@ -51,6 +52,20 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         column: pos.character - 1,
       })?.type === "comment"
   ) return [];
+
+  /** What the project adds to a core class, then what the class has. */
+  const coreGroups = (cls: string): Group[] => {
+    const added = instanceCompletions(ctx, uri, cls);
+    const own = new Set((added as { label: string }[]).map((i) => i.label));
+    return [
+      { origin: "user", items: added },
+      {
+        origin: "provided",
+        items: (completeCore(cls) as { label: string }[])
+          .filter((i) => !own.has(i.label)),
+      },
+    ];
+  };
 
   const completeCore = (cls: string): unknown[] => {
     const docs = engine.methodDocs(cls);
@@ -175,7 +190,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     : engine.literalClass(prefix);
   if (cls) {
     return ranked([
-      { origin: "provided", items: completeCore(cls) },
+      ...coreGroups(cls),
       objectGroup(),
     ], typed);
   }
@@ -226,7 +241,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       if (CORE_CLASSES.has(guess.class)) {
         return ranked([
           { origin: "user", items: keyItems },
-          { origin: "provided", items: completeCore(guess.class) },
+          ...coreGroups(guess.class),
           objectGroup(),
         ], typed);
       }
@@ -352,6 +367,17 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       ...methodDetail(ctx, uri, name, meant),
       ...methodDoc(ctx, meant),
     });
+  }
+  if (kind === "instance") {
+    // `K.include M`, a top-level `include Tools`: in no class body, so not in
+    // the loop above.
+    const known = new Set(items.map((i) => i.label));
+    const ns = node && resolver.enclosingNamespace(node);
+    items.push(
+      ...(methodCompletions(ctx, uri, ns || "Object", false) as {
+        label: string;
+      }[]).filter((i) => !known.has(i.label)).map((i) => ({ ...i, kind: 3 })),
+    );
   }
   if (node && kind === "singleton") {
     const ns = resolver.enclosingNamespace(node);
@@ -944,9 +970,9 @@ const instanceCompletions = (
     (i as { label: string }).label !== "initialize"
   );
 
-/** Instance (`singleton` false) or class methods of a workspace class, nearest
- * ancestor first, including `include` / `extend`: its own, then each parent's,
- * as `methodsOf` walks them. */
+/** Instance (`singleton` false) or class methods the project gives a class,
+ * nearest ancestor first, including `include` / `extend`: its own, then each
+ * parent's, then those from outside its body (`reachable`). */
 const methodCompletions = (
   ctx: Ctx,
   uri: string,
@@ -954,12 +980,7 @@ const methodCompletions = (
   singleton: boolean,
 ): unknown[] => {
   const byName = new Map<string, Def[]>();
-  for (
-    const def of ctx.resolver.methodsOf(
-      qualified,
-      singleton ? { singleton: true } : {},
-    )
-  ) {
+  for (const def of reachable(ctx, qualified, singleton)) {
     const copies = byName.get(def.name!);
     if (copies) copies.push(def);
     else byName.set(def.name!, [def]);

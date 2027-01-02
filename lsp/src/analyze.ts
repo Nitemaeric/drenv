@@ -23,6 +23,21 @@ export const nodeRange = (node: Node): Range => ({
   end: { line: node.endPosition.row, character: node.endPosition.column },
 });
 
+/** The comment block that ends on the line above `row`, without its `#`s.
+ * Read from the text: a comment is not reliably a sibling of what it is on. */
+export const commentAbove = (
+  lines: readonly string[],
+  row: number,
+): string | undefined => {
+  const out: string[] = [];
+  for (let r = row - 1; r >= 0; r--) {
+    const trimmed = lines[r].trim();
+    if (!trimmed.startsWith("#")) break;
+    out.unshift(trimmed.replace(/^#[ ]?/, ""));
+  }
+  return out.length > 0 ? out.join("\n") : undefined;
+};
+
 export const extractParams = (method: Node): Param[] => {
   const parameters = method.childForFieldName("parameters");
   if (!parameters) return [];

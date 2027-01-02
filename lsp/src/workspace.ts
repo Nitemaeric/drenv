@@ -10,7 +10,12 @@ import {
 } from "@std/path";
 
 import { readLock } from "../../utils/lockfile.ts";
-import { literalName, nodeRange, writtenParams } from "./analyze.ts";
+import {
+  commentAbove,
+  literalName,
+  nodeRange,
+  writtenParams,
+} from "./analyze.ts";
 import {
   constantPath,
   joinSpaced,
@@ -246,18 +251,7 @@ export class Workspace {
 
     this.#dropDefs(uri);
 
-    // Comments aren't reliably tree siblings of the def they document (a
-    // class's doc block can attach to the enclosing module node), so walk
-    // raw lines upward instead.
-    const docAbove = (row: number): string | undefined => {
-      const docLines: string[] = [];
-      for (let r = row - 1; r >= 0; r--) {
-        const trimmed = lines[r].trim();
-        if (!trimmed.startsWith("#")) break;
-        docLines.unshift(trimmed.replace(/^#[ ]?/, ""));
-      }
-      return docLines.length > 0 ? docLines.join("\n") : undefined;
-    };
+    const docAbove = (row: number) => commentAbove(lines, row);
 
     const addDef = (name: string, loc: Def) => {
       if (loc.kind === "class" && loc.superclass) {
