@@ -878,7 +878,9 @@ sameMethodLiteral(method: Node, name: string): Node | null;
 3. **`@ivar` ← literal|`Klass.new`** — every `@ivar = …` in code that runs on
    the same objects (`#sharing`) must agree: the class, its superclasses, its
    subclasses and their mixins. An instance and its class are two objects, and
-   so are a class and its subclass. `source: "ivar"`.
+   so are a class and its subclass. `g.x = …`, `self.x = …` and `g.x << …` count
+   where `x` is an `attr_accessor` of that class (`#sentIn`); where `g` has no
+   type they count when the value has one. `source: "ivar"`.
 4. **`recv.meth` return-dispatch** — the receiver is itself a call `recv.meth`
    where `meth` resolves **uniquely** in the workspace (one Def by name, or one
    after `methodsOf` on an already-known `recv` type) and that Def's doc has

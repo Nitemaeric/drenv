@@ -420,4 +420,78 @@ describe("an instance variable belongs to one object", () => {
         "String",
       ],
     ]));
+
+  describe("its `attr_accessor` writes it too", () => {
+    const FOO =
+      "class Foo\n  def foo; end\nend\nclass Bar\n  def bar; end\nend\n";
+    /** A class whose `@x` starts as `value`, and what `tick` does to it. */
+    const game = (value: string, body: string, rest = "") =>
+      `${FOO}class G\n  attr_accessor :x\n  def initialize; @x = ${value}; end\n  def go; @x.‸; end\n${rest}end\ndef tick args\n  ${body}\nend\n`;
+
+    it("a write from outside", () =>
+      all([
+        [game("1", "g = G.new\n  g.x = 's'"), null],
+        [game("1", "G.new.x = compute"), null],
+        [game("1", "g = G.new\n  g.x += 1"), "Numeric"],
+        [game("nil", "g = G.new\n  g.x = 's'"), "String"],
+        [
+          game("nil", "args.state.g = G.new\n  args.state.g.x = Foo.new"),
+          "Foo",
+        ],
+        // What `g` is, is not known: it can be a `G`.
+        [game("1", "", "  def hit(g); g.x = 's'; end\n"), null],
+        [game("1", "", "  def hit(g); g.x = compute; end\n"), "Numeric"],
+      ]));
+
+    it("`self.x =` in the class", () =>
+      all([
+        [game("Foo.new", "", "  def swap; self.x = Bar.new; end\n"), null],
+        [game("Foo.new", "", "  def swap; self.x = Foo.new; end\n"), "Foo"],
+        [
+          game("Foo.new", "", "  def self.swap; self.x = Bar.new; end\n"),
+          "Foo",
+        ],
+      ]));
+
+    it("hover and definition then find the other class's method", async () => {
+      const s = await given({
+        "app/main.rb": game(
+          "Foo.new",
+          "",
+          "  def swap; self.x = Bar.new; end\n",
+        )
+          .replace("@x.‸", "@x.‸bar"),
+      });
+      assertEquals(s.definition(), ["app/main.rb:5"]);
+      assertEquals(s.hover()?.startsWith("**Bar#bar**"), true);
+    });
+
+    it("not a write to something else", () =>
+      all([
+        [game("1", "f = Foo.new\n  f.x = 's'"), "Numeric"],
+        [game("1", "h = {}\n  h.x = 's'"), "Numeric"],
+        [game("1", "args.state.x = 's'"), "Numeric"],
+        [game("1", "args.state.foo.x = 's'"), "Numeric"],
+        [game("1", "args.outputs.x = 's'"), "Numeric"],
+        [game("1", "x = 's'"), "Numeric"],
+        // No `attr_accessor`: nothing outside writes it.
+        [
+          game("1", "compute.x = 's'").replace("attr_accessor", "attr_reader"),
+          "Numeric",
+        ],
+      ]));
+
+    it("a list it reads is added to", async () => {
+      const list = (body: string, inside = "") =>
+        `class G\n  attr_reader :x\n  def initialize; @x = [1]; end\n  def go; @x.last.‸; end\n${inside}end\ndef tick args\n  g = G.new\n  ${body}\nend\n`;
+      await all([
+        [list(""), "Numeric"],
+        [list("g.x << 2"), "Numeric"],
+        [list("g.x << 's'"), null],
+        [list("g.x.push 's'"), null],
+        [list("", "  def add; x << 's'; end\n"), null],
+        [list("", "  def add; x = []; x << 's'; end\n"), "Numeric"],
+      ]);
+    });
+  });
 });

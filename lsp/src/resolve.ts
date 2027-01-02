@@ -1881,6 +1881,9 @@ export class Resolver implements ConstResolver {
   };
   /** Every write to an instance or class variable, by its name. */
   #stored = new Map<string, FieldWrite[]>();
+  /** Every `on.name = value` and `on.name << value` that is not on `args.state`
+   * itself, by `name`: where that is an `attr_accessor`, it is `@name`. */
+  #sent = new Map<string, { on: Node; write?: FieldWrite; to?: AddedTo }[]>();
 
   #fieldIndex = new Map<string, Map<string, FieldPlace>>();
   #fieldGeneration = -1;
@@ -1990,6 +1993,12 @@ export class Resolver implements ConstResolver {
       variables: new Map(),
     };
     const stored = this.#stored = new Map<string, FieldWrite[]>();
+    const sent = this.#sent = new Map();
+    const send = (name: string, found: ReturnType<typeof sent.get>) => {
+      const known = sent.get(name) ?? [];
+      sent.set(name, known);
+      known.push(found);
+    };
     const uris = new Set(this.#ws.fileUris());
     for (const uri of this.#sites.keys()) {
       if (!uris.has(uri)) this.#sites.delete(uri);
@@ -2005,6 +2014,15 @@ export class Resolver implements ConstResolver {
           continue;
         }
         const path = this.statePath(uri, on);
+        const read = on.type === "identifier"
+          ? on
+          : on.type === "call" && !on.childForFieldName("arguments") &&
+              !on.childForFieldName("block")
+          ? on.childForFieldName("method")
+          : null;
+        if (path !== "args.state" && read) {
+          send(read.text, { on, to: { on, added } });
+        }
         if (!path || path === "args.state") continue;
         const known = additions.fields.get(path) ?? [];
         additions.fields.set(path, known);
@@ -2020,6 +2038,9 @@ export class Resolver implements ConstResolver {
         // `args.state[:x]` is not a field of the entity.
         const isState = !path && target.type === "call" &&
           this.statePath(uri, target) === "args.state";
+        if (path !== "args.state" && !isState && !at.index) {
+          send(at.field, { on: at.on, write });
+        }
         if (!isState && (!path || (at.index && path === "args.state"))) {
           continue;
         }
@@ -3112,6 +3133,7 @@ export class Resolver implements ConstResolver {
         receiver,
         uri,
         (at, on) => at === uri && !enclosingClass(on),
+        null,
       );
     }
     const owner = this.#ownerOf(receiver);
@@ -3126,6 +3148,7 @@ export class Resolver implements ConstResolver {
           ? SIDES.some((side) => shared.has(at.slice(0, -1) + side))
           : shared.has(at);
       },
+      receiver.type === "instance_variable" ? shared : null,
     );
   }
 
@@ -3208,12 +3231,14 @@ export class Resolver implements ConstResolver {
   }
 
   /** The class of the variable, from the writes that `isSame` says are to it.
-   * `owner` tells it from others of the name. */
+   * `owner` tells it from others of the name, and `shared` is the code that has
+   * it, where methods of others can write it (`#written`). */
   #agreeIvar(
     uri: string,
     receiver: Node,
     owner: string,
     isSame: (uri: string, variable: Node) => boolean,
+    shared: ReadonlySet<string> | null,
   ): TypeGuess | null {
     const name = receiver.text;
     this.#fields();
@@ -3236,16 +3261,112 @@ export class Resolver implements ConstResolver {
         : { class: "", source: "yard" };
     }
     const key = `stored:${owner}:${name}`;
-    const guess = this.#agreed(key, () => ({
-      values: assigned.filter((site) => {
-        const own = tagOf(site);
-        return !own || (own.name && own.name !== name);
-      }).map((site) => () => this.#typeFieldWrite(key, site)),
-      added: (this.#additions.variables.get(name) ?? [])
-        .filter(({ at, added }) => isSame(added[0]?.uri ?? "", at))
-        .flatMap(({ added }) => added),
-    }));
+    const guess = this.#agreed(key, () => {
+      const sent = shared ? this.#sentIn(name.slice(1), shared) : null;
+      return {
+        values: [...assigned, ...sent?.writes ?? []].filter((site) => {
+          const own = tagOf(site);
+          return !own || (own.name && own.name !== name);
+        }).map((site) => () => this.#typeFieldWrite(key, site)),
+        added: [
+          ...(this.#additions.variables.get(name) ?? [])
+            .filter(({ at, added }) => isSame(added[0]?.uri ?? "", at))
+            .flatMap(({ added }) => added),
+          ...sent?.added ?? [],
+        ],
+      };
+    });
     return guess && held(guess, "ivar");
+  }
+
+  /** What is put in `@name` through its `attr_accessor`: `player.name = 1`,
+   * `self.name = 1` and `player.names << 1`. `shared` is the code that has the
+   * variable. Where `player` does not type it can be one of these objects, so
+   * that counts when its value has a class. */
+  #sentIn(
+    name: string,
+    shared: ReadonlySet<string>,
+  ): { writes: FieldWrite[]; added: Addition[] } {
+    const out = { writes: [] as FieldWrite[], added: [] as Addition[] };
+    const has = (method: string) =>
+      (this.#ws.defs.get(method) ?? []).some((d) =>
+        d.kind === "method" && this.#isAttr(d) &&
+        shared.has((d.container ?? "") + (d.singleton ? "." : "#"))
+      );
+    const writes = has(`${name}=`);
+    const reads = has(name);
+    if (!writes && !reads) return out;
+    for (const { on, write, to } of this.#sent.get(name) ?? []) {
+      if (!(write ? writes : reads)) continue;
+      const uri = write?.uri ?? to!.added[0]?.uri;
+      // `names << 1` in the class itself.
+      const recv = on.type === "call" && to
+        ? on.childForFieldName("receiver")
+        : write
+        ? on
+        : null;
+      if (!uri) continue;
+      const method = write ? `${name}=` : name;
+      const reaches = this.#reaches(uri, recv, on, method, shared);
+      if (reaches === false) continue;
+      if (write) {
+        if (reaches || this.#typeWrite(write)) out.writes.push(write);
+      } else {
+        out.added.push(
+          ...to!.added.filter(({ value }) =>
+            reaches || (value && this.#typeValue(uri, value))
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
+  /** Whether `recv.method` runs an `attr_accessor`'s method on one of the
+   * objects that run the code `shared`. `recv` is null for a bare name, at
+   * `node`. Null when that is not known. */
+  #reaches(
+    uri: string,
+    recv: Node | null,
+    node: Node,
+    method: string,
+    shared: ReadonlySet<string>,
+  ): boolean | null {
+    let on: { cls: string; singleton: boolean } | null;
+    if (!recv || unwrapParens(recv)?.type === "self") {
+      if (!recv && this.isLocal(uri, node)) return false;
+      const side = sideAt(node);
+      if (side === "skip") return false;
+      on = {
+        cls: this.enclosingNamespace(node),
+        singleton: side === "singleton",
+      };
+    } else on = this.receiverClass(uri, recv);
+    if (!on) {
+      // `args.outputs`, or an entity nothing is assigned to, is not one.
+      const path = recv && this.#enginePath(uri, recv);
+      const at = path?.lastIndexOf(".") ?? 0;
+      return !path ||
+          this.#fields().get(path.slice(0, at))?.get(path.slice(at + 1))
+            ?.writes.length
+        ? null
+        : false;
+    }
+    const def = this.nearestMethod(on.cls, method, on.singleton);
+    return !!def && this.#isAttr(def) &&
+      shared.has(on.cls + (on.singleton ? "." : "#"));
+  }
+
+  /** Made by `attr_accessor` and the like, not by a `def`. */
+  #isAttr(def: Def): boolean {
+    let node = this.#ws.fileTree(def.uri)?.rootNode.descendantForPosition({
+      row: def.range.start.line,
+      column: def.range.start.character,
+    }) ?? null;
+    while (
+      node && node.type !== "argument_list" && !node.type.endsWith("method")
+    ) node = node.parent;
+    return node?.type === "argument_list";
   }
 
   /** Class of a `*.new` call. `"untyped"` means the call is a constructor
