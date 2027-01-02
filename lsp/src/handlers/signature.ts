@@ -139,19 +139,44 @@ const within = (node: Node | null, type: string): Node | null => {
   return null;
 };
 
+// The workspace tree is of repaired text, which may have lines longer than
+// those typed: a closer added at the end of one, an endless method's body put
+// in parentheses. Rows and columns still match, offsets below do not, so the
+// tree is read by position and the text by offset.
+
+const positionOf = (text: string, offset: number): Pos => {
+  const lines = text.slice(0, offset).split("\n");
+  return { line: lines.length - 1, character: lines.at(-1)!.length };
+};
+
+/** The token or node of the workspace tree over the character before this
+ * offset of the text. */
+const leafBefore = (tree: Tree, text: string, offset: number): Node | null => {
+  const { line, character } = positionOf(text, offset);
+  return tree.rootNode.descendantForPosition(
+    { row: line, column: Math.max(0, character - 1) },
+    { row: line, column: character },
+  );
+};
+
+const endsAt = (node: Node, pos: Pos): boolean =>
+  node.endPosition.row === pos.line &&
+  node.endPosition.column === pos.character;
+
 /** Where the code before the cursor ends: past blank space and, above the
  * cursor's line, comments. Null when the cursor is in a comment. */
-const typedEnd = (tree: Tree, text: string, offset: number): number | null => {
-  const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
-  let end = offset;
+const typedEnd = (tree: Tree, text: string, pos: Pos): number | null => {
+  let end = offsetOf(text, pos);
   while (true) {
     end = text.slice(0, end).trimEnd().length;
     if (end === 0) return null;
-    const leaf = tree.rootNode.descendantForIndex(end - 1, end);
-    const comment = within(leaf, "comment");
+    const comment = within(leafBefore(tree, text, end), "comment");
     if (!comment) return end;
-    if (comment.startIndex >= lineStart) return null;
-    end = comment.startIndex;
+    const { row, column } = comment.startPosition;
+    if (row >= pos.line) return null;
+    const start = offsetOf(text, { line: row, character: column });
+    // Always backwards, so the search ends.
+    end = Math.max(0, Math.min(end - 1, start));
   }
 };
 
@@ -242,7 +267,6 @@ const NAMES_ONLY =
 const waitingSignature = (
   ctx: Ctx,
   uri: string,
-  text: string,
   token: Node,
   pos: Pos,
 ): unknown => {
@@ -257,10 +281,7 @@ const waitingSignature = (
     const call = callOf(parent);
     return call && signTaking(ctx, uri, call, pos);
   }
-  const offset = offsetOf(text, pos);
-  if (offset === token.endIndex || token.endPosition.row !== pos.line) {
-    return null;
-  }
+  if (endsAt(token, pos) || token.endPosition.row !== pos.line) return null;
   if (token.type === ":") {
     const call = parent.type === "pair" ? callOf(parent.parent) : null;
     return call && signTaking(ctx, uri, call, pos);
@@ -361,7 +382,7 @@ const commandSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   if (!tree || text === undefined) return null;
   const offset = offsetOf(text, pos);
   if (!ENDS_ARGUMENT.test(text.slice(offset))) return null;
-  const end = typedEnd(tree, text, offset);
+  const end = typedEnd(tree, text, pos);
   if (end === null) return null;
   // The buffer as typed, for where the workspace tree cannot say. A request
   // takes this path at most once.
@@ -373,20 +394,17 @@ const commandSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   // The workspace tree is of repaired text, where what was just typed, a
   // trailing comma most of all, may be blanked.
   if (blankedAt(ctx, uri, text, end - 1)) return fromText();
-  const leaf = tree.rootNode.descendantForIndex(end - 1, end);
-  const token = leaf?.endIndex === end ? leaf : null;
-  if (!token) return null;
+  const token = leafBefore(tree, text, end);
+  if (!token || !endsAt(token, positionOf(text, end))) return null;
   // On a later line the tree may put the cursor outside an unclosed call.
   const open = token.endPosition.row < pos.line ? openCall(token) : null;
   if (open) return signCall(ctx, uri, open, pos);
-  const waiting = waitingSignature(ctx, uri, text, token, pos);
+  const waiting = waitingSignature(ctx, uri, token, pos);
   if (waiting) return waiting;
   // An error left unrepaired holds the token apart from its call.
   if (within(token, "ERROR")) return fromText();
   // Only blank space on this line separates the cursor from a written one.
-  if (offset === token.endIndex || token.endPosition.row !== pos.line) {
-    return null;
-  }
+  if (endsAt(token, pos) || token.endPosition.row !== pos.line) return null;
   const call = commandEndingAt(token);
   return call ? signCall(ctx, uri, call, pos) : null;
 };

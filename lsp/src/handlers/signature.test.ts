@@ -1428,6 +1428,28 @@ end
   const sig = (line: string, after: string) =>
     helpIn({ "main.rb": FILE(line, after) }).sig;
 
+  it("reads the tree by position below a line the repair lengthened", () => {
+    for (
+      const above of [
+        'class Thing\n  def id = raise "no"\n  def name = raise "no"\nend\n',
+        "def boom = raise ArgumentError\n",
+        "def open\n  own(1,\nend\n",
+        "def open\n  x = [1, 2\nend\n",
+      ]
+    ) {
+      for (
+        const [line, want] of [
+          ["    pl.two ‸", "pl.two(a, b, c = 1) @0"],
+          ["    pl.two 1 ‸", "pl.two(a, b, c = 1) @0"],
+          ["    pl.two 1, ‸", "pl.two(a, b, c = 1) @1"],
+        ]
+      ) {
+        const got = helpIn({ "main.rb": above + FILE(line, "\n    x = 1\n") });
+        assertEquals(got.sig, want, above + line);
+      }
+    }
+  });
+
   it("signs a call ending in a comma or `(`, wherever it is in the body", () => {
     const two = "pl.two(a, b, c = 1)";
     for (
