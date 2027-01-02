@@ -47,6 +47,8 @@ export type TypeGuess = {
   /** Two or more resolved arms. `class` is the first. */
   classes?: string[];
   source: "literal" | "new" | "ivar" | "return" | "yard" | "computed" | "field";
+  /** A variable whose class a tag declared (`isDeclared`). */
+  declared?: true;
   keys?: string[];
   /** What a list holds. Undefined when nothing says (`[]`); null when it is
    * not one known class. */
@@ -151,6 +153,19 @@ const EITHER_SIDE = new Set(["||", "&&", "or", "and"]);
 
 const sameGuess = (a: TypeGuess, b: TypeGuess): boolean =>
   (a.classes ?? [a.class]).join() === (b.classes ?? [b.class]).join();
+
+/** The class is what a tag says (`@param e [Entity]`), not what was built: the
+ * value may be of a subclass. */
+export const isDeclared = (guess: TypeGuess | null): boolean =>
+  !!guess &&
+  (guess.declared || guess.source === "yard" || guess.source === "return");
+
+/** `guess` as the class of a variable that holds it. */
+const held = (guess: TypeGuess, source: "ivar" | "field"): TypeGuess => ({
+  ...guess,
+  ...(isDeclared(guess) ? { declared: true } : {}),
+  source,
+});
 
 const NUMBER: TypeGuess = { class: "Numeric", source: "computed" };
 const STRING: TypeGuess = { class: "String", source: "computed" };
@@ -2714,7 +2729,7 @@ export class Resolver implements ConstResolver {
     ) {
       const field = this.#typePath(uri, node);
       if (field) {
-        return field.guess && notNil({ ...field.guess, source: "field" });
+        return field.guess && notNil(held(field.guess, "field"));
       }
     }
     if (node.type === "identifier") return notNil(this.#typeLocal(uri, node));
@@ -3169,7 +3184,7 @@ export class Resolver implements ConstResolver {
         .filter(({ at, added }) => isSame(added[0]?.uri ?? "", at))
         .flatMap(({ added }) => added),
     }));
-    return guess && { ...guess, source: "ivar" };
+    return guess && held(guess, "ivar");
   }
 
   /** Class of a `*.new` call. `"untyped"` means the call is a constructor

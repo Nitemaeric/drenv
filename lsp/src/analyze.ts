@@ -66,6 +66,21 @@ export const extractParams = (method: Node): Param[] => {
   return params;
 };
 
+/** The name a symbol, a string or an `alias` operand gives, when written out. */
+export const literalName = (node: Node | null | undefined): string | null => {
+  if (!node) return null;
+  if (node.type === "simple_symbol") return node.text.slice(1);
+  if (node.type === "string" || node.type === "delimited_symbol") {
+    const [only, ...rest] = node.namedChildren;
+    return only?.type === "string_content" && rest.length === 0
+      ? only.text
+      : null;
+  }
+  return ["identifier", "constant", "operator", "setter"].includes(node.type)
+    ? node.text
+    : null;
+};
+
 /** Every parameter of a def as written, on one line. Unlike `extractParams`,
  * which feeds the argument checks, this leaves none out: `(a, b)`, `&blk` and
  * `...` are listed. */

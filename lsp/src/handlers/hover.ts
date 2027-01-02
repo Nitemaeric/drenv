@@ -1,12 +1,7 @@
 import { fromFileUrl } from "@std/path";
 
 import type { Resolver } from "../resolve.ts";
-import {
-  constantPath,
-  CORE_CLASSES,
-  coreOwners,
-  selfKind,
-} from "../resolve.ts";
+import { constantPath, CORE_CLASSES, selfKind } from "../resolve.ts";
 import {
   BODY_METHODS,
   CORE_BASELINE,
@@ -24,8 +19,8 @@ import {
   engineChain,
   engineConstant,
 } from "./engine-receiver.ts";
-import { uniquePlaces } from "./navigation.ts";
-import { knownMissing } from "./reach.ts";
+import { onWord, uniquePlaces } from "./navigation.ts";
+import { reached } from "./reach.ts";
 
 /** The last two path segments of a document URI, for "defined in". Any
  * scheme: an `untitled:` or `git:` buffer has no file path to convert. */
@@ -135,18 +130,6 @@ const notCode = (
   return null;
 };
 
-/** The project's defs of `word` on a core class: reopened (`class Hash`), on
- * a module it mixes in, or on every object. */
-const onCoreClass = (ctx: Ctx, cls: string, word: string): Def[] => {
-  for (const owner of [...coreOwners(cls), "Object", "Kernel"]) {
-    const own = ctx.resolver.nearestMethods(owner, word);
-    if (own.length > 0) return own;
-  }
-  return (ctx.ws.defs.get(word) ?? []).filter((d) =>
-    d.kind === "method" && !d.singleton && !d.container
-  );
-};
-
 /** The type line of a variable, where its class is certain: the value it has
  * at `node`, or is given there. Else "". */
 const typeLine = (ctx: Ctx, uri: string, node: Node): string => {
@@ -234,13 +217,7 @@ const builtin = (
 export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
   const { ws, resolver, yard, engine } = ctx;
   const line = (ws.fileText(uri) ?? "").split("\n")[at.line] ?? "";
-  // Just past a word is still on it: the `x` of `{ x: 1 }`, not the `:`.
-  const last = { line: at.line, character: at.character - 1 };
-  const pos = at.character > 0 && !/^[\w?!]/.test(line.slice(at.character)) &&
-      /[\w?!]/.test(line[last.character] ?? "") &&
-      resolver.wordAt(uri, at) === resolver.wordAt(uri, last)
-    ? last
-    : at;
+  const pos = onWord(ctx, uri, at);
   // Set when the project redefines the engine method under the cursor: the
   // project's def is shown, with this line under its title.
   let overrides = "";
@@ -350,6 +327,7 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
     ? nodeAt.parent
     : null;
   const recv = call?.childForFieldName("receiver") ?? null;
+  let defs: Def[] | null = null;
   /** The method these copies are, when they are one, with its comment. */
   const one = (defs: Def[]) => {
     const names = [
@@ -369,46 +347,30 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
   if (recv) {
     // A constant is the class; anything typed is an instance.
     const cls = resolver.receiverClass(uri, recv)?.cls;
-    // The class is certain enough to rule every other class out. A `nil` is
-    // where a variable starts, and a union has other arms.
-    const only = cls && CORE_CLASSES.has(cls) && cls !== "NilClass" &&
-      (resolver.receiverType(uri, recv)?.classes?.length ?? 1) < 2;
-    if (cls) {
-      const doc = engine.methodDocs(cls)?.get(word);
-      if (doc && CORE_CLASSES.has(cls)) {
-        return md(`**${cls}#${word}** — DragonRuby ${engine.label}\n\n${doc}`);
-      }
-      if (only || !CORE_CLASSES.has(cls)) {
-        // The same dispatch as definition: Ruby's method resolution order,
-        // `extend` included for a constant receiver.
-        const nearest = only
-          ? onCoreClass(ctx, cls, word)
-          : resolver.callTargets(uri, recv, word);
-        const ruby = nearest.length === 0 &&
-          (only || knownMissing(ctx, uri, recv, word)) &&
-          builtin(ctx, uri, nodeAt, word, cls);
-        if (ruby) return md(ruby);
-        // The receiver's whole chain is visible and none of it has `word`:
-        // no same-named method elsewhere stands in.
-        if (
-          nearest.length === 0 &&
-          (only || knownMissing(ctx, uri, recv, word))
-        ) {
-          return null;
-        }
-        const shown = one(nearest);
-        if (shown) return shown;
-      }
+    const doc = cls && CORE_CLASSES.has(cls) &&
+      engine.methodDocs(cls)?.get(word);
+    if (doc) {
+      return md(`**${cls}#${word}** — DragonRuby ${engine.label}\n\n${doc}`);
     }
+    // The same dispatch as definition. None means no same-named method
+    // elsewhere stands in.
+    defs = reached(ctx, uri, recv, word);
+    if (defs?.length === 0) {
+      const ruby = builtin(ctx, uri, nodeAt, word, cls);
+      return ruby && md(ruby);
+    }
+    const shown = defs && one(defs);
+    if (shown) return shown;
   }
 
   // Workspace definition? Not one the call cannot reach (`Kid.helper` is not
   // the `def self.helper` of a module `Kid` extends).
   const found = uniquePlaces(
-    (ws.defs.get(word) ?? []).filter((f) =>
-      !resolver.outOfReach(uri, nodeAt, f) &&
-      (role !== "type" || f.kind !== "method")
-    ),
+    defs ??
+      (ws.defs.get(word) ?? []).filter((f) =>
+        !resolver.outOfReach(uri, nodeAt, f) &&
+        (role !== "type" || f.kind !== "method")
+      ),
   );
   if (found.length) {
     const qualified = (f: Def) => qualifiedName(f, word);
@@ -480,7 +442,7 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
     // A bare call inside a class resolves like Ruby would: own class first,
     // then up the superclass chain, then same-file.
     let candidates = found;
-    if (new Set(found.map(qualified)).size > 1) {
+    if (!defs && new Set(found.map(qualified)).size > 1) {
       candidates = resolver.contextCandidates(uri, pos, found) ?? found;
     }
 

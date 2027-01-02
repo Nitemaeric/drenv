@@ -174,10 +174,12 @@ Show every method the engine or the project can actually reach.
 - [x] Mixin and superclass names follow the same cref: `include X` in
       `module A::B; class C` is `A::B::C::X`, `A::B::X`, then `::X`, never
       `A::X`. `shipped`
-- [x] `Factory.build` jumps to `def self.build`. `shipped`
+- [x] `Factory.build` jumps to `def self.build`, `Factory.new` to the
+      `initialize` it runs. `shipped`
 - [x] A call on a typed or constant receiver jumps to the one override Ruby
       calls, the same def hover names: `include`s before the superclass, and
-      `extend` for `Kid.walk`. `shipped`
+      `extend` for `Kid.walk`. On a core value (`[].clear`, `{ x: 1 }.x`) only a
+      method the project adds to that class counts. `shipped`
 - [x] A bare `x` and `self.x` reach only the side `self` is on: instance methods
       in `def y`, class methods in `def self.y` and the class body. `shipped`
 - [x] Mixins follow Ruby's `ancestors`: `include A, B` and `extend A, B` put `A`
@@ -192,8 +194,15 @@ Show every method the engine or the project can actually reach.
       method (`A::B::C.new.ax`, `Kid.new.only_other`) hovers and jumps nowhere,
       as completion offers nothing. The match by name stays when the receiver
       does not type or its chain has an engine or core class, an unresolved
-      superclass or mixin, `method_missing`, `define_method` and the like, or
-      the project defines the method on `Object`. `shipped`
+      superclass or mixin, `method_missing`, or a method name or module that is
+      computed (`define_method(name)`, `include MODS[0]`). `shipped`
+- [x] A tag may name a base class: `e.roar` after `@param e [Entity]` reaches
+      the subclass that has `roar`. After `e = Entity.new` it does not.
+      `shipped`
+- [x] Methods a class gets from elsewhere are found: a top-level `def` or
+      `include`, patches of `Object`, `Module` and `Class`, `K.include M`,
+      `obj.extend(M)`, `K.class_eval`, `def K.x`, `class << K`. Hover and
+      definition only. `shipped`
 - [x] References. Locals and parameters stay inside the method. `name`, `name?`,
       `name!`, and `name=` stay apart. An operator method lists its definitions
       and the syntax that calls it, started from any of them, `+=` and `&:+`

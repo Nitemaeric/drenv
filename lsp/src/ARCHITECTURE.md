@@ -57,8 +57,9 @@ lsp/
       navigation.ts    → workspace, resolve, analyze
       signature.ts     → workspace, engine
       diagnostics.ts   → workspace, engine, analyze, resolve, perf
+      additions.ts     methods a class gets outside its body → resolve, analyze
       engine-receiver.ts  "is this receiver the engine chain X" → resolve
-      reach.ts         "recv's known chain lacks the method" → resolve
+      reach.ts         the project's defs `recv.word` reaches → resolve
       manifest.ts      drenv.toml diagnostics + completion (P3) → utils/manifest (repo)
 ```
 
@@ -294,10 +295,13 @@ export class Workspace {
    * (`module Game::Tools` is `Tools` in `Game`, like the nested form),
    * value constants (`MAX = 3`, `A, B = …`, `X ||= …` in a namespace body or
    * at top level; kind `constant`, resolved like a class by `resolveConst`),
-   * attr_reader/writer/accessor symbol defs, superclass capture, `include`/
+   * attr_reader/writer/accessor defs, `alias`, `alias_method` and
+   * `define_method` with a literal name, `def K.x` and `class << K` in the
+   * body of `K` or at top level, superclass capture, `include`/
    * `extend`/`prepend` module-name capture on the enclosing namespace,
    * `X = Struct.new(:a) do … end` / `X = Class.new(Base) do … end` as class
    * bodies of the constant `X` (Struct members become readers and writers,
+   * those of `class X < Struct.new(:a)` too,
    * `Base` its superclass), line-walk docAbove
    * (comments are NOT reliable tree siblings). If the parser throws, the text
    * is still stored, the tree is that of a blank text of the same lines, the
@@ -561,20 +565,30 @@ perf hints are all version-independent and keep firing with an empty engine.
   — preserve the spike's branch order.
 - `navigation.ts`: `definition(ctx, uri, pos)`, `references(ctx, uri, pos)` —
   local narrowing (method-scoped references), receiver narrowing through
-  `callTargets` (the same dispatch as hover), context narrowing, plain
+  `reached` (the same dispatch as hover), context narrowing, plain
   `{uri, range}` payloads (strip Def extras). References match the word as text,
   with `name`, `name?`, `name!`, and `name=` distinct; setters (`name=`) and
   operator methods are read from the tree (definitions and calling syntax).
-- `reach.ts`: `knownMissing(ctx, uri, recv, word)` — true when `recv` types to
-  one workspace class whose whole chain the index sees (every superclass,
-  `include` and `extend` on every opening resolves to a workspace namespace;
-  none is a core class or `Object`/`Kernel`; no body uses `method_missing`,
-  `define_method`, `alias`, `attr_gtk`, `*_eval`, `prepend`, hooks and the like;
-  no `Struct.new` superclass) and `callTargets` finds `word` on neither side,
-  and the project does not define `word` on `Object`/`Kernel`. Hover and
-  definition then answer nothing instead of falling back to a same-named method
-  of another class. False whenever the receiver does not type, so the
-  match-by-name fallback stays for untyped receivers.
+- `reach.ts`: `reached(ctx, uri, recv, word)` — the project's defs the call
+  reaches: a list, `[]` when it is known to reach none, `null` when that is not
+  known and the match by name may stand in (a receiver that does not type, is
+  `nil` or has several classes). On a core value only what the project adds to
+  that class counts. On a workspace class it is `callTargets`, then what
+  `additions` finds, then the project's methods on every object (`Object`,
+  `Kernel`, `Class` / `Module` for a call on a class, a top-level `def`, a
+  top-level `include`). Where a tag declares the class (`@param e [Entity]`, a
+  variable holding it included) or it is a rescued error, its subclasses'
+  methods count before those last. `[]` needs the whole chain to resolve to
+  workspace namespaces (or `Comparable` and the like), no core or `Struct.new`
+  superclass, and no code that adds a method under a name it does not write.
+- `additions.ts`: `additions(ctx, places, word)` — what gives a class `word`
+  from a place the index does not file under it: `K.include M`, `obj.extend(M)`,
+  `def K.x`, `class << K`, `K.class_eval do def x`, `define_method`, `alias`,
+  `attr_*` with a string. It finds the words in the text, reads them in the
+  tree, and works out what `self` or the receiver is there. `open` is set by a
+  computed name or module, `method_missing`, `attr_gtk`, `delegate` and code in
+  a string. It runs only when `callTargets` found nothing: about 15 ms for
+  12,500 lines.
 - `signature.ts`: `signatureHelp(ctx, uri, pos)` — tree-based active param for
   engine methods and for user methods. The call is the innermost one whose
   argument list holds the cursor (`go(1, pl.foo|)` is `go`), else the one the
@@ -582,19 +596,19 @@ perf hints are all version-independent and keep firing with an empty engine.
   receiver-less call and `self.x` resolve like a call on `self` (enclosing class
   chain on the instance or singleton side, then a top-level def). Copies of the
   method in several other files have to agree on their parameters. `Klass.new`
-  is resolved by `constructors` (`constructor.ts`, shared with hover): the
-  class's own `self.new`, else the nearest `initialize`. The active argument is
-  the one after the last comma before the cursor; a keyword, also half typed,
-  goes to the parameter of that name, else to `**`; so does a bare word starting
-  a keyword where the positional is optional, if it reads no local or method. An
-  `@overload` is chosen for the argument being typed, not only the ones written,
-  after the keyword names and positional arguments have narrowed the choice. A
-  paren-less call has no node for an argument not written yet, so after a name
-  or `key:` and a space, or after a comma, the buffer is parsed again aside with
-  a placeholder at the cursor and that call is signed if it takes arguments; a
-  local, or an operator after the cursor, is not such a call. A space after a
-  written argument keeps the paren-less call it ends. The server lists a space
-  as a signature help trigger for this.
+  is resolved by `constructors` (`constructor.ts`, shared with hover and
+  definition): the class's own `self.new`, else the nearest `initialize`. The
+  active argument is the one after the last comma before the cursor; a keyword,
+  also half typed, goes to the parameter of that name, else to `**`; so does a
+  bare word starting a keyword where the positional is optional, if it reads no
+  local or method. An `@overload` is chosen for the argument being typed, not
+  only the ones written, after the keyword names and positional arguments have
+  narrowed the choice. A paren-less call has no node for an argument not written
+  yet, so after a name or `key:` and a space, or after a comma, the buffer is
+  parsed again aside with a placeholder at the cursor and that call is signed if
+  it takes arguments; a local, or an operator after the cursor, is not such a
+  call. A space after a written argument keeps the paren-less call it ends. The
+  server lists a space as a signature help trigger for this.
 - `diagnostics.ts`: `diagnostics(ctx, uri): unknown[]` — syntax errors,
   validity, arity, kwargs, duck shapes, perf hints. Validity/arity/kwargs/shape
   fire only when both `engine.validityReceivers.has(recv)` AND `engine.api` has

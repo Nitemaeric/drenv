@@ -754,7 +754,7 @@ describe("a receiver whose whole chain lacks the method", () => {
     "class K1 < GTK::Thing; end", // 19
     "class K2; include Missing; end", // 20
     "class K3; def method_missing(*a); end; end", // 21
-    "class K4; define_method(:x) { }; end", // 22
+    "class K4; NAMES.each { |n| define_method(n) { } }; end", // 22
     "class K5 < Hash; end", // 23
     "class K6 < Struct.new(:a); end", // 24
     "class Object; def everywhere; end; end", // 25
@@ -803,8 +803,8 @@ describe("a receiver whose whole chain lacks the method", () => {
 
   it("keeps the match by name when the chain has something the index cannot see", () => {
     const ctx = ctxOf({ "w.rb": src });
-    // Engine superclass, unresolved include, method_missing, define_method,
-    // a core superclass, a Struct superclass, an untyped receiver.
+    // Engine superclass, unresolved include, method_missing, define_method
+    // with a computed name, a core superclass, a Struct superclass, an untyped receiver.
     for (const line of [29, 30, 31, 32, 33, 34, 35]) {
       assertEquals(jump(ctx, line, "only_other"), [16], `line ${line}`);
       assertStringIncludes(
@@ -815,6 +815,268 @@ describe("a receiver whose whole chain lacks the method", () => {
     }
     // A method the project puts on Object is on every object.
     assertEquals(jump(ctx, 36, "everywhere"), [25]);
+  });
+});
+
+describe("methods a class gets from outside its body", () => {
+  const HEAD = [
+    "module Tools; def tool; end; end", // 0
+    "class Other; def tool; end; def self.tool; end; def zap; end; end", // 1
+    "class K; def own; end; end", // 2
+    "k = K.new", // 3
+  ];
+  /** The rows `code`'s last line jumps to, and the title it hovers. */
+  const ask = (code: string) => {
+    const lines = [...HEAD, ...code.split("\n")];
+    const ctx = ctxOf({ "w.rb": lines.join("\n") });
+    const line = lines.length - 1;
+    const pos = { line, character: lines[line].lastIndexOf(".") + 1 };
+    const shown = hover(ctx, uri("w.rb"), pos) as {
+      contents?: { value?: string };
+    };
+    return {
+      rows: definition(ctx, uri("w.rb"), pos).map((l) => l.range.start.line),
+      title: shown?.contents?.value?.match(/^\*\*(.*?)\*\*/)?.[1] ?? null,
+    };
+  };
+  // Each row is where `method(:tool)` is in Ruby 3.4.
+  const cases: [string, number, string][] = [
+    ["include Tools\nk.tool", 0, "Tools#tool"],
+    ["class Object; include Tools; end\nk.tool", 0, "Tools#tool"],
+    ["class Module; def tool; end; end\nK.tool", 4, "Module#tool"],
+    ["class Class; def tool; end; end\nK.tool", 4, "Class#tool"],
+    ["def tool; end\nk.tool", 4, "tool"],
+    ["K.include Tools\nk.tool", 0, "Tools#tool"],
+    ["K.send(:include, Tools)\nk.tool", 0, "Tools#tool"],
+    ["K.extend Tools\nK.tool", 0, "Tools#tool"],
+    ["k.extend(Tools)\nk.tool", 0, "Tools#tool"],
+    ["def wire(x) = x.extend(Tools)\nwire(k)\nk.tool", 0, "Tools#tool"],
+    ["K.class_eval do\ndef tool; end\nend\nk.tool", 5, "K#tool"],
+    ["K.instance_eval do\ndef tool; end\nend\nK.tool", 5, "K.tool"],
+    ["Object.class_eval do\ndef tool; end\nend\nk.tool", 5, "Object#tool"],
+    ["def K.tool; end\nK.tool", 4, "K.tool"],
+    ["class << K\ndef tool; end\nend\nK.tool", 5, "K.tool"],
+    ["def k.tool; end\nk.tool", 4, "tool"],
+    ["K.send(:define_method, :tool) { }\nk.tool", 4, "K#tool"],
+    ["K.attr_accessor :tool\nk.tool", 4, "K#tool"],
+    ['class K; attr_reader "tool"; end\nk.tool', 4, "K#tool"],
+    ["class K; self.attr_reader :tool; end\nk.tool", 4, "K#tool"],
+    ["class K; alias tool own; end\nk.tool", 4, "K#tool"],
+    [
+      "class Base; module Help; def tool; end; end; end\n" +
+      "class Kid < Base; include Help; end\nKid.new.tool",
+      4,
+      "Base::Help#tool",
+    ],
+    ["include Tools\n[1].tool", 0, "Tools#tool"],
+    ["Array.include Tools\n[1].tool", 0, "Tools#tool"],
+  ];
+  for (const [code, row, title] of cases) {
+    it(`are found: ${code.replaceAll("\n", "; ")}`, () => {
+      assertEquals(ask(code), { rows: [row], title });
+    });
+  }
+
+  it("match by name when a name or a module is not written out", () => {
+    for (
+      const code of [
+        "class K; include MODS[0]; end",
+        "T = Tools\nK.include T",
+        "class K; attr_reader(*FIELDS); end",
+        "K.define_method(name) { }",
+        "K.class_eval(source)",
+        "def make(x, n) = x.define_method(n) { }",
+        "module Macro; def prop(n) = define_method(n) { }; end\n" +
+        "class K; extend Macro; end",
+      ]
+    ) {
+      assert(ask(`${code}\nk.tool`).rows.includes(1), code);
+    }
+  });
+
+  it("are not taken from code about another class, or from no code", () => {
+    for (
+      const code of [
+        "Other.include Tools",
+        "class Other; define_method(name) { }; end",
+        "Other.class_eval(source)",
+        "class K; class << self; include Tools; end; end",
+        "class K; class << self; attr_accessor :tool; end; end",
+        "class K; # every alias is included here\nend",
+        'class K; def label = "delegate"; end',
+      ]
+    ) {
+      const { rows } = ask(`${code}\nk.zap`);
+      assertEquals(rows, [], code);
+    }
+  });
+});
+
+describe("a receiver of a core class", () => {
+  const src = [
+    "class Square", // 0
+    "  attr_accessor :x", // 1
+    "  def clear; end", // 2
+    "  def to_s; end", // 3
+    "  def size; end", // 4
+    "  def patched; end", // 5
+    "end", // 6
+    "class Other", // 7
+    "  def size; end", // 8
+    "end", // 9
+    "class Array", // 10
+    "  def patched; end", // 11
+    "  def self.build; end", // 12
+    "end", // 13
+    "h = { x: 1 }", // 14
+    "h.x", // 15
+    "[].clear", // 16
+    "n = 5", // 17
+    "n.to_s", // 18
+    '"x".size', // 19
+    "[].patched", // 20
+    "thing.clear", // 21
+    "Array.build", // 22
+    "sq = Square.new", // 23
+    "sq.size", // 24
+  ].join("\n");
+  const jump = (line: number, end = false) => {
+    const text = src.split("\n")[line];
+    return definition(ctxOf({ "core.rb": src }), uri("core.rb"), {
+      line,
+      character: end ? text.length : text.lastIndexOf(".") + 1,
+    }).map((l) => l.range.start.line);
+  };
+
+  it("does not jump to a same-named method of a project class", () => {
+    for (const line of [15, 16, 18, 19]) {
+      assertEquals(jump(line), [], `${line}`);
+    }
+  });
+
+  it("jumps to a method the project adds to the core class", () => {
+    assertEquals(jump(20), [11]);
+    assertEquals(jump(22), [12]);
+  });
+
+  it("still matches by name when the receiver does not type", () => {
+    assertEquals(jump(21), [2]);
+  });
+
+  it("reads the receiver with the cursor just past the name", () => {
+    assertEquals(jump(24, true), [4]);
+    for (const line of [15, 16, 18, 19]) {
+      assertEquals(jump(line, true), [], `${line}`);
+    }
+  });
+});
+
+describe("definition on new", () => {
+  const src = [
+    "class Base; def initialize(a = 1); end; end", // 0
+    "class Kid < Base; def self.make; new(2); end; end", // 1
+    "class Own; def self.new(b); end; def initialize; end; end", // 2
+    "class Bare; end", // 3
+    "class Other; def new; end; def initialize; end; end", // 4
+    "Base.new(1)", // 5
+    "Kid.new", // 6
+    "Own.new(1)", // 7
+    "Bare.new", // 8
+    "Kid.new.new", // 9
+  ].join("\n");
+
+  it("jumps to the initialize it runs, or the class's own new", () => {
+    const ctx = ctxOf({ "n.rb": src });
+    for (
+      const [line, want] of [
+        [1, [0]],
+        [5, [0]],
+        [6, [0]],
+        [7, [2]],
+        [8, []],
+        [9, []],
+      ] as const
+    ) {
+      const pos = {
+        line,
+        character: src.split("\n")[line].lastIndexOf("new") + 1,
+      };
+      const rows = definition(ctx, uri("n.rb"), pos)
+        .map((l) => l.range.start.line);
+      assertEquals(rows, [...want], `line ${line}`);
+    }
+  });
+});
+
+describe("a receiver whose class a tag declares", () => {
+  const HEAD = [
+    "class Entity; def update; end; end", // 0
+    "class Boss < Entity; def roar; end; end", // 1
+    "class Imp < Entity; def hiss; end; end", // 2
+    "class Bat < Entity; def hiss; end; end", // 3
+    "class Other; def roar; end; def hiss; end; def code; end; end", // 4
+    "class GameError < StandardError; def code; end; end", // 5
+    "class Grid < Array; def cell; end; end", // 6
+    "# @return [Entity]", // 7
+    "def spawn; end", // 8
+  ];
+  const ask = (code: string, word: string) => {
+    const src = [...HEAD, ...code.split("\n")].join("\n");
+    const ctx = ctxOf({ "w.rb": src });
+    const before = src.slice(0, src.lastIndexOf(`.${word}`) + 1).split("\n");
+    const pos = {
+      line: before.length - 1,
+      character: before.at(-1)!.length,
+    };
+    const shown = hover(ctx, uri("w.rb"), pos) as {
+      contents?: { value?: string };
+    };
+    return {
+      rows: definition(ctx, uri("w.rb"), pos).map((l) => l.range.start.line),
+      hover: shown?.contents?.value?.split(" — ")[0] ?? null,
+    };
+  };
+
+  it("has the methods of its subclasses too", () => {
+    for (
+      const code of [
+        "e = spawn\ne.roar",
+        "# @param e [Entity]\ndef poke(e)\n  e.roar\nend",
+        "class W\n  # @param e [Entity]\n  def initialize(e)\n    @e = e\n" +
+        "  end\n  def t\n    @e.roar\n  end\nend",
+        "args.state.e = spawn\nargs.state.e.roar",
+      ]
+    ) {
+      assertEquals(ask(code, "roar"), { rows: [1], hover: "**Boss#roar**" });
+    }
+    assertEquals(ask("e = spawn\ne.hiss", "hiss"), {
+      rows: [2, 3],
+      hover: "**hiss**",
+    });
+    assertEquals(ask("# @param g [Array]\ndef f(g)\n  g.cell\nend", "cell"), {
+      rows: [6],
+      hover: "**Grid#cell**",
+    });
+  });
+
+  it("is a base class for a rescued error", () => {
+    assertEquals(ask("begin\n  x\nrescue => e\n  e.code\nend", "code"), {
+      rows: [5],
+      hover: "**GameError#code**",
+    });
+  });
+
+  it("is exact when the value is built in sight", () => {
+    for (
+      const code of [
+        "e = Entity.new\ne.roar",
+        "@e = Entity.new\n@e.roar",
+        "e = spawn\ne.code",
+      ]
+    ) {
+      const word = code.slice(code.lastIndexOf(".") + 1);
+      assertEquals(ask(code, word), { rows: [], hover: null }, code);
+    }
   });
 });
 

@@ -1279,6 +1279,123 @@ describe("Workspace.indexFile — Struct.new and Class.new", () => {
   });
 });
 
+describe("Workspace.indexFile — methods and constants named outright", () => {
+  const index = (...files: string[]) => {
+    const ws = new Workspace(ruby);
+    files.forEach((text, i) => ws.indexFile(`file:///n${i}.rb`, text));
+    return ws;
+  };
+  /** `K#x(a, b = 1)` for each def of `name`. */
+  const shown = (ws: Workspace, name: string) =>
+    (ws.defs.get(name) ?? []).map((d) =>
+      `${d.container ?? ""}${d.singleton ? "." : "#"}${d.name}(${
+        (d.rubyParams ?? []).map((p) => p.label).join(", ")
+      })`
+    );
+
+  it("indexes alias and alias_method with the parameters of the original", () => {
+    const ws = index([
+      "class K",
+      "  # Goes.",
+      "  def go(a, b = 1); end",
+      "  alias run go",
+      "  alias_method :walk, :go",
+      "  alias each_thing inherited_one",
+      "  alias $new $old",
+      "  class << self",
+      "    def make(x); end",
+      "    alias build make",
+      "  end",
+      "end",
+    ].join("\n"));
+    assertEquals(shown(ws, "run"), ["K#run(a, b = 1)"]);
+    assertEquals(ws.defs.get("run")![0].doc, "Goes.");
+    assertEquals(ws.defs.get("run")![0].range.start, { line: 3, character: 8 });
+    assertEquals(shown(ws, "walk"), ["K#walk(a, b = 1)"]);
+    assertEquals(shown(ws, "each_thing"), ["K#each_thing(...)"]);
+    assertEquals(shown(ws, "build"), ["K.build(x)"]);
+    assertEquals(ws.defs.has("$new"), false);
+  });
+
+  it("indexes define_method with a literal name", () => {
+    const ws = index([
+      "class K",
+      "  define_method(:hit) { |by, hard = true| }",
+      '  define_method "miss" do end',
+      "  define_method(:late, &body)",
+      "  define_method(name) { }",
+      '  define_method("#{name}_x") { }',
+      "end",
+    ].join("\n"));
+    assertEquals(shown(ws, "hit"), ["K#hit(by, hard = true)"]);
+    assertEquals(shown(ws, "miss"), ["K#miss()"]);
+    assertEquals(shown(ws, "late"), ["K#late(...)"]);
+    assertEquals([...ws.defs.keys()].sort(), ["K", "hit", "late", "miss"]);
+  });
+
+  it("indexes `def K.x` and `class << K` where K is certain", () => {
+    const ws = index([
+      "module Game",
+      "  class K",
+      "    def K.inside(a); end",
+      "    class << K",
+      "      def opened; end",
+      "    end",
+      "    def Other.skipped; end",
+      "  end",
+      "  def K.skipped; end",
+      "end",
+      "def (Game::K).outside; end",
+      "class << Game::K",
+      "  attr_reader :level",
+      "end",
+      "def thing.skipped; end",
+    ].join("\n"));
+    assertEquals(shown(ws, "inside"), ["Game::K.inside(a)"]);
+    assertEquals(shown(ws, "opened"), ["Game::K.opened()"]);
+    assertEquals(shown(ws, "outside"), ["Game::K.outside()"]);
+    assertEquals(shown(ws, "level"), ["Game::K.level()"]);
+    assertEquals(ws.defs.has("skipped"), false);
+  });
+
+  it("indexes attr_* with strings and self, not in an instance method", () => {
+    const ws = index([
+      "class K",
+      '  attr_reader "s", :"q", :"a#{1}", name',
+      "  self.attr_writer :w",
+      "  other.attr_reader :no",
+      "  def setup",
+      "    attr_reader :no",
+      "  end",
+      "end",
+    ].join("\n"));
+    assertEquals(
+      [...ws.defs.keys()].sort(),
+      ["K", "q", "s", "setup", "w="],
+    );
+  });
+
+  it("gives a class the members of its unnamed Struct parent", () => {
+    const ws = index("class P < Struct.new(:x, :y)\n  def len; end\nend");
+    assertEquals(shown(ws, "x"), ["P#x()"]);
+    assertEquals(shown(ws, "y="), ["P#y=(y)"]);
+  });
+
+  it("files `Config::MAX = 1` under the Config Ruby finds", () => {
+    const write = "module Game\n  Config::MAX = 1\nend";
+    const top = "module Config; end";
+    const nested = "module Game\n  module Config; end\nend";
+    const at = (ws: Workspace) => ws.defs.get("MAX")![0].container;
+    assertEquals(at(index(write, top)), "Config");
+    assertEquals(at(index(top, write)), "Config");
+    assertEquals(at(index(nested, top, write)), "Game::Config");
+    const ws = index(write, top, nested);
+    assertEquals(at(ws), "Game::Config");
+    ws.removeFile("file:///n2.rb");
+    assertEquals(at(ws), "Config");
+  });
+});
+
 describe("workspaceUri", () => {
   it("drops a doubled slash, `.` and `..`", () => {
     for (
