@@ -25,6 +25,7 @@ import {
   CORE_BASELINE,
   CORE_CONSTANTS,
   ENGINE_VALUE_CLASS,
+  INTEGER_ONLY,
   KERNEL_FUNCTIONS,
   KEYWORDS,
   MATH_FUNCTIONS,
@@ -54,21 +55,22 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       })?.type === "comment"
   ) return [];
 
-  const completeCore = (cls: string): unknown[] => {
+  const completeCore = (cls: string, float = false): unknown[] => {
     const docs = engine.methodDocs(cls);
     const labels = new Set(engine.coreMethods(cls) ?? []);
     for (const name of docs?.keys() ?? []) labels.add(name);
-    return [...labels].map((label) => ({
-      label,
-      kind: 2, // Method
-      documentation: {
-        kind: "markdown",
-        value: docs?.get(label) ??
-          `${
-            CORE_BASELINE[cls]?.includes(label) ? "mruby" : "DragonRuby"
-          } \`${cls}#${label}\``,
-      },
-    }));
+    return [...labels].filter((label) => !(float && INTEGER_ONLY.has(label)))
+      .map((label) => ({
+        label,
+        kind: 2, // Method
+        documentation: {
+          kind: "markdown",
+          value: docs?.get(label) ??
+            `${
+              CORE_BASELINE[cls]?.includes(label) ? "mruby" : "DragonRuby"
+            } \`${cls}#${label}\``,
+        },
+      }));
   };
 
   // `@`/`@@` sigil: instance or class variables of the enclosing class chain.
@@ -185,7 +187,10 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     : engine.literalClass(prefix);
   if (cls) {
     return ranked([
-      { origin: "provided", items: completeCore(cls) },
+      {
+        origin: "provided",
+        items: completeCore(cls, /\.\d[\d_]*\.\s*\w*[?!]?$/.test(prefix)),
+      },
       objectGroup(),
     ], typed);
   }
@@ -238,7 +243,13 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       if (CORE_CLASSES.has(guess.class)) {
         return ranked([
           { origin: "user", items: keyItems },
-          { origin: "provided", items: completeCore(guess.class) },
+          {
+            origin: "provided",
+            items: completeCore(
+              guess.class,
+              recv.type === "float" || ("float" in guess && guess.float),
+            ),
+          },
           objectGroup(),
         ], typed);
       }

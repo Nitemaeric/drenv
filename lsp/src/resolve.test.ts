@@ -1092,7 +1092,6 @@ describe("Resolver.receiverType — literal (rule 1)", () => {
     ["a = {}", "a.each", "Hash"],
     ["a = ''", "a.each", "String"],
     ["a = 5", "a.each", "Numeric"],
-    ["a = 1.5", "a.each", "Numeric"],
     ["a = :sym", "a.each", "Symbol"],
   ];
   for (const [assign, use, cls] of cases) {
@@ -1106,6 +1105,17 @@ describe("Resolver.receiverType — literal (rule 1)", () => {
       });
     });
   }
+
+  it("a = 1.5 -> Numeric, marked as a Float", () => {
+    const ws = new Workspace(ruby);
+    ws.indexFile(uri, "def m\n  a = 1.5\n  a.each\nend\n");
+    const r = new Resolver(ws);
+    assertEquals(r.receiverType(uri, receiverOf(ws, uri, "each")), {
+      class: "Numeric",
+      source: "literal",
+      float: true,
+    });
+  });
 
   it("uses the nearest preceding assignment on reassignment", () => {
     const ws = new Workspace(ruby);

@@ -897,6 +897,40 @@ export const coreReturn = (
 
 const words = (list: string): ReadonlySet<string> => new Set(list.split(" "));
 
+/** Methods in the "Numeric" menu that an Integer has and a Float has not.
+ * Probed in the running DragonRuby 7.25 engine with `respond_to?`. */
+export const INTEGER_ONLY: ReadonlySet<string> = words(
+  "times upto downto even? odd? succ next chr allbits? anybits? nobits? " +
+    "to_si center",
+);
+
+/** What always returns a Float, by the owner in RETURNS, and what does on a
+ * Float. `3 / 2` is 1.5 there, but `4 / 2` need not be one, and `Math.pow(2,
+ * 2)` is 4. */
+const FLOAT_RETURNS: ReadonlySet<string> = new Set([
+  ..."to_f fdiv".split(" ").map((name) => `Numeric#${name}`),
+  "String#to_f",
+  "Kernel#Float",
+  ...("sqrt cbrt sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh " +
+    "atanh exp log log2 log10 hypot erf erfc").split(" ").map((name) =>
+      `Math#${name}`
+    ),
+]);
+const KEEPS_FLOAT = words("+ - * / % ** -@ +@ abs");
+const FLOAT_OPERAND = words("+ - * /");
+
+/** Whether `owner#name`, which returns a number, returns a Float: on a Float
+ * (`on`), or given one (`by`). */
+export const returnsFloat = (
+  owner: string,
+  name: string,
+  on: boolean,
+  by: boolean,
+): boolean =>
+  FLOAT_RETURNS.has(`${owner}#${name}`) ||
+  (owner === "Numeric" &&
+    ((on && KEEPS_FLOAT.has(name)) || (by && FLOAT_OPERAND.has(name))));
+
 // What happens to the elements of a list. Each was called, with a block where
 // it takes one, in the running DragonRuby 7.25 engine.
 

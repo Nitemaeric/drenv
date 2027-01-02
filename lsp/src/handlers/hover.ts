@@ -5,6 +5,7 @@ import { constantPath, CORE_CLASSES, selfKind } from "../resolve.ts";
 import {
   BODY_METHODS,
   CORE_BASELINE,
+  INTEGER_ONLY,
   KERNEL_FUNCTIONS,
   MATH_FUNCTIONS,
   OBJECT_METHODS,
@@ -346,7 +347,12 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
   if (made) return made;
   if (recv) {
     // A constant is the class; anything typed is an instance.
-    const cls = resolver.receiverClass(uri, recv)?.cls;
+    const typed = resolver.receiverClass(uri, recv)?.cls;
+    // A Float has no `times`.
+    const cls =
+      INTEGER_ONLY.has(word) && resolver.receiverType(uri, recv)?.float
+        ? undefined
+        : typed;
     const doc = cls && CORE_CLASSES.has(cls) &&
       engine.methodDocs(cls)?.get(word);
     if (doc) {

@@ -606,3 +606,54 @@ describe("a hash key named like a method of Hash", () => {
     assertEquals([menu.has("deep"), menu.has("each_slice")], [false, true]);
   });
 });
+
+describe("a Float has no Integer methods", () => {
+  const tick = (body: string) =>
+    given({ "app/main.rb": `def tick args\n  ${body}\nend\n` });
+  /** Whether the menu has `times`. `floor` is always there. */
+  const counts = async (body: string) => {
+    const menu = (await tick(body)).complete();
+    assertEquals(menu.has("floor"), true, body);
+    return menu.has("times");
+  };
+
+  it("where it is certainly one", async () => {
+    for (
+      const body of [
+        "1.5.‸",
+        "x = 1.5\n  x.‸",
+        "x = -1.5\n  x.‸",
+        "x = 1.5 * 2\n  x.‸",
+        "x = 2 * 1.5\n  x.‸",
+        "x = 1.5\n  x += 1\n  x.‸",
+        "x = 3.to_f\n  x.‸",
+        "x = Math.sqrt(4)\n  x.‸",
+        "x = Math::PI\n  x.‸",
+        "[1.5, 2.5].each { |x| x.‸ }",
+        "x = 1.5\n  x = 2.5 if c\n  x.‸",
+      ]
+    ) assertEquals(await counts(body), false, body);
+  });
+
+  it("not where it can be an Integer", async () => {
+    for (
+      const body of [
+        "1.‸",
+        "x = 1\n  x.‸",
+        "x = 3 / 2\n  x.‸",
+        "x = 1.5.floor\n  x.‸",
+        "x = 1.5\n  x = 2 if c\n  x.‸",
+        "x = 2\n  x = 1.5 if c\n  x.‸",
+        "x = c ? 1.5 : 2\n  x.‸",
+        "[1.5, 2].each { |x| x.‸ }",
+        "x = Math.pow(2, 2)\n  x.‸",
+      ]
+    ) assertEquals(await counts(body), true, body);
+  });
+
+  it("nor hover on one", async () => {
+    assertEquals((await tick("x = 1.5\n  x.‸times { }")).hover(), null);
+    const title = (await tick("x = 2\n  x.‸times { }")).hover()?.split("**")[1];
+    assertEquals(title, "Numeric#times");
+  });
+});

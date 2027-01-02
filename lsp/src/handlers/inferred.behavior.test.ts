@@ -551,7 +551,7 @@ describe("Ruby's own classes", () => {
       ["'a b'.split.‸", "each_slice"],
       ["'a b'.split.first.‸", "upcase"],
       ["(16 * 4).‸", "times"],
-      ["Math.sqrt(2).‸", "times"],
+      ["Math.sqrt(2).‸", "floor"],
       ["[].‸", "reject!", "append", "clear", "delete_at"],
       ["{}.‸", "each_value", "transform_values", "intersect_rect?"],
     ]);

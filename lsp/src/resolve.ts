@@ -18,6 +18,7 @@ import {
   OBJECT_METHODS,
   ONE_ELEMENT,
   REPLACES_ELEMENTS,
+  returnsFloat,
   SAME_OBJECT,
   TO_STRING,
   YIELDS_ELEMENT,
@@ -50,6 +51,8 @@ export type TypeGuess = {
   /** Two or more resolved arms. `class` is the first. */
   classes?: string[];
   source: "literal" | "new" | "ivar" | "return" | "yard" | "computed" | "field";
+  /** A "Numeric" that is certainly a Float. An Integer is not told apart. */
+  float?: true;
   /** A variable whose class a tag declared (`isDeclared`). */
   declared?: true;
   keys?: string[];
@@ -164,6 +167,17 @@ const EITHER_SIDE = new Set(["||", "&&", "or", "and"]);
 const sameGuess = (a: TypeGuess, b: TypeGuess): boolean =>
   (a.classes ?? [a.class]).join() === (b.classes ?? [b.class]).join();
 
+/** `guess`, which others of its class stand beside: a Float only where they
+ * all are. */
+const beside = (
+  guess: TypeGuess,
+  others: readonly (TypeGuess | null | undefined)[],
+): TypeGuess => {
+  if (!guess.float || others.every((o) => o?.float)) return guess;
+  const { float: _, ...number } = guess;
+  return number;
+};
+
 /** The class is what a tag says (`@param e [Entity]`), not what was built: the
  * value may be of a subclass. */
 export const isDeclared = (guess: TypeGuess | null): boolean =>
@@ -201,7 +215,7 @@ const mergeElements = (
   if (!sameGuess(a, b)) return null;
   const keys = [...new Set([...a.keys ?? [], ...b.keys ?? []])];
   return {
-    ...a,
+    ...beside(a, [b]),
     ...(keys.length > 0 ? { keys } : {}),
     ...(a.class === "Array"
       ? holding(a, mergeElements(a.element, b.element))
@@ -1851,13 +1865,19 @@ export class Resolver implements ConstResolver {
     if (!target) return null;
     if ("name" in target) {
       return !target.defined && NUMERIC_CONSTANTS.has(target.name)
-        ? { class: "Numeric", source: "computed" }
+        ? {
+          class: "Numeric",
+          source: "computed",
+          ...(target.name === "Float::DIG" ? {} : { float: true }),
+        }
         : null;
     }
     const guesses = target.writes.map((w) => this.#typeWrite(w));
     const first = guesses[0];
     if (!first || guesses.some((g) => !g || !sameGuess(g, first))) return null;
-    return guesses.length === 1 ? first : { ...first, keys: undefined };
+    return guesses.length === 1
+      ? first
+      : { ...beside(first, guesses), keys: undefined };
   }
 
   /** `node` as a path from `args.state` (`args.state.player.x`), or null. */
@@ -2173,7 +2193,7 @@ export class Resolver implements ConstResolver {
     const keys = base.keys?.filter((k) =>
       held.every((g) => g!.keys?.includes(k))
     );
-    const { keys: _, ...one } = base;
+    const { keys: _, ...one } = beside(base, held);
     const whole = keys?.length ? { ...one, keys } : one;
     if (base.class !== "Array") return whole;
     let element = held.map((g) => g!.element).reduce(mergeElements);
@@ -2295,6 +2315,7 @@ export class Resolver implements ConstResolver {
       return {
         class: core,
         source: "literal",
+        ...(node.type === "float" ? { float: true } : {}),
         ...(keys.length ? { keys } : {}),
         ...(node.type === "string_array" ? { element: STRING } : {}),
         ...(node.type === "symbol_array"
@@ -2310,7 +2331,7 @@ export class Resolver implements ConstResolver {
       const left = a && this.#typeValue(uri, a);
       const right = left && b && this.#typeValue(uri, b);
       return left && right && sameGuess(left, right)
-        ? { ...left, keys: undefined }
+        ? { ...beside(left, [right]), keys: undefined }
         : null;
     };
     switch (node.type) {
@@ -2477,7 +2498,7 @@ export class Resolver implements ConstResolver {
       const cls = target.name === "Math"
         ? coreReturn("Math", name, call)
         : null;
-      return cls ? { class: cls, source: "computed" } : null;
+      return cls ? this.#computed("Math", name, cls, call) : null;
     }
     return this.#returned(on, name, call);
   }
@@ -2501,7 +2522,7 @@ export class Resolver implements ConstResolver {
       if (one) return one.guess;
     }
     if (!cls) return null;
-    const guess: TypeGuess = { class: cls, source: "computed" };
+    const guess = this.#computed(on.class, name, cls, call, on.float);
     if (cls === "Array") return holding(guess, this.#listed(on, name, call));
     if (cls === "Enumerator") {
       guess.yields = this.#yieldedBy(on, name, call) ?? undefined;
@@ -2746,7 +2767,25 @@ export class Resolver implements ConstResolver {
         : null;
     }
     const cls = coreReturn("Kernel", name, call);
-    return cls ? { class: cls, source: "computed" } : null;
+    return cls ? this.#computed("Kernel", name, cls, call) : null;
+  }
+
+  /** The `cls` that `owner#name` returns, on a Float when `float`. */
+  #computed(
+    owner: string,
+    name: string,
+    cls: string,
+    call: CallShape,
+    float = false,
+  ): TypeGuess {
+    const guess: TypeGuess = { class: cls, source: "computed" };
+    if (cls !== "Numeric") return guess;
+    const [by] = call.from?.args ?? [];
+    const given = !float && owner === "Numeric" && !!by &&
+      !!this.#typeValue(call.from!.uri, by)?.float;
+    return returnsFloat(owner, name, float, given)
+      ? { ...guess, float: true }
+      : guess;
   }
 
   /** One explicit hop of receiver typing (§3.2). Returns a core class or a
