@@ -187,8 +187,9 @@ const unclosedBrackets = (node: Node, out: unknown[]) => {
  * cursor is, decide later whether and how it is said. */
 type Found = {
   diagnostic: Record<string, unknown>;
-  /** Said only while the project does not define this method itself. */
-  engineMethod?: [module: string, name: string];
+  /** Said only while the receiver is the engine's module and the project does
+   * not define this method on it. */
+  engineMethod?: { module: string; name: string; scope: string | null };
   /** Held back while the name ending here is still being typed. */
   typedName?: Pos;
   /** What is said about a call's arguments, held back while they are still
@@ -209,6 +210,93 @@ const writing = (
 ): boolean =>
   !before(cursor, named) &&
   (closed ? before(cursor, end) : cursor.line <= end.line);
+
+const ENGINE_MODULES = new Set(["Geometry", "Easing"]);
+
+const moduleName = (node: Node | null): string | null => {
+  const name = node?.text.replace(/^::/, "");
+  return name && ENGINE_MODULES.has(name) ? name : null;
+};
+
+const addedByTree = new WeakMap<Tree, Set<string>>();
+
+/** `Module.name` for what a file adds to an engine module in the forms the def
+ * index does not hold: `def Geometry.x`, `class << Geometry` and aliases. */
+const addedTo = (tree: Tree): Set<string> => {
+  const cached = addedByTree.get(tree);
+  if (cached) return cached;
+  const added = new Set<string>();
+  // `opened` is the engine module whose body this is. `nested` is set inside a
+  // namespace, where `module Geometry` is another module.
+  const stack = [{
+    node: tree.rootNode,
+    opened: null as string | null,
+    nested: false,
+  }];
+  while (stack.length > 0) {
+    let { node, opened, nested } = stack.pop()!;
+    const add = (module: string | null, name: Node | null | undefined) => {
+      if (module && name) added.add(`${module}.${name.text.replace(/^:/, "")}`);
+    };
+    if (node.type === "module" || node.type === "class") {
+      const name = node.childForFieldName("name");
+      opened = !nested || name?.text.startsWith("::") ? moduleName(name) : null;
+      nested = true;
+    } else if (node.type === "singleton_class") {
+      const value = node.childForFieldName("value");
+      if (value?.type !== "self") opened = moduleName(value);
+    } else if (node.type === "singleton_method") {
+      const object = node.childForFieldName("object");
+      add(moduleName(object), node.childForFieldName("name"));
+      continue;
+    } else if (node.type === "method") {
+      add(opened, node.childForFieldName("name"));
+      continue;
+    } else if (node.type === "alias") {
+      add(opened, node.childForFieldName("name"));
+    } else if (
+      node.type === "call" &&
+      node.childForFieldName("method")?.text === "alias_method"
+    ) {
+      const receiver = node.childForFieldName("receiver");
+      const module = !receiver || receiver.type === "self"
+        ? opened
+        : moduleName(
+          receiver.childForFieldName("method")?.text === "singleton_class"
+            ? receiver.childForFieldName("receiver")
+            : receiver,
+        );
+      add(module, node.childForFieldName("arguments")?.namedChild(0));
+    }
+    for (let i = 0; i < node.namedChildCount; i++) {
+      stack.push({ node: node.namedChild(i)!, opened, nested });
+    }
+  }
+  addedByTree.set(tree, added);
+  return added;
+};
+
+/** The call is the project's business: its own `Game::Geometry` is what the
+ * name means there, or it defines the method on the engine's module. `scope` is
+ * the namespace the call is written in, null for `::Geometry`. */
+const projects = (
+  ctx: Ctx,
+  { module, name, scope }: NonNullable<Found["engineMethod"]>,
+): boolean => {
+  const path = scope ? scope.split("::") : [];
+  const own = (ctx.ws.defs.get(module) ?? []).some((d) =>
+    (d.kind === "module" || d.kind === "class") && d.container &&
+    path.slice(0, d.container.split("::").length).join("::") === d.container
+  );
+  if (own || definedInWorkspace(ctx, module, name)) return true;
+  for (const uri of ctx.ws.fileUris()) {
+    // Most files never name the module, so most are not walked.
+    if (!ctx.ws.fileText(uri)?.includes(module)) continue;
+    const tree = ctx.ws.fileTree(uri);
+    if (tree && addedTo(tree).has(`${module}.${name}`)) return true;
+  }
+  return false;
+};
 
 // A file's own findings change only when it is parsed again.
 const foundByTree = new WeakMap<Tree, { ctx: Ctx; found: Found[] }>();
@@ -272,7 +360,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
           !before(call.end, r.start) && !before(r.end, call.start)
         ))
     ) continue;
-    if (engineMethod && definedInWorkspace(ctx, ...engineMethod)) continue;
+    if (engineMethod && projects(ctx, engineMethod)) continue;
     if (
       typedName && typedName.line === typing?.line &&
       typedName.character === typing.character
@@ -651,12 +739,16 @@ const findIn = (ctx: Ctx, tree: Tree): Found[] => {
     }
 
     // A method the project defines on the module silences all of the above.
-    const engineCall = node.type === "call"
-      ? engineConstant(node.childForFieldName("receiver"))
+    const receiver = node.type === "call"
+      ? node.childForFieldName("receiver")
       : null;
+    const engineCall = engineConstant(receiver);
     const name = node.childForFieldName("method")?.text;
-    if (engineCall && name) {
-      onlyIf(before, { engineMethod: [engineCall, name] });
+    if (engineCall && name && out.length > before) {
+      const scope = receiver!.text.startsWith("::")
+        ? null
+        : ctx.resolver.enclosingNamespace(node);
+      onlyIf(before, { engineMethod: { module: engineCall, name, scope } });
     }
 
     mutationDuringIteration(node, out);

@@ -1133,3 +1133,37 @@ describe("diagnostics — a call still being typed", () => {
     assert(found.every((d) => d.severity === 1), messages(found).join());
   });
 });
+
+describe("diagnostics — project code on an engine module's name", () => {
+  const warned = (text: string) =>
+    messages(run(engine, text).filter((d) => d.severity === 2));
+
+  for (
+    const text of [
+      "def Geometry.mine; end\nGeometry.mine\n",
+      "def Geometry.dot(a); end\nGeometry.dot(1)\n",
+      "class << Geometry\n  def mine; end\nend\nGeometry.mine\n",
+      "module Geometry\n  class << self\n    alias mine dot\n  end\nend\nGeometry.mine\n",
+      "module Geometry\n  alias_method :mine, :dot\nend\nGeometry.mine\n",
+      "Geometry.singleton_class.alias_method :mine, :dot\nGeometry.mine\n",
+      "module Game\n  module Geometry\n    def self.area(a); end\n  end\n  def self.go\n    Geometry.area(1)\n    Geometry.mine\n  end\nend\n",
+      "module Game\n  module Geometry; end\n  class Hero\n    def go\n      Geometry.dot(1)\n    end\n  end\nend\n",
+    ]
+  ) {
+    it(`does not check ${JSON.stringify(text)}`, () => {
+      assertEquals(warned(text), []);
+    });
+  }
+
+  it("still checks the engine's module beside the project's own", () => {
+    for (
+      const text of [
+        "module Game\n  module Geometry; end\n  ::Geometry.nope\nend\n",
+        "module Game\n  module Geometry; end\nend\nGeometry.nope\n",
+        "module Game\n  def Other.nope; end\nend\nGeometry.nope\n",
+      ]
+    ) {
+      assertEquals(warned(text).length, 1, text);
+    }
+  });
+});
