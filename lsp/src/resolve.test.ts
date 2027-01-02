@@ -1786,6 +1786,30 @@ describe("Resolver.sameMethodLiteral", () => {
     assertEquals(r2.sameMethodLiteral(methodNode(ws, uri), "p"), null);
   });
 
+  it("returns null on `p.y = 1`, `update` and the like", () => {
+    for (
+      const line of [
+        "p.y = 1",
+        "p.y ||= 1",
+        "p.update(y: 1)",
+        "p.replace(q)",
+        "p.delete(:x)",
+      ]
+    ) {
+      const ws = new Workspace(ruby);
+      ws.indexFile(uri, `def m\n  p = { x: 0 }\n  ${line}\n  use(p)\nend\n`);
+      assertEquals(
+        new Resolver(ws).sameMethodLiteral(methodNode(ws, uri), "p"),
+        null,
+        line,
+      );
+    }
+    const ws = new Workspace(ruby);
+    ws.indexFile(uri, "def m\n  p = { x: 0 }\n  q.y = p.x\n  use(p)\nend\n");
+    const rhs = new Resolver(ws).sameMethodLiteral(methodNode(ws, uri), "p");
+    assertEquals(rhs?.type, "hash", "a write to another");
+  });
+
   it("returns null for a non-literal RHS", () => {
     const ws = new Workspace(ruby);
     ws.indexFile(uri, "def m\n  p = build\n  use(p)\nend\n");

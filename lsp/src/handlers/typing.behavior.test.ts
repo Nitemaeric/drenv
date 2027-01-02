@@ -657,3 +657,18 @@ describe("a Float has no Integer methods", () => {
     assertEquals(title, "Numeric#times");
   });
 });
+
+describe("a hash that gets the missing keys later", () => {
+  const warns = async (line: string) =>
+    (await given({
+      "app/main.rb":
+        `def tick args\n  p = { x: 1 }\n  ${line}\n  Geometry.distance(p, { x: 1, y: 2 })‸\nend\n`,
+    })).diagnostics().length;
+
+  it("brings no warning about its shape", async () => {
+    assertEquals(await warns(""), 1);
+    for (const line of ["p.y = 2", "p[:y] = 2", "p.update(y: 2)"]) {
+      assertEquals(await warns(line), 0, line);
+    }
+  });
+});

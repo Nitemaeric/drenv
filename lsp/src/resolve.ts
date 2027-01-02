@@ -467,6 +467,11 @@ export const selfKind = (selfNode: Node): SelfKind => {
   return kind;
 };
 
+/** Methods without a `!` that change the hash they are called on. */
+const CHANGES_HASH = new Set(
+  "store update replace delete delete_if keep_if clear shift".split(" "),
+);
+
 /** Nodes whose identifier names a method and does not call it. */
 const NAMES_METHOD = new Set(["method", "singleton_method", "alias", "undef"]);
 
@@ -775,11 +780,15 @@ const additionTo = (
     : null;
 };
 
+/** `name[:x] = 1` or `name.x = 1`. */
 const elementMutates = (n: Node, name: string): boolean => {
   if (!isAssignNode(n)) return false;
   const left = n.childForFieldName("left");
-  if (left?.type !== "element_reference") return false;
-  const obj = left.childForFieldName("object") ?? left.namedChild(0);
+  const obj = left?.type === "element_reference"
+    ? left.childForFieldName("object") ?? left.namedChild(0)
+    : left?.type === "call"
+    ? left.childForFieldName("receiver")
+    : null;
   return obj?.type === "identifier" && obj.text === name;
 };
 
@@ -2890,7 +2899,7 @@ export class Resolver implements ConstResolver {
         const m = n.childForFieldName("method")?.text ?? "";
         if (
           recv?.type === "identifier" && recv.text === name &&
-          (m.endsWith("!") || m === "store")
+          (m.endsWith("!") || CHANGES_HASH.has(m))
         ) {
           mutated = true;
         }

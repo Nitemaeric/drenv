@@ -168,6 +168,7 @@ const ENGINE_FILES: Record<string, string> = {
 
     # The one a call on the module runs.
     def distance point_one, point_two
+      point_one.x + point_one.y + point_two.x + point_two.y
     end
 
     def anchor_rect r
