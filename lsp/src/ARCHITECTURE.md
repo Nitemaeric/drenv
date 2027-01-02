@@ -565,16 +565,16 @@ perf hints are all version-independent and keep firing with an empty engine.
 - `engine-receiver.ts`: `engineChain(ctx, uri, receiver)` — the one test of
   "this receiver node is the engine chain X" that completion, hover and
   signature help share. Roots: `args` (`isEngineParam` in chain.ts: not `*args`,
-  a local or a block parameter of the project's), `$args`, `@args`, `self.args`,
-  `x.args` (`$gtk.args`) unless the project writes a `def args`, `$gtk`
-  (`args.gtk`), `Geometry` / `::Geometry`, and in a class whose ancestors call
-  `attr_gtk` / `attr_dr` (or include `AttrGTK`) the AttrDR readers (`outputs`,
-  `inputs`, `keyboard`, `gtk`, …) unless a local or the class's own method
-  shadows them. Every further link is a bare name with no arguments or block,
-  and the result must be an `engine.api` key. An alias, a local
-  (`outputs = args.outputs`) or a constant (`Geo = Geometry`), is the chain it
-  was assigned. `engineConstant` is the cheap constant-only part diagnostics
-  uses.
+  a local or a block parameter of the project's), `$args`, `@args` (unless a
+  write gives it something else, `ivarValues`), `self.args`, `x.args`
+  (`$gtk.args`) unless the project writes a `def args`, `$gtk` (`args.gtk`),
+  `Geometry` / `::Geometry`, and in a class whose ancestors call `attr_gtk` /
+  `attr_dr` (or include `AttrGTK`) the AttrDR readers (`outputs`, `inputs`,
+  `keyboard`, `gtk`, …) unless a local or the class's own method shadows them.
+  Every further link is a bare name with no arguments or block, and the result
+  must be an `engine.api` key. An alias, a local (`outputs = args.outputs`) or a
+  constant (`Geo = Geometry`), is the chain it was assigned. `engineConstant` is
+  the cheap constant-only part diagnostics uses.
 - `completion.ts`: `completion(ctx, uri, pos): unknown[]` — engine chains via
   `engineChain` on the receiver node (a constant chain such as `Geometry.` also
   lists the singleton methods the workspace index holds for that name),
@@ -590,7 +590,9 @@ perf hints are all version-independent and keep firing with an empty engine.
   own constants (`CORE_CONSTANTS`) complete Class's or Module's methods. `h[:`
   completes the hash's keys. A bare name also gets `KEYWORDS`, and in a class or
   module body `BODY_METHODS` and `CLASS_MACROS`, unless a name is being given
-  there (`NAMING`).
+  there (`NAMING`); `namePlace` withholds the other rows where only a new name,
+  a constant or a method can go. `NOT_ANSWERED` (engine/core.ts) leaves out
+  names the docs give a receiver that raises on them.
 - `hover.ts`: `hover(ctx, uri, pos): unknown` — engine api (only when the word
   is the method of a call whose receiver `engineChain` accepts, unless the
   project redefines that method on the engine module: then the project's def,
@@ -858,7 +860,7 @@ receiverType(uri: string, receiver: Node): TypeGuess | null;
  * `reassigned` when an `assignment`'s `left` is a bare `identifier` — that was
  * sufficient for engine-owned bodies but NOT for argument-checking here: it
  * misses element-assignment (`p[:y] = 0`, left is `element_reference`) and
- * mutating calls (`p.merge!`, `p.store`), which mutate shape at runtime. So this
+ * mutating calls (`p.merge!`, `p.store`, `p.y = 1`), which mutate shape at runtime. So this
  * must ALSO return null when the local is the receiver of an element-assignment
  * or any mutating method call between the literal and the use — otherwise the
  * shape-check fires a false "missing key" on an uncertain type (principle 2).
@@ -903,7 +905,8 @@ sameMethodLiteral(method: Node, name: string): Node | null;
    `args.state` by path (`chainPath` in chain.ts decides what is under it), once
    per generation. The writes of a field must agree (`#agreed`): `nil` counts
    only alone, `x += v` is what `x` holds sent `+`, and a write that reads the
-   field itself is typed with what the others give. `source: "field"`.
+   field itself is typed with what the others give. `source: "field"`. On a hash
+   a name that Hash answers is its method, not the field (`#isHashMethod`).
 
 7. **element and block parameter** — an Array's guess carries `element`: the
    class its literal, its `<<`/`push` calls (`#additions`) and `Array<T>` tags
@@ -916,7 +919,12 @@ sameMethodLiteral(method: Node, name: string): Node | null;
    (rule 5). `#localGuess` follows the write that `reaches` the reader: a
    statement before it in the same body or one around it, with no later write
    coming round in a loop. Otherwise all writes must agree. An ivar's writes
-   (`#stored`, indexed with the fields) must always agree, `nil` aside.
+   (`#stored`, indexed with the fields) must always agree, `nil` aside. A local
+   with no type offers the keys its hash writes share (`possibleKeys`). Past
+   `DEEP` open questions, what a local needs is typed first (`#typeNeeded`).
+
+   An `attr_reader` is what its ivar holds (`#typeReader`). `float` marks a
+   "Numeric" that is certainly a Float, which has no `times`.
 
    `for item in list` and `rescue Boom => err` are writes too (`#typeBinding`);
    an error that is not a class of the project's is an "Exception".

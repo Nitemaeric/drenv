@@ -47,13 +47,17 @@ Show every method the engine or the project can actually reach.
       `shipped`
 - [x] Locals, ivars, `args.state` fields, list elements, and block, `for` and
       `rescue` variables complete as the class of what the code gives them, when
-      that is certain. `shipped`
+      that is certain. An ivar's writes are those of the class, its subclasses
+      and its `attr_accessor`; `player.hp` completes as what `@hp` holds.
+      `shipped`
 - [x] `GTK.`, `DR.`, `Layout.`, `Grid.`, `Kernel.` and `Math.` complete their
-      members; `attr_gtk`'s readers complete by bare name. `shipped`
+      members, and `Math::` its constants too; `attr_gtk`'s readers complete by
+      bare name and on an instance (`game.`). `shipped`
 - [x] `Game::` completes the namespace's constants and class methods, not the
       bare list. `shipped`
 - [x] Bare completion is locals, constants, and methods reachable on `self`.
-      `shipped`
+      Nothing where a new name is given (`def n`, `|n|`, `:n`), only constants
+      after `class` and `<`, and the globals after `$`. `shipped`
 - [x] `@` and `@@` names from the enclosing class chain. `shipped`
 - [x] `Factory.` completes `def self.build`, inherited singleton methods,
       `extend`, and one level of `class << self`. Instance methods stay on the
@@ -101,7 +105,8 @@ Show every method the engine or the project can actually reach.
       An alias (`outputs = args.outputs; outputs.`, `Geo = Geometry; Geo.`) is
       followed by all three, when every assignment that can have run last says
       the same. `args` is the engine's unless something else binds it: `*args`,
-      a block's `|args|`, `args = { … }`, a `def args`. `shipped`
+      a block's `|args|`, `args = { … }`, a `def args`. So is `@args`, unless
+      something else is assigned to it. `shipped`
 - [x] A method the project redefines on an engine module
       (`module Geometry; def self.distance`) hovers as the project's def and
       says it overrides the engine's, as definition and diagnostics already
