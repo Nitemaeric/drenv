@@ -603,12 +603,16 @@ perf hints are all version-independent and keep firing with an empty engine.
   bare word starting a keyword where the positional is optional, if it reads no
   local or method. An `@overload` is chosen for the argument being typed, not
   only the ones written, after the keyword names and positional arguments have
-  narrowed the choice. A paren-less call has no node for an argument not written
-  yet, so after a name or `key:` and a space, or after a comma, the buffer is
-  parsed again aside with a placeholder at the cursor and that call is signed if
-  it takes arguments; a local, or an operator after the cursor, is not such a
-  call. A space after a written argument keeps the paren-less call it ends. The
-  server lists a space as a signature help trigger for this.
+  narrowed the choice. An argument no parameter takes gets an index out of
+  range, so none is highlighted. `super` shows the method it reaches above the
+  namespace. A paren-less call has no node for an argument not written yet, so
+  after a name or `key:` and a space, or after a comma, the call is read from
+  the workspace tree and signed if it takes arguments; a local, or an operator
+  after the cursor, is not such a call. Only where that tree cannot say (what
+  was typed is blanked, or left in an `ERROR` node) is the buffer parsed again
+  aside, once, with a placeholder at the cursor. A space after a written
+  argument keeps the paren-less call it ends. The server lists a space as a
+  signature help trigger for this.
 - `diagnostics.ts`: `diagnostics(ctx, uri): unknown[]` — syntax errors,
   validity, arity, kwargs, duck shapes, perf hints. Validity/arity/kwargs/shape
   fire only when both `engine.validityReceivers.has(recv)` AND `engine.api` has

@@ -139,24 +139,97 @@ const within = (node: Node | null, type: string): Node | null => {
   return null;
 };
 
-/** The last token before the cursor, past blank space and, above the cursor's
- * line, comments. Null when the cursor is in a comment. */
-const tokenBefore = (
-  tree: Tree,
-  text: string,
-  offset: number,
-): Node | null => {
-  const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
-  let end = offset;
+// The workspace tree is of repaired text, which may have lines longer than
+// those typed: a closer added at the end of one, an endless method's body put
+// in parentheses. Rows and columns still match, offsets below do not, so the
+// tree is read by position and the text by offset.
+
+const positionOf = (text: string, offset: number): Pos => {
+  const lines = text.slice(0, offset).split("\n");
+  return { line: lines.length - 1, character: lines.at(-1)!.length };
+};
+
+/** The token or node of the workspace tree over the character before this
+ * offset of the text. */
+const leafBefore = (tree: Tree, text: string, offset: number): Node | null => {
+  const { line, character } = positionOf(text, offset);
+  return tree.rootNode.descendantForPosition(
+    { row: line, column: Math.max(0, character - 1) },
+    { row: line, column: character },
+  );
+};
+
+const endsAt = (node: Node, pos: Pos): boolean =>
+  node.endPosition.row === pos.line &&
+  node.endPosition.column === pos.character;
+
+/** Where the code before the cursor ends: past blank space and, above the
+ * cursor's line, comments. Null when the cursor is in a comment. */
+const typedEnd = (tree: Tree, text: string, pos: Pos): number | null => {
+  let end = offsetOf(text, pos);
   while (true) {
     end = text.slice(0, end).trimEnd().length;
     if (end === 0) return null;
-    const leaf = tree.rootNode.descendantForIndex(end - 1, end);
-    const comment = within(leaf, "comment");
-    if (!comment) return leaf?.endIndex === end ? leaf : null;
-    if (comment.startIndex >= lineStart) return null;
-    end = comment.startIndex;
+    const comment = within(leafBefore(tree, text, end), "comment");
+    if (!comment) return end;
+    const { row, column } = comment.startPosition;
+    if (row >= pos.line) return null;
+    const start = offsetOf(text, { line: row, character: column });
+    // Always backwards, so the search ends.
+    end = Math.max(0, Math.min(end - 1, start));
   }
+};
+
+/** True when the character at `offset` is held as a space in the workspace
+ * tree, which then says nothing of what was typed there. */
+const blankedAt = (
+  ctx: Ctx,
+  uri: string,
+  text: string,
+  offset: number,
+): boolean =>
+  ctx.ws.fileRepairs(uri).some((r) =>
+    r.kind === "blank" && offsetOf(text, r.start) <= offset &&
+    offset < offsetOf(text, r.end)
+  );
+
+/** The token before the cursor that leaves a call waiting for an argument,
+ * read from the text where the tree does not hold it. */
+type Waiting = {
+  kind: "comma" | "keyword" | "name" | "(";
+  start: number;
+  end: number;
+  row: number;
+};
+
+const waitingText = (
+  text: string,
+  end: number,
+  row: number,
+): Waiting | null => {
+  const head = text.slice(Math.max(0, end - 200), end);
+  const at = (kind: Waiting["kind"], length: number): Waiting => ({
+    kind,
+    start: end - length,
+    end,
+    row,
+  });
+  if (head.endsWith(",")) return at("comma", 1);
+  if (head.endsWith("(")) return at("(", 1);
+  if (/[\p{L}\p{N}_?!]:$/u.test(head)) return at("keyword", 1);
+  const name = /(?<![:@$\p{L}\p{N}_])[\p{L}_][\p{L}\p{N}_]*[?!]?$/u.exec(head);
+  return name && at("name", name[0].length);
+};
+
+/** The parenthesized call that `token`, a `(` or a comma of its argument
+ * list, leaves open. */
+const openCall = (token: Node): Node | null => {
+  const list = token.parent;
+  return (token.type === "(" || token.type === ",") &&
+      list?.type === "argument_list" && list.firstChild?.type === "(" &&
+      list.parent?.type === "call"
+    ? list.parent
+    : null;
 };
 
 // One per grammar, to parse a buffer the workspace does not hold.
@@ -172,27 +245,83 @@ const parseAside = (like: Tree, text: string): Tree | null => {
   return parser.parse(text);
 };
 
+/** The signature of this call, if it takes an argument. */
+const signTaking = (ctx: Ctx, uri: string, call: Node, pos: Pos): unknown => {
+  const help = signCall(ctx, uri, call, pos) as {
+    signatures: { parameters: { label: string }[] }[];
+  } | null;
+  const takes = help?.signatures[0]?.parameters.some((p) =>
+    !p.label.startsWith("&")
+  );
+  return takes ? help : null;
+};
+
+/** Nodes whose identifier children name something rather than call it. */
+const NAMES_ONLY =
+  /^(method|singleton_method|class|module|superclass|alias|undef|left_assignment_list|exception_variable)$|_parameters?$/;
+
 /** The signature of the paren-less call that `token`, just before the cursor,
  * leaves waiting for an argument: a method name or `key:` and a space, or a
- * comma. Ruby's grammar has no node for an argument not written yet (`s.go |`
- * is a call with none, `go 1, |` leaves the comma outside), so the buffer is
- * parsed again with a name at the cursor. */
+ * comma. Ruby's grammar has no node for an argument not written yet, so
+ * `s.go |` is a call with none and a bare `go |` is a plain name. */
+const waitingSignature = (
+  ctx: Ctx,
+  uri: string,
+  token: Node,
+  pos: Pos,
+): unknown => {
+  const parent = token.parent;
+  if (!parent) return null;
+  const callOf = (list: Node | null): Node | null =>
+    list?.type === "argument_list" && list.firstChild?.type !== "(" &&
+      list.parent?.type === "call"
+      ? list.parent
+      : null;
+  if (token.type === ",") {
+    const call = callOf(parent);
+    return call && signTaking(ctx, uri, call, pos);
+  }
+  if (endsAt(token, pos) || token.endPosition.row !== pos.line) return null;
+  if (token.type === ":") {
+    const call = parent.type === "pair" ? callOf(parent.parent) : null;
+    return call && signTaking(ctx, uri, call, pos);
+  }
+  if (!["identifier", "constant", "super"].includes(token.type)) return null;
+  if (
+    parent.type === "call" &&
+    parent.childForFieldName("method")?.id === token.id
+  ) {
+    if (parent.childForFieldName("arguments")) return null;
+    // `x = total ` reads a local. It is not waiting for an argument.
+    if (
+      !parent.childForFieldName("receiver") &&
+      ctx.resolver.localsInScope(uri, pos).includes(token.text)
+    ) return null;
+    return signTaking(ctx, uri, parent, pos);
+  }
+  if (
+    NAMES_ONLY.test(parent.type) ||
+    ctx.resolver.localsInScope(uri, pos).includes(token.text)
+  ) return null;
+  return signTaking(ctx, uri, token, pos);
+};
+
+/** The signature of the call that `token`, blanked in the workspace tree,
+ * leaves waiting for an argument: the buffer is parsed again as typed, with a
+ * name at the cursor. This is the one parse a request may cost. */
 const pendingSignature = (
   ctx: Ctx,
   uri: string,
   tree: Tree,
   text: string,
-  token: Node,
+  token: Waiting,
   pos: Pos,
 ): unknown => {
   const offset = offsetOf(text, pos);
-  const comma = token.type === ",";
-  const keyword = token.type === ":" && token.parent?.type === "pair";
-  const name = ["identifier", "constant", "super"].includes(token.type);
-  if (!comma && !keyword && !name) return null;
+  const name = token.kind === "name";
   if (
-    !comma &&
-    (offset === token.endIndex || token.endPosition.row !== pos.line)
+    (name || token.kind === "keyword") &&
+    (offset === token.end || token.row !== pos.line)
   ) return null;
   const after = text.slice(offset);
   const space = /^[\p{L}\p{N}_]/u.test(after) ? " " : "";
@@ -210,23 +339,19 @@ const pendingSignature = (
     let list = stand?.text === PENDING ? stand.parent : null;
     if (list?.type === "pair") list = list.parent;
     const call = list?.type === "argument_list" ? list.parent : null;
-    if (call?.type !== "call" || list!.firstChild?.type === "(") return null;
+    if (call?.type !== "call") return null;
     const method = call.childForFieldName("method");
     if (name) {
-      if (method?.startIndex !== token.startIndex) return null;
+      if (method?.startIndex !== token.start) return null;
       // `x = total ` reads a local. It is not waiting for an argument.
       if (
         !call.childForFieldName("receiver") &&
-        ctx.resolver.localsInScope(uri, pos).includes(token.text)
+        ctx.resolver.localsInScope(uri, pos).includes(
+          text.slice(token.start, token.end),
+        )
       ) return null;
     }
-    const help = signCall(ctx, uri, call, pos) as {
-      signatures: { parameters: { label: string }[] }[];
-    } | null;
-    const takes = help?.signatures[0]?.parameters.some((p) =>
-      !p.label.startsWith("&")
-    );
-    return takes ? help : null;
+    return signTaking(ctx, uri, call, pos);
   } finally {
     patched.delete();
   }
@@ -257,26 +382,29 @@ const commandSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   if (!tree || text === undefined) return null;
   const offset = offsetOf(text, pos);
   if (!ENDS_ARGUMENT.test(text.slice(offset))) return null;
-  const token = tokenBefore(tree, text, offset);
-  if (!token) {
-    // The workspace tree is of repaired text, where a trailing comma may be
-    // blanked. Read the token from the text as it is typed.
-    if (!ctx.ws.fileRepairs(uri).length) return null;
-    const real = parseAside(tree, text);
-    if (!real) return null;
-    try {
-      const typed = tokenBefore(real, text, offset);
-      return typed ? pendingSignature(ctx, uri, tree, text, typed, pos) : null;
-    } finally {
-      real.delete();
-    }
-  }
-  const pending = pendingSignature(ctx, uri, tree, text, token, pos);
-  if (pending) return pending;
+  const end = typedEnd(tree, text, pos);
+  if (end === null) return null;
+  // The buffer as typed, for where the workspace tree cannot say. A request
+  // takes this path at most once.
+  const fromText = (): unknown => {
+    const row = pos.line - (text.slice(end, offset).split("\n").length - 1);
+    const typed = waitingText(text, end, row);
+    return typed ? pendingSignature(ctx, uri, tree, text, typed, pos) : null;
+  };
+  // The workspace tree is of repaired text, where what was just typed, a
+  // trailing comma most of all, may be blanked.
+  if (blankedAt(ctx, uri, text, end - 1)) return fromText();
+  const token = leafBefore(tree, text, end);
+  if (!token || !endsAt(token, positionOf(text, end))) return null;
+  // On a later line the tree may put the cursor outside an unclosed call.
+  const open = token.endPosition.row < pos.line ? openCall(token) : null;
+  if (open) return signCall(ctx, uri, open, pos);
+  const waiting = waitingSignature(ctx, uri, token, pos);
+  if (waiting) return waiting;
+  // An error left unrepaired holds the token apart from its call.
+  if (within(token, "ERROR")) return fromText();
   // Only blank space on this line separates the cursor from a written one.
-  if (offset === token.endIndex || token.endPosition.row !== pos.line) {
-    return null;
-  }
+  if (endsAt(token, pos) || token.endPosition.row !== pos.line) return null;
   const call = commandEndingAt(token);
   return call ? signCall(ctx, uri, call, pos) : null;
 };
@@ -304,9 +432,12 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   return node ? signCall(ctx, uri, node, pos) : null;
 };
 
-/** The signature of this call, with the parameter being typed at `pos`. */
+/** The signature of this call, with the parameter being typed at `pos`. A
+ * bare `go` or `super` stands for the call it is about to become. */
 const signCall = (ctx: Ctx, uri: string, node: Node, pos: Pos): unknown => {
-  const methodNode = node.childForFieldName("method");
+  const methodNode = node.type === "call"
+    ? node.childForFieldName("method")
+    : node;
   if (methodNode?.type === "super") {
     return superSignature(ctx, uri, node, pos);
   }
@@ -437,7 +568,7 @@ type ParamKind = "positional" | "rest" | "keyword" | "keyrest" | "block";
 /** `label` is the parameter as written: `x = 1`, `speed:`, `**opts`. */
 const paramKind = (label: string): ParamKind => {
   if (label.startsWith("**")) return "keyrest";
-  if (label.startsWith("*")) return "rest";
+  if (label.startsWith("*") || label === "...") return "rest";
   if (label.startsWith("&")) return "block";
   return /^[\p{L}_][\p{L}\p{N}_]*[?!]?:(?!:)/u.test(label)
     ? "keyword"
@@ -479,7 +610,8 @@ const wordAt = (call: Node, pos: Pos): Node | undefined => {
 const skippable = (labels: string[], slot: number): boolean =>
   paramKind(labels[slot]!) === "rest" || labels[slot]!.includes("=");
 
-/** The parameter for the argument at the cursor. A keyword goes to the
+/** The parameter for the argument at the cursor, or `labels.length` when there
+ * is none: a client highlights nothing for an index out of range. A keyword goes to the
  * parameter of that name wherever it is written, else to `**`. Positional
  * arguments count commas, and a `*` parameter takes all from its place on.
  * With no keyword parameters, trailing `k: v` pairs are one positional
@@ -492,7 +624,7 @@ const activeParameter = (
   known: (word: Node) => boolean,
 ): number => {
   const typed = typedIndex(call, pos);
-  const clamp = (i: number) => Math.max(0, Math.min(i, labels.length - 1));
+  const none = labels.length;
   const kinds = labels.map(paramKind);
   const positional = (n: number) => positionalSlot(kinds, n);
 
@@ -505,7 +637,7 @@ const activeParameter = (
   const keyrest = kinds.indexOf("keyrest");
   if (keyrest < 0 && !kinds.includes("keyword")) {
     const n = Math.min(typed, firstHash ?? typed);
-    return positional(n) ?? clamp(n);
+    return positional(n) ?? none;
   }
 
   const taken = new Set(
@@ -517,7 +649,7 @@ const activeParameter = (
       ? [{ name, index }]
       : [];
   });
-  const other = keyrest >= 0 ? keyrest : open[0]?.index ?? clamp(typed);
+  const other = keyrest >= 0 ? keyrest : open[0]?.index ?? none;
   const startingWith = (text: string) =>
     open.find((k) => k.name.startsWith(text))?.index;
 
@@ -794,23 +926,40 @@ const renderUser = (
   };
 };
 
+/** The method `super` reaches from `name` in this namespace: the nearest
+ * copy above the namespace itself. Nothing when the workspace holds none. */
+const superMethod = (
+  ctx: Ctx,
+  uri: string,
+  call: Node,
+  name: string,
+): Def | undefined => {
+  const kind = selfKind(call);
+  const ns = ctx.resolver.enclosingNamespace(call);
+  if (!ns || kind === "skip") return undefined;
+  const singleton = kind === "singleton";
+  // Modules prepended to the namespace come before it, so `super` in the
+  // namespace's own method never reaches them.
+  const before = singleton ? [] : ctx.resolver.ancestors(ns);
+  const skipped = new Set([ns, ...before.slice(0, before.indexOf(ns))]);
+  const above = ctx.resolver.methodsOf(ns, { singleton }).filter((d) =>
+    d.name === name && !skipped.has(d.container ?? "")
+  );
+  return settled(
+    above.filter((d) => d.container === above[0]!.container),
+    uri,
+  );
+};
+
 const superSignature = (
   ctx: Ctx,
   uri: string,
   call: Node,
   pos: Pos,
 ): unknown => {
-  const method = enclosingMethod(call);
-  const nameNode = method?.childForFieldName("name");
-  if (!method || !nameNode) return null;
-  const def = (ctx.ws.defs.get(nameNode.text) ?? []).find((d) =>
-    d.uri === uri && d.kind === "method" &&
-    d.range.start.line === nameNode.startPosition.row &&
-    d.range.start.character === nameNode.startPosition.column
-  );
-  if (!def) return null;
-  // `super` forwards to the method we're in.
-  return renderUser(ctx, uri, def, call, pos, "super");
+  const name = enclosingMethod(call)?.childForFieldName("name")?.text;
+  const def = name ? superMethod(ctx, uri, call, name) : undefined;
+  return def ? renderUser(ctx, uri, def, call, pos, "super") : null;
 };
 
 const userSignature = (

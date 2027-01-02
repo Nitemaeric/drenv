@@ -2,6 +2,9 @@ import { afterAll, beforeAll, describe, it } from "@std/testing/bdd";
 import { assert, assertEquals } from "@std/assert";
 import { ensureDir } from "@std/fs";
 import { join } from "@std/path";
+import { spy } from "@std/testing/mock";
+// deno-lint-ignore no-import-prefix
+import { Parser } from "npm:web-tree-sitter@0.25.3";
 
 import { Ruby } from "../ruby.ts";
 import { Workspace } from "../workspace.ts";
@@ -174,17 +177,16 @@ describe("signatureHelp", () => {
     assertEquals(sig.activeParameter, 1);
   });
 
-  it("clamps the active parameter to the last one", () => {
-    // Four arguments against a three-param signature drives the raw active
-    // index to 4; without the clamp activeParameter would exceed the last
-    // parameter (index 2).
+  it("highlights nothing past the last parameter", () => {
+    // Four arguments against a three-param signature: the index is the
+    // number of parameters, which is out of range.
     const line = FIXTURE.split("\n")[overArgLine];
     const sig: Sig = signatureHelp(ctx, URI, {
       line: overArgLine,
       character: line.length - 1, // past every argument, before the `)`
     });
     assertEquals(sig.signatures[0].parameters.length, 3);
-    assertEquals(sig.activeParameter, 2);
+    assertEquals(sig.activeParameter, 3);
   });
 
   it("uses the eigenclass angle_to, not angle_to(other_point)", () => {
@@ -255,40 +257,47 @@ describe("signatureHelp", () => {
     );
   });
 
-  it("signs super with the enclosing method", () => {
-    const src = [
-      "def f(a, b)",
-      "  super(a, b)",
-      "end",
-      "# @param [Integer] a",
-      "# @param [String] b",
-      "# @return [Unit]",
-      "def g(a, b)",
-      "  super(a, b)",
-      "end",
-      "",
-    ].join("\n");
-    const uri = "file:///test/super.rb";
-    ctx.ws.indexFile(uri, src);
-    const bareLine = src.split("\n").findIndex((l) => l.includes("super"));
-    const bare: Sig = signatureHelp(ctx, uri, {
-      line: bareLine,
-      character: src.split("\n")[bareLine].indexOf("(a") + 1,
-    });
-    assert(bare);
-    assertEquals(bare.signatures[0].label, "super(a, b)");
-    const typedLine = src.split("\n").findIndex((l, i) =>
-      i > bareLine && l.includes("super")
-    );
-    const typed: Sig = signatureHelp(ctx, uri, {
-      line: typedLine,
-      character: src.split("\n")[typedLine].indexOf("(a") + 1,
-    });
-    assert(typed);
-    assertEquals(
-      typed.signatures[0].label,
-      "super(a: Integer, b: String) → Unit",
-    );
+  it("signs super with the method it reaches", () => {
+    const FILE = (line: string) =>
+      `module Loud
+  def say(word, times); end
+end
+class Base
+  # @param [Integer] a
+  # @param [String] b
+  # @return [Unit]
+  def initialize(a, b); end
+  def self.build(kind); end
+end
+class Kid < Base
+  include Loud
+  def initialize(x)
+    INIT
+  end
+  def say(x)
+    SAY
+  end
+  def self.build(x)
+    BUILD
+  end
+  def only_here(x)
+    ONLY
+  end
+end
+def top(a)
+  TOP
+end
+`.replace(line, "super(‸)");
+    for (
+      const [place, want] of [
+        ["INIT", "super(a: Integer, b: String) → Unit @0"],
+        ["SAY", "super(word, times) @0"],
+        ["BUILD", "super(kind) @0"],
+        // Nothing above: the method's own parameters are not what `super` takes.
+        ["ONLY", null],
+        ["TOP", null],
+      ] as const
+    ) assertEquals(helpIn({ "super.rb": FILE(place) }).sig, want, place);
   });
 
   it("signs the writer on mp and the reader on =", () => {
@@ -528,7 +537,8 @@ describe("signatureHelp — calls on self, closed calls, overloads", () => {
     assertEquals(sig("two"), "s.move(x: Integer, y: Integer) @1");
     assertEquals(sig("one_of_two"), "s.move(x: Integer, y: Integer) @0");
     // A block argument is not a second positional one.
-    assertEquals(sig("blocked"), "s.move(point: Hash) @0");
+    // Nor does it belong to `point`, so nothing is highlighted.
+    assertEquals(sig("blocked"), "s.move(point: Hash) @1");
   });
 
   const KEYWORDS = [
@@ -978,8 +988,9 @@ describe("signature help without parentheses", () => {
       `${ship} @2`,
       `${S}s.go speed: «`,
       `${S}s.go speed: 2 «`,
-      `${S}s.go 1, speed: 2, «`,
     );
+    // Every keyword is taken and no positional may follow one.
+    check(`${ship} @3`, `${S}s.go 1, speed: 2, «`);
     check(
       `${top} @1`,
       "go 1, «",
@@ -1406,5 +1417,142 @@ end
     ) assertEquals(at("TICK", line).sig, null, line);
     // On an instance, `self.new` is not the class's.
     assertEquals(at("CLONE", "self.new(‸)").sig, "self.new(top_level) @0");
+  });
+});
+
+describe("signature help before an argument not written yet", () => {
+  const FILE = (line: string, after: string) =>
+    `class Player
+  def two(a, b, c = 1); end
+end
+class Game
+  def own(x, y); end
+  def tick
+    pl = Player.new
+${line}${after}  end
+end
+`;
+  const PLACES = ["\n", "\n\n", "\n    x = 1\n"];
+  const sig = (line: string, after: string) =>
+    helpIn({ "main.rb": FILE(line, after) }).sig;
+
+  it("reads the tree by position below a line the repair lengthened", () => {
+    for (
+      const above of [
+        'class Thing\n  def id = raise "no"\n  def name = raise "no"\nend\n',
+        "def boom = raise ArgumentError\n",
+        "def open\n  own(1,\nend\n",
+        "def open\n  x = [1, 2\nend\n",
+      ]
+    ) {
+      for (
+        const [line, want] of [
+          ["    pl.two ‸", "pl.two(a, b, c = 1) @0"],
+          ["    pl.two 1 ‸", "pl.two(a, b, c = 1) @0"],
+          ["    pl.two 1, ‸", "pl.two(a, b, c = 1) @1"],
+        ]
+      ) {
+        const got = helpIn({ "main.rb": above + FILE(line, "\n    x = 1\n") });
+        assertEquals(got.sig, want, above + line);
+      }
+    }
+  });
+
+  it("signs a call ending in a comma or `(`, wherever it is in the body", () => {
+    const two = "pl.two(a, b, c = 1)";
+    for (
+      const [line, want] of [
+        ["    pl.two 1,‸", `${two} @1`],
+        ["    pl.two 1, ‸", `${two} @1`],
+        ["    pl.two 1,\n      ‸", `${two} @1`],
+        ["    pl.two 1,\n      2,‸", `${two} @2`],
+        ["    x = pl.two 1,‸", `${two} @1`],
+        ["    return pl.two 1,‸", `${two} @1`],
+        ["    own 1,‸", "own(x, y) @1"],
+        ["    pl.two(1,‸", `${two} @1`],
+        ["    pl.two(1,\n      ‸", `${two} @1`],
+        ["    pl.two(\n      ‸", `${two} @0`],
+        ["    pl.two(\n      1,\n      ‸", `${two} @1`],
+        ["    own(1,‸", "own(x, y) @1"],
+        ["    own(1,\n      ‸", "own(x, y) @1"],
+      ]
+    ) {
+      for (const after of PLACES) {
+        assertEquals(sig(line, after), want, JSON.stringify(line + after));
+      }
+    }
+  });
+});
+
+describe("signature help parsing", () => {
+  const FILE = (line: string) =>
+    `class Player
+  def two(a, b); end
+  def kw(a, speed: 1); end
+end
+def tick args
+  pl = Player.new
+${line}
+  x = 1
+end
+`;
+  /** How many parses one request makes. */
+  const parses = (marked: string): [number, boolean] => {
+    const ws = new Workspace(ruby);
+    const resolver = new Resolver(ws);
+    const yard = new YardRenderer(resolver);
+    const uri = "file:///test/parses.rb";
+    const before = marked.slice(0, marked.indexOf("‸")).split("\n");
+    ws.indexFile(uri, marked.replace("‸", ""));
+    const parse = spy(Parser.prototype, "parse");
+    try {
+      const help = signatureHelp(
+        { ws, resolver, yard, engine: ctx.engine },
+        uri,
+        { line: before.length - 1, character: before.at(-1)!.length },
+      );
+      return [parse.calls.length, help !== null];
+    } finally {
+      parse.restore();
+    }
+  };
+
+  it("parses nothing when the workspace tree holds the text as typed", () => {
+    for (
+      const line of [
+        "  pl.two ‸",
+        "  pl.two 1 ‸",
+        "  pl.two 1, ‸",
+        "  pl.two(1, ‸)",
+        "  pl.kw 1, speed: ‸",
+      ]
+    ) assertEquals(parses(FILE(line)), [0, true], line);
+  });
+
+  it("parses once when what was typed is blanked", () => {
+    assertEquals(parses("def two(a, b); end\ndef f\n  two 1,‸\nend\n"), [
+      1,
+      true,
+    ]);
+  });
+});
+
+describe("signature help past the last parameter", () => {
+  const active = (params: string, args: string) =>
+    helpIn({ "main.rb": `def go(${params}); end\ngo(${args}‸)\n` }).sig
+      ?.split(" @")[1];
+
+  it("highlights nothing", () => {
+    for (
+      const [params, args, want] of [
+        ["a, b", "1, ", "1"],
+        ["a, b", "1, 2, ", "2"],
+        ["a, b = 1", "1, 2, 3", "2"],
+        ["a, &blk", "1, ", "2"],
+        ["a, k: 1", "1, k: 2, ", "2"],
+        ["a, *rest", "1, 2, 3, ", "1"],
+        ["a, ...", "1, 2, 3, ", "1"],
+      ]
+    ) assertEquals(active(params, args), want, `(${params}) ${args}`);
   });
 });
