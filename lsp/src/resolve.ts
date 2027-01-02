@@ -2553,6 +2553,12 @@ export class Resolver implements ConstResolver {
       : core
       ? coreReturn(on.class, name, call)
       : null;
+    if (on.class === "Array" && name === "sum" && call.args === 0) {
+      const one = call.block ? this.#blockValue(call) : on.element;
+      return one?.class === "Numeric"
+        ? { ...NUMBER, ...(one.float ? { float: true } : {}) }
+        : null;
+    }
     if (on.class === "Array" || on.class === "Range") {
       const one = this.#oneElement(on, name, call);
       if (one) return one.guess;

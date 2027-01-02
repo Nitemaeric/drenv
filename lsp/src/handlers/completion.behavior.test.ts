@@ -1530,7 +1530,7 @@ describe("completion on a constant that holds a computed value", () => {
         "MAX = [1, compute][0]",
         "MAX = [].max",
         "MAX = { a: 1 }[:a]",
-        "MAX = [1, 2].sum",
+        "MAX = [1, compute].sum",
         // Without a block, an Enumerator.
         "MAX = [1, 2].map",
         "MAX = [1, 2].first(*compute)",

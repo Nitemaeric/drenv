@@ -9,7 +9,7 @@ import type { ApiEntry } from "./types.ts";
 import { buildArgsChains } from "./engine/args_tree.ts";
 import { buildModule } from "./engine/modules.ts";
 import { buildSurfaces } from "./engine/surface.ts";
-import { CORE_BASELINE } from "./engine/core.ts";
+import { CORE_BASELINE, NATIVE_CORE_METHODS } from "./engine/core.ts";
 import {
   classMethodBullets,
   docOnlySignature,
@@ -276,6 +276,7 @@ export class EngineIndex {
         ...baseline,
         ...this.#methodDocs.get(cls)?.keys() ?? [],
         ...this.#coreAdditions.get(cls) ?? [],
+        ...(this.api.size > 0 ? NATIVE_CORE_METHODS[cls] ?? [] : []),
       ]),
     ];
   }

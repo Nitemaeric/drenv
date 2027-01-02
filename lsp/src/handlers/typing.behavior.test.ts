@@ -707,3 +707,43 @@ describe("a local that holds a hash, or something unknown", () => {
     ) assertEquals((await menuOf(body)).has("x"), false, body);
   });
 });
+
+describe("numbers and lists, by DragonRuby's own methods", () => {
+  const menuOf = async (body: string) =>
+    (await given({ "app/main.rb": `def tick args\n  ${body}\nend\n` }))
+      .complete();
+
+  it("have the class the engine returns", async () => {
+    for (
+      const [body, label] of [
+        ["x = 3.idiv(2)\n  x.‸", "times"],
+        ["x = 3.greater(2)\n  x.‸", "floor"],
+        ["x = 3.lerp(5, 0.1)\n  x.‸", "floor"],
+        ["3.map { |i| i.to_s }.‸", "each_slice"],
+        ["3.map { |i| i.to_s }.first.‸", "upcase"],
+        ["3.times.map { |i| i }.‸", "each_slice"],
+        ["3.times.map { |i| i.‸ }", "times"],
+        ["[1, 2].sum.‸", "times"],
+        ["['a'].sum { |s| s.length }.‸", "times"],
+        ["[1].map_with_index { |x, i| x.to_s }.last.‸", "upcase"],
+        ["l = []\n  l.push_back 's'\n  l.pop_front.‸", "upcase"],
+      ]
+    ) assertEquals((await menuOf(body!)).has(label!), true, body);
+  });
+
+  it("not where it depends on what is not known", async () => {
+    for (
+      const body of ["[go].sum.‸", "[1].sum { |x| go }.‸", "[1].sum(go).‸"]
+    ) {
+      assertEquals((await menuOf(body)).has("floor"), false, body);
+    }
+  });
+
+  it("are listed", async () => {
+    const list = await menuOf("[].‸");
+    for (const name of ["label", "sprite", "pop_back", "map_with_index"]) {
+      assertEquals(list.all(name).length, 1, name);
+    }
+    assertEquals((await menuOf("3.‸")).has("each"), true);
+  });
+});

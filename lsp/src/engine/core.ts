@@ -463,6 +463,17 @@ export const CORE_BASELINE: Record<string, string[]> = {
   FalseClass: [],
 };
 
+/** Methods DragonRuby gives a core class that are in neither its docs nor its
+ * source. Each is answered in the running 7.25 engine. */
+export const NATIVE_CORE_METHODS: Readonly<Record<string, readonly string[]>> =
+  {
+    Array:
+      ("push_back push_front pop_back pop_front map_with_index label solid " +
+        "sprite border line intersect_rect? any_intersect_rect? x y x2 y2")
+        .split(" "),
+    Numeric: ["each", "map", "map_with_index", "flat_map"],
+  };
+
 // What every object answers in DragonRuby's mruby (Kernel + BasicObject),
 // ranked after the receiver's own class. Verified two ways: each name is in
 // `Kernel.instance_methods | BasicObject.instance_methods` of the running
@@ -777,8 +788,12 @@ const RETURNS: [string, ReturnRule, string, string][] = [
     "any",
     "Numeric",
     "+ - * / % ** & | ^ << >> -@ +@ ~ abs ceil floor round truncate to_i " +
-    "to_int to_f succ next div fdiv",
+    "to_int to_f succ next div fdiv sign half idiv greater lesser min max " +
+    "add subtract mult mod to_degrees to_radians lerp clamp_wrap remap rand",
   ],
+  ["Numeric", "block", "Numeric", "times each"],
+  ["Numeric", "bare", "Enumerator", "times"],
+  ["Numeric", "block", "Array", "map flat_map map_with_index"],
   ["Numeric", 2, "Numeric", "clamp"],
   ["Numeric", "any", "String", "chr"],
   ["Numeric", "any", "Array", "divmod"],
@@ -806,7 +821,7 @@ const RETURNS: [string, ReturnRule, string, string][] = [
     "any",
     "Array",
     "+ - * & | << reverse compact flatten uniq shuffle rotate sort to_a " +
-    "entries concat push append unshift prepend take drop insert fill " +
+    "entries concat push append unshift prepend push_back push_front take drop insert fill " +
     "product values_at difference union intersection transpose replace",
   ],
   [
@@ -814,7 +829,8 @@ const RETURNS: [string, ReturnRule, string, string][] = [
     "block",
     "Array",
     "map collect select filter reject each each_with_index flat_map " +
-    "collect_concat sort_by partition take_while drop_while filter_map",
+    "collect_concat sort_by partition take_while drop_while filter_map " +
+    "map_with_index",
   ],
   ["Array", "bare", "Array", "zip"],
   ["Array", 1, "Array", "first last"],
@@ -924,7 +940,9 @@ export const INTEGER_ONLY: ReadonlySet<string> = words(
  * Float. `3 / 2` is 1.5 there, but `4 / 2` need not be one, and `Math.pow(2,
  * 2)` is 4. */
 const FLOAT_RETURNS: ReadonlySet<string> = new Set([
-  ..."to_f fdiv".split(" ").map((name) => `Numeric#${name}`),
+  ..."to_f fdiv half to_degrees to_radians".split(" ").map((name) =>
+    `Numeric#${name}`
+  ),
   "String#to_f",
   "Kernel#Float",
   ...("sqrt cbrt sin cos tan asin acos atan atan2 sinh cosh tanh asinh acosh " +
@@ -955,12 +973,13 @@ export const KEEPS_ELEMENTS: ReadonlySet<string> = words(
   "each each_with_index reverse_each select filter find_all reject reverse " +
     "uniq compact shuffle rotate sort sort_by take take_while drop " +
     "drop_while first last to_a entries delete_if keep_if reject_nil " +
-    "values_at slice [] - & * concat push append unshift prepend insert << + |",
+    "values_at slice [] - & * concat push append unshift prepend insert << + " +
+    "| push_back push_front",
 );
 /** … that also hold what the arguments add: lists, or single elements. */
 export const ADDS_LISTS: ReadonlySet<string> = words("+ | concat");
 export const ADDS_ELEMENTS: ReadonlySet<string> = words(
-  "<< push append unshift prepend",
+  "<< push append unshift prepend push_back push_front",
 );
 /** … that hold what the block returns. */
 export const MAPS_ELEMENTS: ReadonlySet<string> = words(
@@ -969,7 +988,7 @@ export const MAPS_ELEMENTS: ReadonlySet<string> = words(
 /** Methods that return one element (or nil): without arguments, with an index,
  * or with a block. `min` and `max` compare with a block or without. */
 export const ONE_ELEMENT: ReadonlySet<string> = words(
-  "first last sample pop shift min max second third",
+  "first last sample pop shift min max second third pop_back pop_front",
 );
 export const ELEMENT_AT: ReadonlySet<string> = words(
   "[] at slice fetch dig delete_at",
