@@ -4,6 +4,7 @@ import {
   enclosingMethod,
   hashLiteralKeys,
   literalCoreClass,
+  madeIn,
   selfKind,
   unwrapParens,
 } from "../resolve.ts";
@@ -529,6 +530,10 @@ const constantKind = (locs: { kind?: string }[]): number =>
  * of a class or module body the cursor is past the body, on the `class` node
  * itself, whose parents are the scopes outside it: its `end` stands in. */
 const bodyNode = (here: Node, pos: Pos): Node => {
+  // `Point = Struct.new(:x) do … end` is a class body as well.
+  if (madeIn(here) !== null) {
+    return pos.line > here.startPosition.row ? here.lastChild ?? here : here;
+  }
   if (here.type !== "class" && here.type !== "module") return here;
   const header = here.childForFieldName("superclass") ??
     here.childForFieldName("name");

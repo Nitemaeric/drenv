@@ -360,14 +360,36 @@ const symbolPairs = (
   return out;
 };
 
-/** `Struct.new(…)`, `Class.new(…)` and `Module.new` make a class or module. */
-const madeNamespace = (value: Node | null): "class" | "module" | null => {
+/** What makes the class or module in `Struct.new(…)`, `Data.define(…)`,
+ * `Class.new(…)` and `Module.new`. Null for any other value. */
+export const factoryOf = (
+  value: Node | null,
+): "Struct" | "Data" | "Class" | "Module" | null => {
   if (value?.type !== "call") return null;
-  if (value.childForFieldName("method")?.text !== "new") return null;
   const made = constantPath(value.childForFieldName("receiver"))
     ?.replace(/^::/, "");
-  if (made === "Module") return "module";
-  return made === "Struct" || made === "Class" ? "class" : null;
+  const method = value.childForFieldName("method")?.text;
+  if (made === "Data") return method === "define" ? made : null;
+  return method === "new" &&
+      (made === "Struct" || made === "Class" || made === "Module")
+    ? made
+    : null;
+};
+
+/** The constant a `do … end` is the class body of: `Point` for the block of
+ * `Point = Struct.new(:x) do`. Null for any other node. */
+export const madeIn = (block: Node): string | null => {
+  const call = isBlockNode(block) ? block.parent : null;
+  if (!factoryOf(call)) return null;
+  let value = call!;
+  while (value.parent?.type === "parenthesized_statements") {
+    value = value.parent;
+  }
+  const assignment = value.parent;
+  return assignment?.type === "assignment" &&
+      assignment.childForFieldName("right")?.id === value.id
+    ? constantPath(assignment.childForFieldName("left"))
+    : null;
 };
 
 /** A literal receiver node names its core class outright. */
@@ -405,8 +427,8 @@ export const selfKind = (selfNode: Node): SelfKind => {
   let kind: SelfKind = "instance";
   for (const n of chain) {
     if (
-      (n.type === "class" || n.type === "module") &&
-      n.childForFieldName("name")
+      ((n.type === "class" || n.type === "module") &&
+        n.childForFieldName("name")) || madeIn(n) !== null
     ) {
       mode = "instance";
       kind = "singleton";
@@ -454,7 +476,8 @@ export const sideAt = (node: Node): SelfKind => {
   for (let p: Node | null = node; p; p = p.parent) {
     if (
       p.type === "method" || p.type === "singleton_method" ||
-      p.type === "singleton_class" || p.type === "class" || p.type === "module"
+      p.type === "singleton_class" || p.type === "class" ||
+      p.type === "module" || madeIn(p) !== null
     ) break;
     const call = isBlockNode(p) && p.parent?.type === "call" ? p.parent : null;
     const name = call?.childForFieldName("method")?.text ?? "";
@@ -1049,12 +1072,12 @@ export class Resolver implements ConstResolver {
   enclosingNamespace(n: Node): string {
     const parts: string[] = [];
     for (let p = n.parent; p; p = p.parent) {
-      if (p.type !== "class" && p.type !== "module") continue;
-      const name = p.childForFieldName("name");
-      if (!name) continue;
       // `class ((Bar))::Baz` and `class ((Bar)) ::Baz` are Bar::Baz.
       // `class :: Foo` is top-level Foo. A leading `::` stops the walk.
-      const raw = openedPath(p) ?? name.text;
+      const raw = p.type === "class" || p.type === "module"
+        ? openedPath(p) ?? p.childForFieldName("name")?.text
+        : madeIn(p);
+      if (!raw) continue;
       const absolute = raw.startsWith("::");
       const written = absolute ? raw.replace(/^::+/, "") : raw;
       if (!written) continue;
@@ -1794,8 +1817,8 @@ export class Resolver implements ConstResolver {
       seen.add(q);
       const writes = this.#constantWrites(q);
       if (!writes) return { name: q, defined: true };
-      const made = writes.map((w) => madeNamespace(w.value)).find(Boolean);
-      if (made) return { name: q, defined: true, module: made === "module" };
+      const made = writes.map((w) => factoryOf(w.value)).find(Boolean);
+      if (made) return { name: q, defined: true, module: made === "Module" };
       const value = writes.length === 1 ? writes[0]!.value : null;
       if (!value || !constantPath(value)) return { writes };
       cur = value;

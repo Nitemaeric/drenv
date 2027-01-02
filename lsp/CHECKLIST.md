@@ -163,7 +163,7 @@ Show every method the engine or the project can actually reach.
       parameters. Constants include values (`MAX = 3`, `Point = Struct.new(…)`),
       bare or as `Kid::MAX`, with hover. `Kid::MAX` also finds a `MAX` from
       `Kid`'s superclass or mixins, but never a top-level one.
-      `Point = Struct.new(:x, :y) do … end` and
+      `Point = Struct.new(:x, :y) do … end`, `Data.define(:x)`, `Module.new` and
       `Klass = Class.new(Base) do …
       end` are classes: the block's methods,
       the members `x`, `x=`, and `Base`'s methods are on their instances.

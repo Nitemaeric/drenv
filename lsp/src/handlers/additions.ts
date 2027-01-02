@@ -4,7 +4,7 @@ import {
   nodeRange,
   writtenParams,
 } from "../analyze.ts";
-import { constantPath, unwrapParens } from "../resolve.ts";
+import { constantPath, factoryOf, madeIn, unwrapParens } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Def } from "../types.ts";
 import { tagsOf } from "../yard.ts";
@@ -87,13 +87,7 @@ const scopeOf = (node: Node): Node | null => {
     } else if (p.type === "block" || p.type === "do_block") {
       const name = methodName(p.parent);
       if (CLASS_EVALS.has(name) || SELF_EVALS.has(name)) return p;
-      if (
-        name === "new" && /^(::)?(Class|Module|Struct)$/.test(
-          p.parent!.childForFieldName("receiver")?.text ?? "",
-        )
-      ) {
-        return p;
-      }
+      if (factoryOf(p.parent)) return p;
     }
   }
   return null;
@@ -126,8 +120,11 @@ const selfAt = (ctx: Ctx, uri: string, node: Node): Self | null => {
         : { ...around, own: "instance", inst: "macro" });
   }
   const call = scope.parent!;
-  const name = methodName(call);
-  if (name === "new") return null;
+  if (factoryOf(call)) {
+    if (!madeIn(scope)) return null;
+    const target = ctx.resolver.enclosingNamespace(scope.namedChild(0)!);
+    return { target, own: "class", inst: "instance" };
+  }
   const recv = call.childForFieldName("receiver");
   return recv ? subject(ctx, uri, recv) : selfAt(ctx, uri, call);
 };
@@ -405,8 +402,9 @@ export const additions = (
               ? resolver.methodsOf(mod)
               : resolver.nearestMethods(mod, word)),
           );
-          // `T = Tools` or `T = Module.new`: not read as a module here.
-          unwritten ||= resolver.namespaceIndex().get(mod)?.kind === "constant";
+          // `T = Tools`: not read as a module here.
+          const def = resolver.namespaceIndex().get(mod);
+          unwritten ||= def?.kind === "constant" && !def.made;
         } else if (path) {
           unresolved ||= !CORE_MODULES.has(path.replace(/^::/, ""));
         } else {

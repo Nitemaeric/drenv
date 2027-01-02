@@ -265,3 +265,101 @@ describe("a bare call", () => {
     assertEquals([hover, def], ["clamp_to", ["3"]]);
   });
 });
+
+describe("the block of `Struct.new do` and the like is a class body", () => {
+  const OTHER = "class Other; def x(z); end; def norm(z); end; end\n";
+  for (
+    const [code, hover, line, sign] of [
+      [
+        "module Game\n  def self.norm(m); end\n" +
+        "  Point = Struct.new(:x) do\n    def norm(a); end\n" +
+        "    def far; ‸norm; end\n  end\nend",
+        "Game::Point#norm",
+        "5",
+        "norm(a)",
+      ],
+      [
+        "Point = Struct.new(:x) do\n  def norm(a); end\n" +
+        "  def far; self.‸norm; end\nend",
+        "Point#norm",
+        "3",
+        "self.norm(a)",
+      ],
+      [
+        "Point = Struct.new(:x) do\n  def far; ‸x; end\nend",
+        "Point#x",
+        "2",
+        "x()",
+      ],
+      [
+        "Point = Struct.new(:x) do\n  def self.norm(s); end\n  ‸norm\nend",
+        "Point.norm",
+        "3",
+        "norm(s)",
+      ],
+      [
+        "class Base; def norm(b); end; end\n" +
+        "Kid = Class.new(Base) do\n  def far; ‸norm; end\nend",
+        "Base#norm",
+        "2",
+        "norm(b)",
+      ],
+      ["Pt = Data.define(:x)\npt = Pt.new(1)\npt.‸x", "Pt#x", "2", "pt.x()"],
+      [
+        "class Pt < Data.define(:x); end\npt = Pt.new(1)\npt.‸x",
+        "Pt#x",
+        "2",
+        "pt.x()",
+      ],
+      [
+        "Mix = Module.new do\n  def norm(m); end\nend\n" +
+        "class K; include Mix; end\nK.new.‸norm",
+        "Mix#norm",
+        "3",
+        "K.new.norm(m)",
+      ],
+    ]
+  ) {
+    it(code.replaceAll("\n", "; "), async () => {
+      assertEquals(await ask(OTHER + code), {
+        hover,
+        def: [line],
+        menu: true,
+        sign,
+      });
+    });
+  }
+
+  it("its constants and classes are outside it", async () => {
+    const src = "module Game\n  Point = Struct.new(:x) do\n    LIM = 1\n" +
+      "    class Inner; end\n  end\nend\n";
+    const goes = async (call: string) => (await given(src + call)).definition();
+    assertEquals(await goes("Game::‸LIM"), [`${MAIN}:3`]);
+    assertEquals(await goes("Game::‸Inner"), [`${MAIN}:4`]);
+    assertEquals(await goes("Game::Point::‸LIM"), []);
+    assertEquals(await goes("Game::Point::‸Inner"), []);
+  });
+
+  it("gives its superclass to a `class` indexed before it", async () => {
+    const { hover, def } = await ask({
+      [MAIN]: "class Kid; end\nKid.new.‸norm\n",
+      "app/z.rb": `${OTHER}class Base; def norm(b); end; end\n` +
+        "Kid = Class.new(Base) do\nend\n",
+    });
+    assertEquals([hover, def], ["Base#norm", ["app/z.rb:2"]]);
+  });
+
+  it("a Struct's or a Data's own methods are no other class's", async () => {
+    const own = "class Other; def to_a; end; def x=(v); end; end\n";
+    for (
+      const code of [
+        "Point = Struct.new(:x)\nPoint.new(1).‸to_a",
+        "class P < Struct.new(:x); end\nP.new(1).‸to_a",
+        "Pt = Data.define(:x)\nPt.new(1).‸x = 2",
+      ]
+    ) {
+      const { hover, def } = await ask(own + code);
+      assertEquals([hover, def], [null, []], code);
+    }
+  });
+});

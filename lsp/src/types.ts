@@ -46,6 +46,9 @@ export type Def = Loc & {
   includes?: string[];
   extends?: string[]; // `extend X`, ordered like `includes`
   prepends?: string[]; // `prepend X`, ordered like `includes`
+  /** A constant that `Struct.new` and the like made a class or module, when all
+   * it takes from there is written out: not for `Struct.new(*FIELDS)`. */
+  made?: "Struct" | "Data" | "Class" | "Module";
 };
 
 export type Param = {

@@ -18,6 +18,7 @@ import {
 } from "./analyze.ts";
 import {
   constantPath,
+  factoryOf,
   joinSpaced,
   openedPath,
   superclassPath,
@@ -367,12 +368,17 @@ export class Workspace {
       });
     };
 
-    /** The members of `Struct.new(:x, :y)`: readers and writers. */
-    const structMembers = (args: (Node | null)[], container: string) => {
+    /** The members of `Struct.new(:x, :y)`: readers and writers. Those of
+     * `Data.define(:x)` are readers. */
+    const structMembers = (
+      args: (Node | null)[],
+      container: string,
+      writers: boolean,
+    ) => {
       for (const arg of args) {
         if (arg?.type !== "simple_symbol") continue;
         const member = arg.text.slice(1);
-        for (const name of [member, `${member}=`]) {
+        for (const name of writers ? [member, `${member}=`] : [member]) {
           addDef(name, {
             uri,
             range: nodeRange(arg),
@@ -387,11 +393,15 @@ export class Workspace {
       }
     };
 
-    // `Point = Struct.new(:x, :y) do ... end` and `Klass = Class.new(Base) do
-    // ... end` make a class: a `def` in the block is its instance method, and
+    // `Point = Struct.new(:x, :y) do ... end`, `Data.define(:x) do ... end`,
+    // `Klass = Class.new(Base) do ... end` and `Mix = Module.new do ... end`
+    // make a class or module: a `def` in the block is its instance method, and
     // `self` there is the class. Constants in the block stay in the outer
     // cref. A Struct's members are readers and writers on its instances.
     const claimed = new Set<number>();
+    /** A member list that is not all symbols: `*FIELDS`, `name`. */
+    const isUnwritten = (arg: Node | null) =>
+      !["simple_symbol", "string", "pair", "comment"].includes(arg!.type);
     const classFactory = (
       right: Node | null,
       qualified: string,
@@ -399,24 +409,24 @@ export class Workspace {
       cref: string[],
     ) => {
       const call = unwrapParens(right);
-      if (call?.type !== "call") return;
-      const recv = constantPath(call.childForFieldName("receiver"));
-      const factory = recv?.replace(/^::/, "");
-      if (
-        (factory !== "Struct" && factory !== "Class") ||
-        call.childForFieldName("method")?.text !== "new"
-      ) {
-        return;
-      }
+      const factory = factoryOf(call);
+      if (!call || !factory) return;
       const args = call.childForFieldName("arguments")?.namedChildren ?? [];
       if (factory === "Class") {
         const base = args[0] ? constantPath(args[0]) : null;
         if (base) {
           def.superclass = base;
           def.superclassCref = def.cref = cref;
+          // `class Klass` may be open already, in a file indexed earlier.
+          this.#declaredSuper.set(def, { name: base, cref });
+          this.#keepSuper(this.defs.get(qualified.split("::").pop()!) ?? []);
         }
+        if (base || args.length === 0) def.made = factory;
+      } else if (factory === "Module") {
+        def.made = factory;
       } else {
-        structMembers(args, qualified);
+        structMembers(args, qualified, factory === "Struct");
+        if (!args.some(isUnwritten)) def.made = factory;
       }
       const block = call.childForFieldName("block");
       if (!block) return;
@@ -499,8 +509,8 @@ export class Workspace {
           : undefined;
         const inner = absolute
           ? written
-          : container
-          ? `${container}::${written}`
+          : cref.length > 0
+          ? `${cref[0]}::${written}`
           : written;
         // `module Game::Tools` is `Tools` in `Game`, like the nested form.
         const at = inner.lastIndexOf("::");
@@ -522,17 +532,12 @@ export class Workspace {
         const parent = superclass ? null : unwrapParens(
           node.childForFieldName("superclass")?.namedChild(0) ?? null,
         );
-        if (
-          parent?.type === "call" &&
-          parent.childForFieldName("method")?.text === "new" &&
-          /^(::)?Struct$/.test(
-            constantPath(parent.childForFieldName("receiver")) ?? "",
-          )
-        ) {
-          structMembers(
-            parent.childForFieldName("arguments")?.namedChildren ?? [],
-            inner,
-          );
+        const factory = factoryOf(parent);
+        if (factory === "Struct" || factory === "Data") {
+          const args = parent!.childForFieldName("arguments")?.namedChildren ??
+            [];
+          structMembers(args, inner, factory === "Struct");
+          if (!args.some(isUnwritten)) def.made = factory;
         }
         visitUnder(node, inner, def, "instance", [inner, ...cref]);
         return;
@@ -723,7 +728,7 @@ export class Workspace {
           const scope = written.split("::").slice(0, -1).join("::");
           const owner = absolute
             ? scope
-            : [container, scope].filter(Boolean).join("::");
+            : [cref[0], scope].filter(Boolean).join("::");
           const def: Def = {
             uri,
             range: nodeRange(nameNode!),
@@ -966,7 +971,8 @@ export class Workspace {
   #keepSuper(list: Def[]): void {
     const groups = new Map<string, Def[]>();
     for (const loc of list) {
-      if (loc.kind !== "class") continue;
+      // `Klass = Class.new(Base)` is an opening of `Klass` too.
+      if (loc.kind !== "class" && !this.#declaredSuper.has(loc)) continue;
       const key = loc.container ?? "";
       const group = groups.get(key) ?? [];
       group.push(loc);

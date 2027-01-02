@@ -94,6 +94,7 @@ export type Def = Loc & {
   //                       `include A, B` is stored `B`, `A` (`include B; include A`)
   extends?: string[]; // `extend X`, ordered like `includes`
   prepends?: string[]; // `prepend X`, ordered like `includes`
+  made?: "Struct" | "Data" | "Class" | "Module"; // by `X = Struct.new(:a)` etc.
 };
 export type Param = {
   label: string;
@@ -336,9 +337,9 @@ export class Workspace {
    * body of `K` or at top level, superclass capture, `include`/
    * `extend`/`prepend` module-name capture on the enclosing namespace,
    * `X = Struct.new(:a) do … end` / `X = Class.new(Base) do … end` as class
-   * bodies of the constant `X` (Struct members become readers and writers,
-   * those of `class X < Struct.new(:a)` too,
-   * `Base` its superclass), line-walk docAbove
+   * bodies of the constant `X`, as for `Data.define` and `Module.new` (Struct
+   * members become readers and writers, those of `class X < Struct.new(:a)`
+   * too, `Base` its superclass; constants in the block stay outside `X`), line-walk docAbove
    * (comments are NOT reliable tree siblings). If the parser throws, the text
    * is still stored, the tree is that of a blank text of the same lines, the
    * file has no defs, and `parseError(uri)` is set until a parse succeeds;
@@ -615,13 +616,13 @@ perf hints are all version-independent and keep firing with an empty engine.
   top-level `include`). Where a tag declares the class (`@param e [Entity]`, a
   variable holding it included) or it is a rescued error, its subclasses'
   methods count before those last. `[]` needs the whole chain to resolve to
-  workspace namespaces (or `Comparable` and the like), no core or `Struct.new`
-  superclass, and no code that adds a method under a name it does not write. A
-  bare `word` and `self.word` go the same way from the class around them, on the
-  side `self` is on, then to its subclasses. `[]` also needs the call to be
-  outside every block, and in a class or at top level, not in a module.
-  `reachable(ctx, cls, singleton, word?)` lists the same methods by class, for
-  completion and for a call on `self` in signature help.
+  workspace namespaces (or `Comparable` and the like), no core superclass or
+  `Struct.new(*FIELDS)`, and no code that adds a method under a name it does not
+  write. A bare `word` and `self.word` go the same way from the class around
+  them, on the side `self` is on, then to its subclasses. `[]` also needs the
+  call to be outside every block, and in a class or at top level, not in a
+  module. `reachable(ctx, cls, singleton, word?)` lists the same methods by
+  class, for completion and for a call on `self` in signature help.
 - `additions.ts`: `additions(ctx, places, word)` — what gives a class `word`
   from a place the index does not file under it: `K.include M`, `obj.extend(M)`,
   `def K.x`, `class << K`, `K.class_eval do def x`, `define_method`, `alias`,

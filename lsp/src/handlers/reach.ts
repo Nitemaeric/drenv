@@ -27,11 +27,12 @@ const nested = (container: string): string[] => {
   return out;
 };
 
-/** Every `class` / `module` opening of the qualified namespace `ns`. */
+/** Every opening of the qualified namespace `ns`: `class`, `module`, and
+ * `ns = Struct.new(…)`. */
 const openingsOf = (ctx: Ctx, ns: string): Def[] => {
   const short = ns.split("::").pop()!;
   return (ctx.ws.defs.get(short) ?? []).filter((d) =>
-    (d.kind === "class" || d.kind === "module") &&
+    (d.kind === "class" || d.kind === "module" || d.made) &&
     (d.container ? `${d.container}::${short}` : short) === ns
   );
 };
@@ -111,8 +112,10 @@ const reachOf = (
           def.superclass,
           def.superclassCref ?? nested(def.container ?? ""),
         );
-        // `class K < Struct.new(:a)` has a superclass that is not a name.
-      } else if (openingNode(ctx, def)?.childForFieldName("superclass")) {
+        // `class K < make(:a)` has a superclass that is not a name.
+      } else if (
+        !def.made && openingNode(ctx, def)?.childForFieldName("superclass")
+      ) {
         open = true;
       }
     }
@@ -143,7 +146,7 @@ const inSubclasses = (ctx: Ctx, cls: string, word: string): Def[] => {
         up === cls || index.get(up)?.superclass?.replace(/^::/, "") === cls
       );
   const found = [...index].flatMap(([ns, def]) =>
-    def.kind === "class" && ns !== cls && below(ns)
+    (def.kind === "class" || def.made === "Class") && ns !== cls && below(ns)
       ? resolver.nearestMethods(ns, word)
       : []
   );
