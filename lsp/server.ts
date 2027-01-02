@@ -25,7 +25,8 @@ import {
   manifestCompletion,
   manifestDiagnostics,
 } from "./src/handlers/manifest.ts";
-import type { Pos } from "./src/types.ts";
+import { nodeRange } from "./src/analyze.ts";
+import type { Loc, Pos } from "./src/types.ts";
 
 /** How long the editor must be quiet before diagnostics follow an edit. */
 const DEBOUNCE_MS = 150;
@@ -43,6 +44,53 @@ const isRuby = (uri: string, languageId: unknown) =>
 // Only a file on disk is a manifest: `fromFileUrl` throws on `untitled:`.
 const isManifest = (uri: string) =>
   uri.startsWith("file:") && basename(fromFileUrl(uri)) === "drenv.toml";
+
+/** LSP ends a line at a bare `\r` too. The parser and the handlers end one at
+ * `\n` only, and the swap moves no position. */
+const newlines = (text: string): string => text.replace(/\r(?!\n)/g, "\n");
+
+/** The requests this server answers. */
+const REQUESTS = new Set(
+  [
+    "didOpen",
+    "didChange",
+    "didSave",
+    "didClose",
+    "completion",
+    "signatureHelp",
+    "hover",
+    "definition",
+    "references",
+  ].map((name) => `textDocument/${name}`),
+);
+
+/** `locs` less the places that declare what was asked about: the binding of a
+ * local, or else every def written there. */
+const withoutDeclarations = (
+  { ws, resolver }: Ctx,
+  uri: string,
+  pos: Pos,
+  locs: Loc[],
+): Loc[] => {
+  const word = resolver.wordAt(uri, pos);
+  const local = word ? resolver.resolveLocal(uri, pos, word) : null;
+  const sites: Loc[] = local
+    ? [{ uri, range: nodeRange(local.node) }]
+    : [...ws.defs.values()].flat();
+  const byLine = new Map<string, Loc[]>();
+  for (const site of sites) {
+    const key = `${site.range.start.line} ${site.uri}`;
+    const line = byLine.get(key);
+    if (line) line.push(site);
+    else byLine.set(key, [site]);
+  }
+  return locs.filter((loc) =>
+    !byLine.get(`${loc.range.start.line} ${loc.uri}`)?.some(({ range }) =>
+      range.start.character <= loc.range.start.character &&
+      range.end.character >= loc.range.end.character
+    )
+  );
+};
 
 // Apply LSP contentChanges to a plain string (manifest buffers stay out of the
 // tree-sitter overlay). JS string indices are UTF-16 code units, matching the
@@ -130,6 +178,8 @@ export default async function lsp() {
 
   let ctx: Ctx | null = null;
   let dormant = false;
+  // Whether the client takes `client/registerCapability` for watched files.
+  let watches = false;
   let initialized = false;
   let shutdownReceived = false;
   let folders: string[] = [];
@@ -224,6 +274,8 @@ export default async function lsp() {
 
   const initialize = async (id: number | string, params: any) => {
     initialized = true;
+    watches = params.capabilities?.workspace?.didChangeWatchedFiles
+      ?.dynamicRegistration === true;
     folders = openedFolders(params);
     await locateProjects();
     if (roots.length === 0) {
@@ -408,7 +460,7 @@ export default async function lsp() {
 
     if (method === "exit") Deno.exit(exitStatus(shutdownReceived));
 
-    if (method === "shutdown") {
+    if (method === "shutdown" && !shutdownReceived) {
       shutdownReceived = true;
       return conn.respond(id!, null);
     }
@@ -430,9 +482,19 @@ export default async function lsp() {
       return;
     }
 
-    if (dormant) {
-      if (id !== undefined) await conn.respond(id, null);
+    if (method === "initialize" && initialized) {
+      if (id !== undefined) {
+        await conn.error(id, -32600, "server already initialized");
+      }
       return;
+    }
+
+    const notFound = () =>
+      conn.error(id!, -32601, `method not found: ${method}`);
+
+    if (dormant) {
+      if (id === undefined) return;
+      return REQUESTS.has(method!) ? conn.respond(id, null) : notFound();
     }
 
     const sentUri = params?.textDocument?.uri;
@@ -447,7 +509,7 @@ export default async function lsp() {
       case "initialized":
         // Fire-and-forget: the reply routes back through handleResponse, so
         // awaiting it here would deadlock the single dispatch loop.
-        if (ctx) registerWatchers();
+        if (ctx && watches) registerWatchers();
         return;
 
       case "textDocument/didOpen": {
@@ -461,7 +523,7 @@ export default async function lsp() {
           }
         } else if (isRuby(uri, params.textDocument.languageId)) {
           openUris.add(uri);
-          ctx?.ws.indexFile(uri, params.textDocument.text);
+          ctx?.ws.indexFile(uri, newlines(params.textDocument.text));
           await publishDiagnostics(uri);
           publishSoon();
         }
@@ -472,7 +534,10 @@ export default async function lsp() {
 
       case "textDocument/didChange": {
         const uri = params.textDocument.uri;
-        const changes = params.contentChanges;
+        const changes = params.contentChanges.map(
+          // deno-lint-ignore no-explicit-any
+          (c: any) => ({ ...c, text: newlines(c.text) }),
+        );
         if (isToml(uri)) {
           if (isManifest(uri)) {
             tomlDocs.set(
@@ -587,22 +652,31 @@ export default async function lsp() {
             : [],
         );
 
-      case "textDocument/references":
-        return conn.respond(
-          id!,
-          ctx
-            ? locsToClient(
-              references(ctx, params.textDocument.uri, params.position),
-            )
-            : [],
-        );
+      case "textDocument/references": {
+        if (!ctx) return conn.respond(id!, []);
+        const { uri } = params.textDocument;
+        let found = references(ctx, uri, params.position);
+        if (params.context?.includeDeclaration === false) {
+          found = withoutDeclarations(ctx, uri, params.position, found);
+        }
+        return conn.respond(id!, locsToClient(found));
+      }
 
       default:
-        if (id !== undefined) await conn.respond(id, null);
+        if (id !== undefined) await notFound();
     }
   };
 
-  for await (const msg of readMessages(Deno.stdin.readable)) {
+  const messages = readMessages(
+    Deno.stdin.readable,
+    () => conn.error(null, -32700, "parse error").catch(() => {}),
+  );
+  for await (const msg of messages) {
+    // `null`, a batch, or an object that is neither a request nor a response.
+    if (msg?.method === undefined && msg?.id === undefined) {
+      await conn.error(null, -32600, "invalid request").catch(() => {});
+      continue;
+    }
     // A response (id, no method) settles a server→client request; never dispatch.
     if (msg.method === undefined && msg.id !== undefined) {
       conn.handleResponse(msg);
@@ -614,7 +688,7 @@ export default async function lsp() {
       console.error("drenv-lsp:", error instanceof Error ? error.stack : error);
       // A handler crash must never kill the server; requests still get a reply.
       if (msg.id !== undefined) {
-        await conn.respond(msg.id, null).catch(() => {});
+        await conn.error(msg.id, -32603, String(error)).catch(() => {});
       }
     }
   }

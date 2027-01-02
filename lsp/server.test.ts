@@ -35,6 +35,8 @@ type Session = {
   responses: () => any[];
   // deno-lint-ignore no-explicit-any
   inbound: () => any[];
+  /** One frame with `body` as it is. */
+  raw: (body: string) => Promise<void>;
   close: () => Promise<void>;
 };
 
@@ -121,6 +123,12 @@ const openSession = (cwd: string): Session => {
     responses: () =>
       inbound.filter((m) => m.id !== undefined && m.method === undefined),
     inbound: () => inbound,
+    raw: async (body) => {
+      const bytes = encoder.encode(body);
+      await w.write(
+        encoder.encode(`Content-Length: ${bytes.length}\r\n\r\n${body}`),
+      );
+    },
     close: async () => {
       await send({ jsonrpc: "2.0", method: "exit", params: null });
       try {
@@ -812,4 +820,112 @@ Deno.test("indexes every workspace folder, and follows the list", async () => {
   } finally {
     await Deno.remove(root, { recursive: true }).catch(() => {});
   }
+});
+
+Deno.test("answers what it cannot serve with an error", async () => {
+  const root = await Deno.makeTempDir({ prefix: "drenv-lsp-errors-" });
+  try {
+    const TEXT = "class Foo\n  def bar\n  end\nend\ndef tick args\n" +
+      "  baz = Foo.new\n  baz.bar\nend\n";
+    await ensureDir(join(root, "mygame", "app"));
+    const path = join(root, "mygame", "app", "main.rb");
+    await Deno.writeTextFile(path, TEXT);
+    const uri = toFileUrl(path).href;
+    const params = { processId: null, rootUri: toFileUrl(root).href };
+
+    const sess = openSession(root);
+    await sess.request("initialize", { ...params, capabilities: {} });
+    await sess.notify("initialized", {});
+
+    const code = async (method: string, sent: unknown) =>
+      (await sess.requestBody(method, sent)).error?.code;
+    const at = (line: number, character: number) => ({
+      textDocument: { uri },
+      position: { line, character },
+    });
+    assertEquals(await code("textDocument/rename", at(0, 0)), -32601);
+    // No position: the handler throws.
+    assertEquals(
+      await code("textDocument/hover", { textDocument: { uri } }),
+      -32603,
+    );
+    assertEquals(
+      await code("initialize", { ...params, capabilities: {} }),
+      -32600,
+    );
+
+    const lines = async (line: number, includeDeclaration: boolean) =>
+      (await sess.request("textDocument/references", {
+        ...at(line, line === 6 ? 7 : 3),
+        context: { includeDeclaration },
+      })).map((l: { range: { start: { line: number } } }) =>
+        l.range.start.line
+      );
+    assertEquals(await lines(6, true), [1, 6]);
+    assertEquals(await lines(6, false), [6]);
+    // A local: its first assignment is the declaration.
+    assertEquals(await lines(5, true), [5, 6]);
+    assertEquals(await lines(5, false), [6]);
+
+    await sess.raw("{not json");
+    await sess.raw("null");
+    await beat();
+    assertEquals(
+      sess.responses().filter((m) => m.id === null).map((m) => m.error.code),
+      [-32700, -32600],
+    );
+
+    assertEquals(await sess.request("shutdown", null), null);
+    assertEquals(await code("shutdown", null), -32600);
+    await sess.close();
+  } finally {
+    await Deno.remove(root, { recursive: true }).catch(() => {});
+  }
+});
+
+Deno.test("a bare carriage return ends a line", async () => {
+  const CR = "class Foo\r  def bar(n)\r  end\rend\rdef tick args\r" +
+    "  Foo.new.bar(1)\rend\r";
+  await withProject({ "mygame/app/a.rb": "\n" }, async (editor, uri) => {
+    const a = uri("mygame/app/a.rb");
+    await editor.open(a, CR);
+    const found = async () =>
+      (await editor.at("definition", a, { line: 5, character: 11 })).map(
+        (l: { range: { start: unknown } }) => l.range.start,
+      );
+    assertEquals(await found(), [{ line: 1, character: 6 }]);
+    await editor.change(a, [{
+      range: {
+        start: { line: 0, character: 0 },
+        end: { line: 0, character: 0 },
+      },
+      text: "# one\r",
+    }]);
+    const moved = await editor.at("definition", a, { line: 6, character: 11 });
+    assertEquals(moved.length, 1);
+    assertEquals(moved[0].range.start, { line: 2, character: 6 });
+  });
+});
+
+Deno.test("watchers are registered only with a client that takes them", async () => {
+  await withProject({ "mygame/app/a.rb": SPIN }, async (_, uri) => {
+    const rootUri = uri("");
+    for (const dynamicRegistration of [false, true]) {
+      const editor = new Editor(new URL(rootUri).pathname);
+      await editor.request("initialize", {
+        processId: null,
+        rootUri,
+        capabilities: {
+          workspace: { didChangeWatchedFiles: { dynamicRegistration } },
+        },
+      });
+      await editor.notify("initialized", {});
+      await beat();
+      assertEquals(
+        editor.inbound.some((m) => m.method === "client/registerCapability"),
+        dynamicRegistration,
+      );
+      await editor.close();
+    }
+  });
 });

@@ -674,11 +674,15 @@ Thin: parse args → `Ruby.init` → dispatch loop over
 first `didOpen`, and serializes `indexFile`/`generation` bumps and diagnostic
 publication). `EngineIndex.build`, workspace scan, and dormant detection run
 inside the `initialize` handler (they need `rootUri`/`rootPath`); `Ruby.init` is
-the only pre-loop setup. With no project markers the server goes dormant:
-respond with empty `capabilities` and a `serverInfo.version` whose string
-contains `"dormant"` (client-test asserts on it). didOpen/didChange reindex +
-publish diagnostics for a Ruby document only (`languageId` `ruby` or a `.rb`
-path); any other non-manifest document (a README) is ignored. After a
+the only pre-loop setup. A request the server does not serve is answered
+MethodNotFound, a handler that throws InternalError, and a frame that is not a
+request ParseError or InvalidRequest. A bare `\r` in a document is turned into
+`\n`, which moves no position. Watched files are registered only with a client
+that declares `dynamicRegistration`. With no project markers the server goes
+dormant: respond with empty `capabilities` and a `serverInfo.version` whose
+string contains `"dormant"` (client-test asserts on it). didOpen/didChange
+reindex + publish diagnostics for a Ruby document only (`languageId` `ruby` or a
+`.rb` path); any other non-manifest document (a README) is ignored. After a
 `didChange` they are published once the editor has been quiet for 150 ms; the
 next edit starts the wait over. Other open files are published again when what
 they are told changed, and a closed file is sent an empty list. didClose (new
