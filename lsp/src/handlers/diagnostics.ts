@@ -191,9 +191,24 @@ type Found = {
   engineMethod?: [module: string, name: string];
   /** Held back while the name ending here is still being typed. */
   typedName?: Pos;
+  /** What is said about a call's arguments, held back while they are still
+   * being written. */
+  call?: { start: Pos; named: Pos; end: Pos; closed: boolean };
   /** A perf hint: its severity depends on whether this method runs. */
   runsIn?: { method: string | undefined };
 };
+
+const before = (a: Pos, b: Pos): boolean =>
+  a.line < b.line || (a.line === b.line && a.character < b.character);
+
+/** The cursor is writing this call's arguments: it is past the name and not
+ * past the closing paren, or, with none, still on the call's last line. */
+const writing = (
+  { named, end, closed }: NonNullable<Found["call"]>,
+  cursor: Pos,
+): boolean =>
+  !before(cursor, named) &&
+  (closed ? before(cursor, end) : cursor.line <= end.line);
 
 // A file's own findings change only when it is parsed again.
 const foundByTree = new WeakMap<Tree, { ctx: Ctx; found: Found[] }>();
@@ -246,8 +261,17 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   // next edit elsewhere, or a save, ends the name.
   const typing = ctx.ws.typing?.uri === uri ? ctx.ws.typing.pos : null;
   const severity = tickGraph(ctx.ws);
+  const repairs = ctx.ws.fileRepairs(uri);
   for (const found of cached.found) {
-    const { diagnostic, engineMethod, typedName, runsIn } = found;
+    const { diagnostic, engineMethod, typedName, call, runsIn } = found;
+    // A call the repair closed or cut is reported as a syntax error.
+    if (
+      call &&
+      ((typing && writing(call, typing)) ||
+        repairs.some((r) =>
+          !before(call.end, r.start) && !before(r.end, call.start)
+        ))
+    ) continue;
     if (engineMethod && definedInWorkspace(ctx, ...engineMethod)) continue;
     if (
       typedName && typedName.line === typing?.line &&
@@ -341,7 +365,7 @@ const findIn = (ctx: Ctx, tree: Tree): Found[] => {
         // Paren-less `Geometry.dot` and `Geometry.dot { }` have no argument
         // list. A block is not a positional. `*xs` and `...` are any number
         // of positionals; `**opts` is one where no keyword takes it.
-        if (entry?.params) {
+        if (entry?.params && !argsNode?.hasError) {
           const all: Node[] = [];
           let hashSplat = false;
           // The call passes at least the arguments counted, perhaps more.
@@ -602,6 +626,27 @@ const findIn = (ctx: Ctx, tree: Tree): Found[] => {
             arityError(children.length);
           }
         }
+      }
+    }
+
+    // Only an unknown method is about the name. The rest is about arguments.
+    const named = node.type === "call"
+      ? node.childForFieldName("method")
+      : null;
+    if (named) {
+      const args = node.childForFieldName("arguments");
+      const end = nodeRange(args ?? named).end;
+      const closed = args?.child(args.childCount - 1)?.type === ")";
+      for (const diagnostic of out.slice(before)) {
+        if (conditions.get(diagnostic)?.typedName) continue;
+        conditions.set(diagnostic, {
+          call: {
+            start: nodeRange(node).start,
+            named: nodeRange(named).end,
+            end,
+            closed,
+          },
+        });
       }
     }
 

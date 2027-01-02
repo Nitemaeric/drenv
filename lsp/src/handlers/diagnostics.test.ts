@@ -1065,3 +1065,71 @@ describe("diagnostics — a file that did not change is not walked again", () =>
     assertEquals(walks, 0);
   });
 });
+
+describe("diagnostics — a call still being typed", () => {
+  const uri = "file:///typing.rb";
+  const warnings = (ctx: Ctx): string[] =>
+    messages(
+      (diagnostics(ctx, uri) as Diag[]).filter((d) => d.severity === 2),
+    );
+  const insert = (ctx: Ctx, character: number, text: string) => {
+    const position = { line: 1, character };
+    ctx.ws.applyEdits(uri, [{
+      range: { start: position, end: position },
+      text,
+    }]);
+  };
+
+  /** Types `text` on an empty line of a method, one key at a time. With
+   * `pairs`, the editor adds and steps over closers as editors do. */
+  const typed = (text: string, pairs: boolean) => {
+    const ctx = makeCtx(engine);
+    ctx.ws.indexFile(uri, "def go\n  \nend\n");
+    const closers: Record<string, string> = { "(": ")", "{": " }" };
+    const added: string[] = [];
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i]!;
+      if (pairs && added.length && (ch === ")" || ch === "}")) {
+        added.pop();
+      } else {
+        const closer = pairs ? closers[ch] : undefined;
+        if (closer) added.push(closer);
+        insert(ctx, 2 + i, ch + (closer?.trim() ?? ""));
+        if (closer) {
+          // The cursor stays between the pair.
+          ctx.ws.typing = { uri, pos: { line: 1, character: 3 + i } };
+        }
+      }
+      if (i < text.length - 1) {
+        assertEquals(warnings(ctx), [], text.slice(0, i + 1));
+      }
+    }
+    return ctx;
+  };
+
+  const GOOD = "d = Geometry.place({ x: 1, y: 2 }, at: { x: 3, y: 4 })";
+
+  for (const pairs of [false, true]) {
+    it(`says nothing while a good call is typed (pairs: ${pairs})`, () => {
+      assertEquals(warnings(typed(GOOD, pairs)), []);
+    });
+  }
+
+  it("warns about a wrong call once it is closed", () => {
+    const ctx = typed("Geometry.dot(1)", false);
+    assertEquals(warnings(ctx).length, 1);
+  });
+
+  it("holds a paren-less call until the typing stops", () => {
+    const ctx = typed("Geometry.dot 1", false);
+    assertEquals(warnings(ctx), []);
+    ctx.ws.typing = null; // a save
+    assertEquals(warnings(ctx).length, 1);
+  });
+
+  it("says only that an unclosed call is unclosed", () => {
+    const found = run(engine, "def go\n  Geometry.dot(1\n  x = 2\nend\n");
+    assert(found.length > 0);
+    assert(found.every((d) => d.severity === 1), messages(found).join());
+  });
+});
