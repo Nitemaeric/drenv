@@ -2003,6 +2003,14 @@ export class Resolver implements ConstResolver {
     for (const uri of this.#sites.keys()) {
       if (!uris.has(uri)) this.#sites.delete(uri);
     }
+    // First: what `@args` is decides which paths are the engine's.
+    for (const uri of uris) {
+      for (const [name, writes] of this.#sitesOf(uri)?.stored ?? []) {
+        const known = stored.get(name) ?? [];
+        stored.set(name, known);
+        known.push(...writes);
+      }
+    }
     for (const uri of uris) {
       const sites = this.#sitesOf(uri);
       if (!sites) continue;
@@ -2027,11 +2035,6 @@ export class Resolver implements ConstResolver {
         const known = additions.fields.get(path) ?? [];
         additions.fields.set(path, known);
         known.push(...added);
-      }
-      for (const [name, writes] of sites.stored) {
-        const known = stored.get(name) ?? [];
-        stored.set(name, known);
-        known.push(...writes);
       }
       for (const { target, at, write } of sites.fields) {
         const path = this.statePath(uri, at.on);
@@ -3122,33 +3125,50 @@ export class Resolver implements ConstResolver {
   // whole file, outside any class body. In a class they are those of all the
   // code that runs on the same objects (`#sharing`).
   #typeIvar(uri: string, receiver: Node): TypeGuess | null {
-    const cls = enclosingClass(receiver);
-    if (!cls) {
+    const { owner, isSame, shared } = this.#variable(uri, receiver);
+    return this.#agreeIvar(uri, receiver, owner, isSame, shared);
+  }
+
+  /** Which variable `receiver` is: `owner` tells it from others of the name,
+   * `isSame` whether another node is the same one, and `shared` is the code
+   * that has it, where that is a class's. */
+  #variable(uri: string, receiver: Node): {
+    owner: string;
+    isSame: (uri: string, variable: Node) => boolean;
+    shared: ReadonlySet<string> | null;
+  } {
+    if (!enclosingClass(receiver)) {
       // No class: the ivar belongs to the top-level object (`def tick args`
       // in main.rb), or its class collapsed. Either way every write in this
       // file outside a class body is a write to it, so the scope is the
       // whole file, not the `if` or block the receiver sits in.
-      return this.#agreeIvar(
-        uri,
-        receiver,
-        uri,
-        (at, on) => at === uri && !enclosingClass(on),
-        null,
-      );
+      return {
+        owner: uri,
+        isSame: (at, on) => at === uri && !enclosingClass(on),
+        shared: null,
+      };
     }
     const owner = this.#ownerOf(receiver);
     const shared = this.#sharing(owner);
-    return this.#agreeIvar(
-      uri,
-      receiver,
-      `in ${owner}`,
-      (_, on) => {
+    return {
+      owner: `in ${owner}`,
+      isSame: (_, on) => {
         const at = this.#ownerOf(on);
         return at.endsWith("?")
           ? SIDES.some((side) => shared.has(at.slice(0, -1) + side))
           : shared.has(at);
       },
-      receiver.type === "instance_variable" ? shared : null,
+      shared: receiver.type === "instance_variable" ? shared : null,
+    };
+  }
+
+  /** The values the project assigns the instance variable at `receiver`, where
+   * each can be read. */
+  ivarValues(uri: string, receiver: Node): { uri: string; value: Node }[] {
+    this.#fields();
+    const { isSame } = this.#variable(uri, receiver);
+    return (this.#stored.get(receiver.text) ?? []).flatMap((w) =>
+      w.value && isSame(w.uri, w.name) ? [{ uri: w.uri, value: w.value }] : []
     );
   }
 

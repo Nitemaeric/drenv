@@ -261,6 +261,34 @@ describe("`args` and aliases of the engine's values", () => {
     ]),
   );
 
+  const kept = (params: string, value = "args") =>
+    `class Cam\n  def initialize(${params}); @args = ${value}; end\n  def go; @args.‸; end\nend\n`;
+  it(
+    "`@args` is the engine's where nothing else is assigned to it",
+    all(true, "outputs", [
+      kept("args"),
+      kept("args: nil"),
+      `${kept("args")}${tick("Cam.new(args)")}`,
+      kept("x", "compute"),
+      kept("x", "nil"),
+      "class Cam\n  attr_accessor :args\n  def go; @args.‸; end\nend\n",
+      "class A\n  def initialize(*args); @args = args; end\nend\nclass Cam\n  def go; @args.‸; end\nend\n",
+    ]),
+  );
+  it(
+    "and not where something else is",
+    all(false, "outputs", [
+      kept("*args"),
+      kept("args = {}"),
+      kept("x", "{ x: 1 }"),
+      kept("x", "x"),
+      `class Cam\n  def go; @args.‸; end\nend\nclass B < Cam\n  def initialize(*args); @args = args; end\nend\n`,
+    ]),
+  );
+  it("`@args` completes the hash it is instead", async () => {
+    assertEquals(await isEngine(kept("x", "{ x: 1 }"), "x", "keys"), true);
+  });
+
   it("completes the hash or list it is instead", async () => {
     assertEquals(
       await isEngine("def go\n  args = { x: 1 }\n  args.‸\nend\n", "x", "keys"),

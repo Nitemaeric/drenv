@@ -238,7 +238,8 @@ export const attrGtkMethods = (
 /** The dotted path `receiver` is, from the engine's roots, whether or not the
  * engine documents it (`args.state.player`), or null.
  *
- * Roots: `args` (`isEngineParam`), `@args`, `self.args`, the globals (`$gtk` is
+ * Roots: `args` (`isEngineParam`), `@args` unless it is assigned something
+ * else, `self.args`, the globals (`$gtk` is
  * `args.gtk`), `$gtk.args`, `game.args` unless the project writes a `def args`,
  * a constant `isEngine` accepts, and in a
  * class with `attr_gtk` the bare readers (`outputs`, `inputs`, `gtk`, …).
@@ -289,7 +290,16 @@ export const chainPath = (
       case "global_variable":
         return GLOBALS[bare.text] ?? null;
       case "instance_variable":
-        return bare.text === "@args" ? "args" : null;
+        // What the name means, unless a write says it is something else.
+        return bare.text === "@args" &&
+            ctx.resolver.ivarValues(at, bare).every(({ uri, value }) =>
+              value.type === "nil" || follow(value, uri) === "args" ||
+              !literalCoreClass(value) &&
+                !(value.type === "identifier" &&
+                  ctx.resolver.isLocal(uri, value))
+            )
+          ? "args"
+          : null;
       case "identifier": {
         const reader = attrGtkReader(ctx, at, bare, bare.text);
         if (reader) return reader;
