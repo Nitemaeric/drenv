@@ -167,7 +167,8 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
       severity: 1,
       source: "drenv",
       message:
-        "the Ruby parser cannot read this file (an over-long heredoc name?); " +
+        "the Ruby parser cannot read this file (an over-long heredoc name, or " +
+        "an error it takes too long to recover from?); " +
         "it has no definitions, hover or completion until it parses",
     }];
   }

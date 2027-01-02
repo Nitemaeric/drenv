@@ -160,23 +160,18 @@ type Open = {
   structural?: boolean;
 };
 
-/** Splits a file by its indentation. A `class` / `module` / `def` line whose
- * `end` sits at the same indentation, with only deeper lines between, is
- * structural when everything around it is too. The lines between structural
- * lines are the segments: each is a run of whole statements when the file is
- * indented the usual way, so it can be parsed and repaired on its own. */
-export const segmentsOf = (
-  lines: string[],
-  parse: BudgetParse,
-  /** Header lines already checked, by their text: whole, not a header, or
-   * how to make it whole. Filled here. */
-  checked: Map<string, boolean | Fix> = new Map(),
-  /** True when this position is inside a string or heredoc of the plain
-   * tree. A line of a multi-line string does not end a `class`. */
-  inText: (line: number, character: number) => boolean = () => false,
-): Skeleton => {
-  // Lines that carry no structure: blank, comment, heredoc body, =begin
-  // block, and everything from `__END__`.
+/** The code of each line, without its indentation. */
+type Code = {
+  /** Null for a line that carries no structure: blank, comment, heredoc body,
+   * `=begin` block, and everything from `__END__` (line `stop`). */
+  code: (string | null)[];
+  indents: string[];
+  /** 1 for each line of a heredoc body. */
+  body: Uint8Array;
+  stop: number;
+};
+
+const codeOf = (lines: string[]): Code => {
   const code: (string | null)[] = new Array(lines.length).fill(null);
   const indents: string[] = new Array(lines.length).fill("");
   let stop = lines.length;
@@ -225,6 +220,25 @@ export const segmentsOf = (
     for (let k = i + 1; k < j; k++) body[k] = 1;
     i = j - 1;
   }
+  return { code, indents, body, stop };
+};
+
+/** Splits a file by its indentation. A `class` / `module` / `def` line whose
+ * `end` sits at the same indentation, with only deeper lines between, is
+ * structural when everything around it is too. The lines between structural
+ * lines are the segments: each is a run of whole statements when the file is
+ * indented the usual way, so it can be parsed and repaired on its own. */
+export const segmentsOf = (
+  lines: string[],
+  parse: BudgetParse,
+  /** Header lines already checked, by their text: whole, not a header, or
+   * how to make it whole. Filled here. */
+  checked: Map<string, boolean | Fix> = new Map(),
+  /** True when this position is inside a string or heredoc of the plain
+   * tree. A line of a multi-line string does not end a `class`. */
+  inText: (line: number, character: number) => boolean = () => false,
+): Skeleton => {
+  const { code, indents, body, stop } = codeOf(lines);
 
   const headers: Open[] = [];
   const stack: Open[] = [];
@@ -814,6 +828,242 @@ export const repairSegment = (
     if (error instanceof OutOfBudget) return undefined;
     throw error;
   }
+};
+
+/** Where the quote that opens at `from` ends on this line, or the line's
+ * length when it does not. */
+const endOfQuote = (code: string, from: number): number => {
+  const quote = code[from];
+  for (let i = from + 1; i < code.length; i++) {
+    if (code[i] === "\\") i++;
+    else if (code[i] === quote) return i;
+    else if (quote !== "'" && code[i] === "#" && code[i + 1] === "{") {
+      let depth = 1;
+      for (i += 2; i < code.length; i++) {
+        if (code[i] === "{") depth++;
+        else if (code[i] === "}" && --depth === 0) break;
+        else if (/["'`]/.test(code[i])) i = endOfQuote(code, i);
+      }
+    }
+  }
+  return code.length;
+};
+
+/** `/` and `%` after one of these, at the start, or after a word and a space,
+ * open a literal. */
+const BEFORE_LITERAL =
+  /(?:^|[(,=~[{|&!;:<>]|(?<![\w.])(?:and|if|not|or|return|unless|until|when|while))[ \t]*$|[\w?!][ \t]+$/;
+
+/** The brackets of one line of code, without those in its strings, regexes and
+ * comment. Read word by word, so it can be wrong: what is built on it is
+ * parsed before it is used. */
+const bracketsOf = (code: string): string => {
+  let out = "";
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (PAIR[ch] || ch === ")" || ch === "]" || ch === "}") out += ch;
+    else if (ch === '"' || ch === "'" || ch === "`") i = endOfQuote(code, i);
+    else if (ch === "#") {
+      if (i === 0 || /\s/.test(code[i - 1])) break;
+    } else if (ch === "?") {
+      // `?(` is a character.
+      if (
+        !/[\w)\]}?!]/.test(code[i - 1] ?? " ") &&
+        /[^\w\s]/.test(code[i + 1] ?? " ")
+      ) i++;
+    } else if (ch === "/" || ch === "%") {
+      const open = ch === "/"
+        ? "/"
+        : /^%[wWiIqQrsx]?([^\w\s=])/.exec(code.slice(i, i + 3))?.[1];
+      if (!open || !BEFORE_LITERAL.test(code.slice(0, i))) continue;
+      const close = PAIR[open] ?? (open === "<" ? ">" : open);
+      const from = code.indexOf(open, i);
+      const end = code.indexOf(close, from + 1);
+      // `x / y`: no literal starts with a space.
+      if (end !== -1 && !(ch === "/" && /\s/.test(code[i + 1]))) i = end;
+    }
+  }
+  return out;
+};
+
+/** A line of a hash, not of a block. */
+const PAIR_LINE = /^(?:["']?[\p{L}_][\p{L}\p{N}_]*["'?!]?:(?!:)|[^{]*=>)/u;
+
+/** The closers missing at the end of `line`, for brackets opened on `opened`,
+ * and the `,` between what they close and the next row. */
+export type Closing = { line: number; closers: string; opened: number[] };
+
+/** Finds brackets left open from the layout alone, in one pass: a bracket is
+ * open when a later line starts no deeper than the bracket's own line and does
+ * not close it. Its closer belongs after the last code before that line. Valid
+ * Ruby can be laid out otherwise (`foo(1,` above `2)`): the caller parses the
+ * result, and lists in `asWritten` the lines that turned out whole. */
+export const unclosedByLayout = (
+  lines: string[],
+  asWritten: ReadonlySet<string>,
+): Closing[] => {
+  const { code, indents, stop } = codeOf(lines);
+  const open: { closer: string; line: number }[] = [];
+  const byLine = new Map<number, Closing>();
+  let last = 0;
+  const close = () => {
+    const { closer, line } = open.pop()!;
+    const at = byLine.get(last) ?? { line: last, closers: "", opened: [] };
+    at.closers += closer;
+    at.opened.push(line);
+    byLine.set(last, at);
+    return at;
+  };
+  for (let i = 0; i < stop; i++) {
+    const text = code[i];
+    if (text === null) continue;
+    for (let top = open.at(-1); top; top = open.at(-1)) {
+      const indent = indents[top.line];
+      const deeper = indents[i].length > indent.length &&
+        indents[i].startsWith(indent);
+      if (deeper || text[0] === top.closer || asWritten.has(code[top.line]!)) {
+        break;
+      }
+      const at = close();
+      // The next row of a list: `{ a: 1` above `{ a: 2 },` lacks `},`.
+      const list = open.at(-1)?.closer;
+      if (
+        list && !/^[)\]}]/.test(text) &&
+        (list !== "}" || PAIR_LINE.test(text))
+      ) at.closers += ",";
+    }
+    for (const ch of bracketsOf(text)) {
+      if (PAIR[ch]) open.push({ closer: PAIR[ch], line: i });
+      else if (open.at(-1)?.closer === ch) open.pop();
+    }
+    last = i;
+  }
+  while (open.length > 0) close();
+  return [...byLine.values()].sort((a, b) => a.line - b.line);
+};
+
+/** What `closings` adds to `lines`, as repairs. */
+export const closingRepairs = (
+  lines: string[],
+  closings: Closing[],
+): Repair[] =>
+  closings.map(({ line, closers }) => {
+    const real = lines[line];
+    return {
+      kind: "insert",
+      token: [...closers.replaceAll(",", "")].join(" "),
+      start: { line, character: real.length - real.trimStart().length },
+      end: { line, character: real.trimEnd().length },
+    };
+  });
+
+/** `lines` with each closer added after the last character of its line. */
+export const withClosings = (lines: string[], closings: Closing[]): string => {
+  const out = lines.slice();
+  for (const { line, closers } of closings) {
+    const at = codeLength(out[line]);
+    out[line] = out[line].slice(0, at) + closers + out[line].slice(at);
+  }
+  return out.join("\n");
+};
+
+/** Whether every closer `withClosings` added is a bracket in `tree`, not text
+ * of a string or comment. If so and the tree has no error, the brackets were
+ * missing: the text without them cannot be whole. */
+export const closingsHold = (
+  tree: Tree,
+  lines: string[],
+  closings: Closing[],
+): boolean =>
+  closings.every(({ line, closers }) =>
+    [...closers].every((closer, i) => {
+      const node = tree.rootNode.descendantForPosition({
+        row: line,
+        column: codeLength(lines[line]) + i,
+      });
+      return node?.childCount === 0 && node.text === closer;
+    })
+  );
+
+/** Whether an error in `tree` holds a closing bracket that closes nothing: what
+ * is left of a bracket `unclosedByLayout` closed too early. */
+export const strayCloser = (tree: Tree): boolean => {
+  let found = false;
+  walk(tree.rootNode, (node) => {
+    if (found) return false;
+    if (node.type === "ERROR") {
+      found = node.children.some((child) => /^[)\]}]$/.test(child!.type));
+    }
+    return node.hasError;
+  }, true);
+  return found;
+};
+
+/** Lines a piece of a long segment has at least, when it can be cut. */
+const PIECE_LINES = 50;
+/** A line that goes on with the statement above it. */
+const GOES_ON =
+  /^(?:(?:end|else|elsif|when|in|rescue|ensure|then|and|or)\b|[)\]}.&|?:+*\/,-])/;
+
+/** Cuts a segment before statements at its own indentation. */
+export const piecesOf = (lines: string[], segment: Segment): Segment[] => {
+  const { code, indents } = codeOf(
+    lines.slice(segment.first, segment.last + 1),
+  );
+  let least = Infinity;
+  code.forEach((text, i) => {
+    if (text !== null) least = Math.min(least, indents[i].length);
+  });
+  const out: Segment[] = [];
+  let first = 0;
+  code.forEach((text, i) => {
+    if (
+      text === null || indents[i].length > least || i - first < PIECE_LINES ||
+      GOES_ON.test(text)
+    ) return;
+    out.push({ first: segment.first + first, last: segment.first + i - 1 });
+    first = i;
+  });
+  out.push({ first: segment.first + first, last: segment.last });
+  return out;
+};
+
+/** Gives up on a piece: blanks what is inside its first statement, or all of
+ * it when that does not leave whole code. One repair stands for all of it, and
+ * its `token` is only the first line. */
+export const blankPiece = (lines: string[], parse: BudgetParse): Fix => {
+  const { code, indents } = codeOf(lines);
+  const whole = (kept: string[]): boolean => {
+    const tree = parse(kept.join("\n"));
+    if (!tree) return false;
+    try {
+      return errorWeight(tree) === 0;
+    } finally {
+      tree.delete();
+    }
+  };
+  const blanked = (line: string) => line.replace(/[^\r\n]/g, " ");
+  const head = code.findIndex((text) => text !== null);
+  const outer = head === -1 ? "" : indents[head];
+  let out = lines.map((line, i) =>
+    code[i] !== null && indents[i].length <= outer.length ? line : blanked(line)
+  );
+  if (!whole(out)) out = lines.map(blanked);
+  const from = lines.findIndex((line, i) => line !== out[i]);
+  const to = lines.findLastIndex((line, i) => line !== out[i]);
+  if (from === -1) return { lines: out, repairs: [] };
+  return {
+    lines: out,
+    repairs: [{
+      kind: "blank",
+      token: lines[from].trim(),
+      start: {
+        line: from,
+        character: lines[from].length - lines[from].trimStart().length,
+      },
+      end: { line: to, character: lines[to].trimEnd().length },
+    }],
+  };
 };
 
 /** `def id = ` and the start of its body. `def id=(v)` is a setter: the `=`

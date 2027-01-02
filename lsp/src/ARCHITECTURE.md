@@ -246,9 +246,29 @@ again only the segment it changed: the plain text, that segment, the patched
 text. In a file with only local errors, dots are tried all together and then at
 most three alone. Measured at 1,500 lines: clean 22 ms, broken in one to nine
 places 31 to 45 ms per `indexFile`. The plain parse of broken text is itself
-slower than of clean text (tree-sitter's recovery), which this does not change:
-10,500 lines with an open bracket and eight dots take 366 ms against 161 ms
-clean.
+slower than of clean text (tree-sitter's recovery).
+
+**Long texts.** That recovery grows with the square of what follows an unclosed
+bracket: 12,000 rows of hashes with one left open took 10.8 s per edit. A text
+over 20,000 characters is therefore handled by `Ruby.#parseLong`:
+
+1. `unclosedByLayout` reads the brackets in one pass, without the parser: one is
+   open when a later line starts no deeper than the bracket's own line and does
+   not close it. The closers go after the last code before that line. If every
+   added closer is a bracket token in the tree of that text (not text of a
+   string) and no error there holds a closer left over, those brackets were
+   missing, and the text as written is not parsed at all.
+2. Otherwise the text is parsed as written too, and the tree with fewer errors
+   is repaired as above. Valid Ruby laid out differently (`foo(1,` above `2)`)
+   ends here with no repair; `#asWritten` remembers the line, so the next edit
+   is one parse again.
+3. Each stage has a limit of CPU time, 250 ms plus 5 ms per 1,000 characters,
+   about five times what whole code takes. When neither text parses within it,
+   `#cut` repairs pieces of at least 50 lines by themselves and blanks a piece
+   that cannot be repaired. If no piece has an error the text is whole and is
+   parsed with no limit.
+
+Measured: 30,000 rows with one left open 1.4 s, 1.2 s clean (before: 57.6 s).
 
 **Limits.** The cut is by indentation, so it follows the layout, not the
 grammar: an `end` typed at the indentation of an enclosing `class` closes that
