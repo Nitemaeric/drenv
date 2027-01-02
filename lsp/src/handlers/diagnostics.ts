@@ -302,7 +302,13 @@ const projects = (
 // A file's own findings change only when it is parsed again.
 const foundByTree = new WeakMap<Tree, { ctx: Ctx; found: Found[] }>();
 
-export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
+/** `hints: false` leaves the perf findings out: their severity takes a walk of
+ * the whole workspace, which the other findings need not wait for. */
+export const diagnostics = (
+  ctx: Ctx,
+  uri: string,
+  { hints = true } = {},
+): unknown[] => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return [];
   if (ctx.ws.parseError(uri) !== undefined) {
@@ -350,7 +356,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   // `Geometry.d` on the way to `distance` is not an unknown method yet. The
   // next edit elsewhere, or a save, ends the name.
   const typing = ctx.ws.typing?.uri === uri ? ctx.ws.typing.pos : null;
-  const severity = tickGraph(ctx.ws);
+  const severity = hints ? tickGraph(ctx.ws) : null;
   const repairs = ctx.ws.fileRepairs(uri);
   for (const found of cached.found) {
     const { diagnostic, engineMethod, typedName, call, runsIn } = found;
@@ -367,11 +373,10 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
       typedName && typedName.line === typing?.line &&
       typedName.character === typing.character
     ) continue;
-    out.push(
-      runsIn
-        ? { ...diagnostic, severity: severity(runsIn.method) }
-        : diagnostic,
-    );
+    if (!runsIn) out.push(diagnostic);
+    else if (severity) {
+      out.push({ ...diagnostic, severity: severity(runsIn.method) });
+    }
   }
   return out;
 };

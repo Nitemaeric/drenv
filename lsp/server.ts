@@ -208,8 +208,16 @@ export default async function lsp() {
 
   // What was last sent for each open Ruby buffer.
   const published = new Map<string, string>();
-  const publishDiagnostics = async (uri: string, onlyIfChanged = false) => {
-    const found = ctx ? diagnostics(ctx, uri) : [];
+  // False until the workspace has been walked for the perf hints, which takes
+  // a while in a large one. A file opened before then is answered without
+  // them, and the publish that follows adds them.
+  let walked = false;
+  const publishDiagnostics = async (
+    uri: string,
+    { onlyIfChanged = false, hints = true } = {},
+  ) => {
+    const found = ctx ? diagnostics(ctx, uri, { hints }) : [];
+    walked ||= hints;
     const sent = JSON.stringify(found);
     if (onlyIfChanged && published.get(uri) === sent) return;
     published.set(uri, sent);
@@ -230,7 +238,9 @@ export default async function lsp() {
       if (openUris.has(u)) await publishDiagnostics(u);
     }
     for (const u of openUris) {
-      if (!now.includes(u)) await publishDiagnostics(u, true);
+      if (!now.includes(u)) {
+        await publishDiagnostics(u, { onlyIfChanged: true });
+      }
     }
   };
   const publishSoon = (uri?: string) => {
@@ -524,7 +534,7 @@ export default async function lsp() {
         } else if (isRuby(uri, params.textDocument.languageId)) {
           openUris.add(uri);
           ctx?.ws.indexFile(uri, newlines(params.textDocument.text));
-          await publishDiagnostics(uri);
+          await publishDiagnostics(uri, { hints: walked });
           publishSoon();
         }
         // These are notifications. A client that sends an id still needs a reply.

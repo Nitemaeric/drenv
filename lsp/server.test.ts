@@ -929,3 +929,25 @@ Deno.test("watchers are registered only with a client that takes them", async ()
     }
   });
 });
+
+Deno.test("a file is answered before the workspace is walked for hints", async () => {
+  const BOTH = `${SPIN}x = (1\n`;
+  await withProject({ "mygame/app/a.rb": BOTH }, async (editor, uri) => {
+    const a = uri("mygame/app/a.rb");
+    const sent = () =>
+      editor.inbound.filter((m) =>
+        m.method === "textDocument/publishDiagnostics" && m.params.uri === a
+      ).map((m) =>
+        m.params.diagnostics.map((d: { severity: number }) => d.severity)
+      );
+    await editor.open(a, BOTH);
+    await severities(editor, a, [4, 1]);
+    assertEquals(sent(), [[1], [4, 1]]);
+    // Once walked, a file opened again gets everything at once.
+    await editor.notify("textDocument/didClose", { textDocument: { uri: a } });
+    await severities(editor, a, []);
+    await editor.open(a, BOTH);
+    await severities(editor, a, [4, 1]);
+    assertEquals(sent().slice(2), [[], [4, 1]]);
+  });
+});
