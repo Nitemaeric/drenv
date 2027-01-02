@@ -635,6 +635,9 @@ const paramPlace = (
   const params = parametersOf(block)?.namedChildren.filter((p) =>
     p && p.type !== "comment"
   );
+  if (!params && name === "it") {
+    return itNode(block) ? { place: 0, of: 1, inner: false } : null;
+  }
   if (!params) {
     const numbered = NUMBERED_PARAM.test(name)
       ? [9, 8, 7, 6, 5, 4, 3, 2, 1].find((n) => numberedNode(block, `_${n}`))
@@ -661,6 +664,7 @@ const paramPlace = (
 
 /** `_1`..`_9` written directly in this block, not in a nested block or lambda. */
 const numberedNode = (block: Node, name: string): Node | null => {
+  if (name === "it") return itNode(block);
   if (!NUMBERED_PARAM.test(name)) return null;
   let found: Node | null = null;
   const scan = (n: Node) => {
@@ -671,6 +675,40 @@ const numberedNode = (block: Node, name: string): Node | null => {
   };
   walk(block, scan);
   return found;
+};
+
+/** `it` written directly in this block, where that is what the block is given:
+ * the block has no parameters, and the method no local `it`. */
+const itNode = (block: Node): Node | null => {
+  if (
+    parametersOf(block) || (block.parent && parametersOf(block.parent))
+  ) return null;
+  let found: Node | null = null;
+  walk(block, (n) => {
+    if (found || (n !== block && (isBlockNode(n) || n.type === "lambda"))) {
+      return false;
+    }
+    // `it "works" do` is a call.
+    if (
+      n.type === "identifier" && n.text === "it" &&
+      n.parent?.childForFieldName("method")?.id !== n.id
+    ) found = n;
+  });
+  if (!found) return null;
+  let top: Node = block;
+  while (top.parent && !isBroadScope(top) && !top.type.endsWith("method")) {
+    top = top.parent;
+  }
+  let isLocal = (top.type.endsWith("method") && parametersOf(top)?.namedChildren
+    .some((p) =>
+      p && paramIdents(p).concat(p).some((id) => id.text === "it")
+    )) ??
+    false;
+  walk(top, (n) => {
+    if (isLocal || hidesInnerScope(top, n)) return false;
+    isLocal = !!localWrite(n, "it");
+  });
+  return isLocal ? null : found;
 };
 
 const lambdaBinds = (lambda: Node, name: string): boolean => {

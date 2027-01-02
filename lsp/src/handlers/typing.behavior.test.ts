@@ -785,3 +785,33 @@ describe("an `attr` reader", () => {
     }
   });
 });
+
+describe("`it`, the argument of a block without parameters", () => {
+  const typed = async (body: string) =>
+    (await given({ "app/main.rb": `def tick args\n  ${body}\nend\n` }))
+      .complete().has("times");
+
+  it("is what the block is given", async () => {
+    for (
+      const body of [
+        "[1].each { it.‸ }",
+        "[1].each do\n    it.‸\n  end",
+        "[[1]].each { it.each { it.‸ } }",
+        "[1].each_with_index { it.‸ }",
+        "[1].map { it + 1 }.first.‸",
+      ]
+    ) assertEquals(await typed(body), true, body);
+  });
+
+  it("not where it is something else", async () => {
+    for (
+      const body of [
+        "it.‸",
+        "[1].each { |x| it.‸ }",
+        "it = 's'\n  [1].each { it.‸ }",
+        "go { it.‸ }",
+        "['s'].each { it.‸ }",
+      ]
+    ) assertEquals(await typed(body), false, body);
+  });
+});
