@@ -210,6 +210,10 @@ Show every method the engine or the project can actually reach.
       in `def self.included(base)`. Hover, definition, completion and signature
       help agree. Two are not in the menu after a dot: a top-level `def`, and an
       addition to a receiver that does not type. `shipped`
+- [x] Operators are calls on their receiver: `v + w`, `v += w`, `-v`, `v[0]`,
+      `v[0] = 1` and `v != w` (`==`) hover and jump to the def in `v`'s class,
+      or to nothing. On a receiver that does not type, a binary or unary
+      operator lists every class's. `shipped`
 - [x] References. Locals and parameters stay inside the method. `name`, `name?`,
       `name!`, and `name=` stay apart. An operator method lists its definitions
       and the syntax that calls it, started from any of them, `+=` and `&:+`

@@ -20,7 +20,7 @@ import {
   engineConstant,
 } from "./engine-receiver.ts";
 import { onWord, uniquePlaces } from "./navigation.ts";
-import { reached } from "./reach.ts";
+import { reached, reachedByOperator } from "./reach.ts";
 
 /** The last two path segments of a document URI, for "defined in". Any
  * scheme: an `untitled:` or `git:` buffer has no file path to convert. */
@@ -252,7 +252,17 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
     );
   }
 
-  const word = resolver.wordAt(uri, pos);
+  // `v + w`, `-v` and `v[0]` are calls on `v`.
+  const operator = reachedByOperator(
+    ctx,
+    uri,
+    ws.fileTree(uri)?.rootNode.descendantForPosition({
+      row: at.line,
+      column: at.character,
+    }),
+  );
+  if (operator?.defs?.length === 0) return null;
+  const word = operator?.name ?? resolver.wordAt(uri, pos);
   if (!word) return null;
   const role = notCode(nodeAt, word, line.slice(0, pos.character));
   if (role === "text") return null;
@@ -327,7 +337,7 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
     ? nodeAt.parent
     : null;
   const recv = call?.childForFieldName("receiver") ?? null;
-  let defs: Def[] | null = null;
+  let defs: Def[] | null = operator?.defs ?? null;
   /** The method these copies are, when they are one, with its comment. */
   const one = (defs: Def[]) => {
     const names = [
@@ -360,6 +370,9 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
       return ruby && md(ruby);
     }
     const shown = defs && one(defs);
+    if (shown) return shown;
+  } else if (defs) {
+    const shown = one(defs);
     if (shown) return shown;
   } else defs = reached(ctx, uri, nodeAt, word);
 

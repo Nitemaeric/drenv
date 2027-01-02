@@ -363,3 +363,76 @@ describe("the block of `Struct.new do` and the like is a class body", () => {
     }
   });
 });
+
+describe("an operator is a call on its receiver", () => {
+  const HEAD = `class Other
+  def +(o); end
+  def [](i); end
+  def []=(i, v); end
+  def -@; end
+  def ==(o); end
+  def <<(o); end
+end
+class Vec
+  def +(o); end
+  def [](i); end
+  def []=(i, v); end
+  def -@; end
+  def ==(o); end
+  def <<(o); end
+  def go; BODY; end
+end
+class Plain; end
+v = Vec.new
+pl = Plain.new
+`;
+  const goes = async (code: string, body = "") => {
+    const s = await given(`${HEAD.replace("BODY", body)}${code}`);
+    return [
+      s.hover()?.match(/^\*\*(.*?)\*\*/)?.[1] ?? null,
+      s.definition().map((d) => d.replace(`${MAIN}:`, "")),
+    ];
+  };
+
+  it("of the class the receiver is", async () => {
+    for (
+      const [code, name, line] of [
+        ["v ‸+ v", "+", "10"],
+        ["(v) ‸+ 1", "+", "10"],
+        ["v ‸+= v", "+", "10"],
+        ["v‸[0]", "[]", "11"],
+        ["v‸[0] = 1", "[]=", "12"],
+        ["v‸[0], b = 1, 2", "[]=", "12"],
+        ["‸-v", "-@", "13"],
+        ["v ‸== v", "==", "14"],
+        ["v ‸!= v", "==", "14"],
+        ["v ‸<< 1", "<<", "15"],
+      ]
+    ) assertEquals(await goes(code), [`Vec#${name}`, [line]], code);
+    assertEquals(await goes("", "self ‸+ 1"), ["Vec#+", ["10"]]);
+    assertEquals(await goes("", "‸-self"), ["Vec#-@", ["13"]]);
+  });
+
+  it("answers nothing where that class has none", async () => {
+    for (
+      const code of [
+        "pl ‸+ v",
+        "pl‸[0]",
+        "‸-pl",
+        "pl ‸== v",
+        "1 ‸+ v",
+        "[]‸[0]",
+        "[] ‸<< v",
+        "‸-1",
+        "v ‸&& v",
+      ]
+    ) assertEquals(await goes(code), [null, []], code);
+  });
+
+  it("lists every class's on a receiver that does not type", async () => {
+    assertEquals(await goes("thing ‸+ v"), ["+", ["2", "10"]]);
+    assertEquals(await goes("‸-thing"), ["-@", ["5", "13"]]);
+    // `[` is next to the name before it, which is what is asked about.
+    assertEquals(await goes("thing‸[0]"), [null, []]);
+  });
+});

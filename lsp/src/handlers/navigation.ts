@@ -4,7 +4,7 @@ import type { Node } from "../ruby.ts";
 import type { Def, Loc, Pos, Range } from "../types.ts";
 import { constructors } from "./constructor.ts";
 import type { Ctx } from "./ctx.ts";
-import { reached } from "./reach.ts";
+import { NOT_METHODS, reached, reachedByOperator, UNARY } from "./reach.ts";
 
 /** Just past a word is still on it: the `x` of `{ x: 1 }`, not the `:`. */
 export const onWord = ({ ws, resolver }: Ctx, uri: string, at: Pos): Pos => {
@@ -19,6 +19,17 @@ export const onWord = ({ ws, resolver }: Ctx, uri: string, at: Pos): Pos => {
 
 export const definition = (ctx: Ctx, uri: string, at: Pos): Loc[] => {
   const { ws, resolver } = ctx;
+  const operator = reachedByOperator(
+    ctx,
+    uri,
+    ws.fileTree(uri)?.rootNode.descendantForPosition({
+      row: at.line,
+      column: at.character,
+    }),
+  );
+  if (operator) {
+    return places(operator.defs ?? ws.defs.get(operator.name) ?? []);
+  }
   const pos = onWord(ctx, uri, at);
   const word = resolver.wordAt(uri, pos);
   if (!word) return [];
@@ -66,8 +77,6 @@ export const definition = (ctx: Ctx, uri: string, at: Pos): Loc[] => {
       node.parent.childForFieldName("method")?.id === node.id
     ? node.parent
     : null;
-  const places = (defs: Def[]) =>
-    uniquePlaces(defs).map(({ uri, range }) => ({ uri, range }));
   // `Player.new` runs `Player#initialize`, as hover and signature help say.
   const made = call && constructors(ctx, uri, call);
   if (made?.length) return places(made);
@@ -83,6 +92,9 @@ export const definition = (ctx: Ctx, uri: string, at: Pos): Loc[] => {
       : found,
   );
 };
+
+const places = (defs: Def[]): Loc[] =>
+  uniquePlaces(defs).map(({ uri, range }) => ({ uri, range }));
 
 /** The defs less any at the place of an earlier one: `module_function :a`
  * makes a second method of the one `def a`. */
@@ -254,17 +266,6 @@ const afterColon = (symbol: Node): Range => {
 /** `~@` and `!@` are other spellings of `~` and `!`. */
 const operatorName = (written: string): string =>
   written === "~@" || written === "!@" ? written[0] : written;
-
-const UNARY: Record<string, string> = {
-  "-": "-@",
-  "+": "+@",
-  "!": "!",
-  "not": "!",
-  "~": "~",
-};
-
-// Control flow, not methods.
-const NOT_METHODS = new Set(["&&", "||", "and", "or"]);
 
 /** The method an operator under the cursor names. `-x` calls `-@`. */
 const operatorAtCursor = (

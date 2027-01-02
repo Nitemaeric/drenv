@@ -278,6 +278,74 @@ const reachedFromSelf = (
   return certain ? [] : null;
 };
 
+/** The methods unary operators call. */
+export const UNARY: Record<string, string> = {
+  "-": "-@",
+  "+": "+@",
+  "!": "!",
+  "not": "!",
+  "~": "~",
+};
+
+/** Control flow, not methods. */
+export const NOT_METHODS = new Set(["&&", "||", "and", "or"]);
+
+/** The call the operator token `node` makes: `v + w` calls `+` on `v`, `-v`
+ * calls `-@`, `v[0]` calls `[]` and `v[0] = 1` calls `[]=`. `names` is what Ruby
+ * tries in turn: `!=` is `==` where a class has none of its own. `tight`: the
+ * token is hard to tell from the word before it, or reads as an assignment, so
+ * only a method that is found counts. */
+const operatorCall = (
+  node: Node,
+): { recv: Node | null; names: string[]; tight: boolean } | null => {
+  const parent = node.parent;
+  if (!parent || node.isNamed) return null;
+  const op = node.text;
+  const field = (name: string) => parent.childForFieldName(name);
+  if (parent.type === "binary") {
+    if (field("operator")?.id !== node.id || NOT_METHODS.has(op)) return null;
+    const names = op === "!=" ? [op, "=="] : op === "!~" ? [op, "=~"] : [op];
+    return { recv: field("left"), names, tight: false };
+  }
+  if (parent.type === "unary") {
+    const recv = field("operand");
+    const name = Object.hasOwn(UNARY, op) ? UNARY[op] : null;
+    return name ? { recv, names: [name], tight: false } : null;
+  }
+  if (parent.type === "operator_assignment") {
+    const name = op.slice(0, -1);
+    return field("operator")?.id === node.id && !NOT_METHODS.has(name)
+      ? { recv: field("left"), names: [name], tight: true }
+      : null;
+  }
+  if (parent.type !== "element_reference" || !/^[[\]]$/.test(op)) return null;
+  const up = parent.parent;
+  const set = up?.type === "left_assignment_list" ||
+    (up?.type === "assignment" &&
+      up.childForFieldName("left")?.id === parent.id);
+  return { recv: field("object"), names: [set ? "[]=" : "[]"], tight: true };
+};
+
+/** The method the operator `node` names, and the defs it reaches as `reached`
+ * has them. Null when `node` is no operator, or `tight` and nothing is found. */
+export const reachedByOperator = (
+  ctx: Ctx,
+  uri: string,
+  node: Node | null | undefined,
+): { name: string; defs: Def[] | null } | null => {
+  const call = node && operatorCall(node);
+  if (!call?.recv) return null;
+  const on = unwrapParens(call.recv) ?? call.recv;
+  let defs: Def[] | null = null;
+  for (const name of call.names) {
+    defs = on.type === "self"
+      ? reachedFromSelf(ctx, on, name)
+      : reachedOn(ctx, uri, call.recv, name);
+    if (defs?.length) return { name, defs };
+  }
+  return call.tight ? null : { name: call.names[0], defs };
+};
+
 /** The defs the call of `word` whose method name is `node` reaches, on its
  * receiver (`reachedOn`) or on `self`. Null for a node that is no call. */
 export const reached = (
