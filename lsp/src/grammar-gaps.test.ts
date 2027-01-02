@@ -50,6 +50,21 @@ describe("`<<` before a name", () => {
     "foo { |list| list <<item }",
     "def m(list) list <<item; end",
     'x = "#{a<<b}"',
+    "a<<1",
+    "a<<1<<2",
+    "a<<1<<b<<'s'",
+    "a<<-1<<~2",
+    "a<<1.5<<B",
+    "a<<0x1f<<b",
+    "@list<<1<<2",
+    "p a<<1<<2, 3",
+    "a<<:sym<<1",
+    "a<<[1]<<2",
+    'a<<"#{b}"<<1',
+    "a<<''<<' x'",
+    "a[0]<<'s'<<1",
+    "%q(a)<<B",
+    "a = []; a <<1<<2",
   ];
   for (const code of shifts) {
     it(`appends in \`${code}\``, () => {
@@ -75,12 +90,26 @@ describe("`<<` before a name", () => {
       "x = [<<END, 1]",
       "other = 1; puts <<END",
       "def puts <<END",
+      "foo(<<END, <<END)\nhi",
+      "x = !<<END",
+      "x = b ?<<END : 1",
     ]
   ) {
     it(`starts a heredoc in \`${code}\``, () => {
       assertEquals(asGrammarReads(`${code}\nhi\nEND\n`), `${code}\nhi\nEND\n`);
     });
   }
+
+  it("tells appends and a heredoc on one line apart", () => {
+    const text = "p a<<1<<2, <<~END, b<<'s'\n  hi\nEND\n";
+    assertEquals(
+      asGrammarReads(text),
+      "p a>>1>>2, <<~END, b>>'s'\n  hi\nEND\n",
+    );
+    const tree = ruby.parseRepaired(text);
+    assertEquals(tree.rootNode.hasError, false);
+    tree.delete();
+  });
 
   it("keeps the append, its type and the methods below", () => {
     const ctx = open(

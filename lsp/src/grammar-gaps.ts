@@ -32,7 +32,7 @@ const isLocal = (before: string, name: string): boolean => {
  * space only when the word before it is a variable (`puts <<EOS`). */
 const isShift = (text: string, at: number): boolean => {
   const before = text.slice(Math.max(0, text.lastIndexOf("\n", at) + 1), at);
-  if (/[\p{L}\p{N}_?!"'`]$/u.test(before)) {
+  if (/(?:[\p{L}\p{N}_][?!]?|["'`)\]}])$/u.test(before)) {
     return !BEFORE_VALUE.test(before) && !PERCENT.test(before);
   }
   const code = before.trimEnd();
@@ -43,7 +43,7 @@ const isShift = (text: string, at: number): boolean => {
     isLocal(text.slice(Math.max(0, at - LOOK_BACK), at), name);
 };
 
-const HEREDOC_LIKE = /<<(?=[~-]?["'`]?[\p{L}_])/gu;
+const HEREDOC_LIKE = /<<(?=[~-]?["'`\p{L}\p{N}_])/gu;
 /** `def !=(o)` is read as an endless method named `!`, and `a.!=(b)` as an
  * assignment to `a.!`. */
 const NOT_EQUAL = /(\bdef[ \t]+|\.)!=/g;
