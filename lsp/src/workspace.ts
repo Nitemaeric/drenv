@@ -19,6 +19,7 @@ import {
 } from "./resolve.ts";
 import { type Node, type Repair, Ruby, type Tree } from "./ruby.ts";
 import type { Def, Pos } from "./types.ts";
+import { childrenOf } from "./walk.ts";
 import { parseSignature, parseTypeTag, tagsOf } from "./yard.ts";
 
 /** A single `textDocument/didChange` edit. A ranged edit patches the stored
@@ -400,8 +401,8 @@ export class Workspace {
       mode: Mode,
       cref: string[] = [],
     ) => {
-      for (const child of parent.namedChildren) {
-        next.push(() => visit(child!, container, owner, mode, cref));
+      for (const child of childrenOf(parent)) {
+        next.push(() => visit(child, container, owner, mode, cref));
       }
     };
 
