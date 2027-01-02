@@ -390,6 +390,10 @@ const ENGINE_CONSTANTS: Record<string, string> = {
   Grid: "args.grid",
 };
 
+/** After a class's name, what runs its code: its instances, itself for
+ * `def self.x`, itself for the class body. */
+const SIDES = ["#", ".", "::"];
+
 export type SelfKind = "instance" | "singleton" | "skip";
 
 /** Whether `self` at this node is the instance or the class. Mirrors the
@@ -3094,9 +3098,8 @@ export class Resolver implements ConstResolver {
   // assignment -> null. Nested class and module bodies are a different
   // object. With no enclosing class (a top-level `def tick`, or a class a
   // dangling dot collapsed into an ERROR node) the writes are read from the
-  // whole file, outside any class body.
-  // An ivar written only in an included module types the including class.
-  // A cvar written only on a superclass types the subclass.
+  // whole file, outside any class body. In a class they are those of all the
+  // code that runs on the same objects (`#sharing`).
   #typeIvar(uri: string, receiver: Node): TypeGuess | null {
     const cls = enclosingClass(receiver);
     if (!cls) {
@@ -3111,30 +3114,97 @@ export class Resolver implements ConstResolver {
         (at, on) => at === uri && !enclosingClass(on),
       );
     }
-    const ns = this.enclosingNamespace(receiver);
-    const visible = new Set(
-      receiver.type === "class_variable"
-        ? this.#classChain(ns)
-        : this.ancestors(ns),
-    );
+    const owner = this.#ownerOf(receiver);
+    const shared = this.#sharing(owner);
     return this.#agreeIvar(
       uri,
       receiver,
-      `class ${ns}`,
-      (_, on) => visible.has(this.#ownerOf(on)),
+      `in ${owner}`,
+      (_, on) => {
+        const at = this.#ownerOf(on);
+        return at.endsWith("?")
+          ? SIDES.some((side) => shared.has(at.slice(0, -1) + side))
+          : shared.has(at);
+      },
     );
   }
 
   #owners = new WeakMap<Node, string>();
 
-  /** The class around a variable of the index, whose nodes last. */
+  /** What `self` is where the variable, a node of the index, is: the class and
+   * a side of `SIDES`. `?` where the side is not known. All of a class's code
+   * shares its `@@x`. */
   #ownerOf(variable: Node): string {
     let owner = this.#owners.get(variable);
     if (owner === undefined) {
-      owner = this.enclosingNamespace(variable);
+      const side = variable.type === "class_variable" ? "instance" : sideAt(
+        variable,
+      );
+      owner = this.enclosingNamespace(variable) + (
+        variable.type === "class_variable"
+          ? "@@"
+          : side === "skip"
+          ? "?"
+          : side === "instance"
+          ? "#"
+          : enclosingMethod(variable)
+          ? "."
+          : "::"
+      );
       this.#owners.set(variable, owner);
     }
     return owner;
+  }
+
+  /** For each object there can be, the code that runs with it as `self`. */
+  #selves: Set<string>[] = [];
+  #shared = new Map<string, Set<string>>();
+  #selvesGeneration = -1;
+
+  /** The places whose `@x` can be the `@x` at `owner`: a method shares it with
+   * the methods of the superclass, the subclasses and the modules mixed in to
+   * either. An instance and its class are two objects, and so are a class and
+   * its subclass. */
+  #sharing(owner: string): Set<string> {
+    if (this.#selvesGeneration !== this.#ws.generation) {
+      this.#selvesGeneration = this.#ws.generation;
+      this.#shared.clear();
+      this.#selves = [];
+      this.#ensureMethodIndex();
+      const memo = new Map<string, string[]>();
+      for (const [ns, def] of this.namespaceIndex()) {
+        const chain = this.#classChain(ns);
+        const itself = this.#singletonAncestors(ns).map((a) =>
+          a.ns + (a.singleton ? "." : "#")
+        );
+        // `module_function :go` copies `go` to the module.
+        if (
+          def.kind === "module" &&
+          this.#methodsByContainer.get(ns)?.some((m, _, all) =>
+            m.singleton &&
+            all.some((o) => !o.singleton && o.range === m.range)
+          )
+        ) itself.push(`${ns}#`);
+        this.#selves.push(
+          new Set(this.#ancestors(ns, memo, new Set()).map((a) => `${a}#`)),
+          new Set([...itself, `${ns}::`]),
+          new Set(chain.map((a) => `${a}@@`)),
+        );
+      }
+    }
+    let shared = this.#shared.get(owner);
+    if (!shared) {
+      const ns = owner.replace(/(#|\.|::|@@|\?)$/, "");
+      const at = owner.endsWith("?") ? SIDES.map((side) => ns + side) : [owner];
+      shared = new Set(at);
+      for (const self of this.#selves) {
+        if (at.some((a) => self.has(a))) {
+          for (const a of self) shared.add(a);
+        }
+      }
+      this.#shared.set(owner, shared);
+    }
+    return shared;
   }
 
   /** The class of the variable, from the writes that `isSame` says are to it.

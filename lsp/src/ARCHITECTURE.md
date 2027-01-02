@@ -875,8 +875,10 @@ sameMethodLiteral(method: Node, name: string): Node | null;
    `source: "literal"`.
 2. **local ← `Klass.new`** — RHS `Klass.new(...)`, `Klass` resolving via
    `resolveConstName` to a workspace class. `source: "new"`.
-3. **`@ivar` ← literal|`Klass.new`** — scan the enclosing class body for
-   `@ivar = …` assignments; a single consistent type wins. `source: "ivar"`.
+3. **`@ivar` ← literal|`Klass.new`** — every `@ivar = …` in code that runs on
+   the same objects (`#sharing`) must agree: the class, its superclasses, its
+   subclasses and their mixins. An instance and its class are two objects, and
+   so are a class and its subclass. `source: "ivar"`.
 4. **`recv.meth` return-dispatch** — the receiver is itself a call `recv.meth`
    where `meth` resolves **uniquely** in the workspace (one Def by name, or one
    after `methodsOf` on an already-known `recv` type) and that Def's doc has

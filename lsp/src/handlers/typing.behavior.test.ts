@@ -337,3 +337,87 @@ describe("the cost of locals that depend on each other", () => {
     });
   }
 });
+
+describe("an instance variable belongs to one object", () => {
+  /** What the menu after the dot is for. */
+  const typeAt = async (main: string) => {
+    const menu = (await given({ "app/main.rb": main })).complete();
+    return Object.entries({ String: "upcase", Numeric: "times", Foo: "foo" })
+      .filter(([, label]) => menu.has(label)).map(([cls]) => cls).join() ||
+      null;
+  };
+  const all = async (cases: [string, string | null][]) => {
+    for (const [main, cls] of cases) {
+      assertEquals(await typeAt(main), cls, main);
+    }
+  };
+  const G = (body: string) =>
+    `class G\n  ${body.replaceAll("\n", "\n  ")}\nend\n`;
+
+  it("the class and its instances do not share it", () =>
+    all([
+      [G("@x = 's'\ndef go; @x.‸; end"), null],
+      [G("def self.setup; @x = 's'; end\ndef go; @x.‸; end"), null],
+      [
+        G("class << self\n  def up; @x = 's'; end\nend\ndef go; @x.‸; end"),
+        null,
+      ],
+      [
+        G("@x = 's'\ndef initialize; @x = 1; end\ndef go; @x.‸; end"),
+        "Numeric",
+      ],
+      [
+        G("@x = 's'\ndef initialize; @x = 1; end\ndef self.go; @x.‸; end"),
+        "String",
+      ],
+      [G("@x = 's'\nclass << self\n  def go; @x.‸; end\nend"), "String"],
+      // `define_method` runs its block on an instance.
+      [
+        G("def initialize; @x = 1; end\ndefine_method(:go) { @x.‸ }"),
+        "Numeric",
+      ],
+      // Each class has its own.
+      [`${G("@x = 's'")}class H < G\n  def self.go; @x.‸; end\nend\n`, null],
+    ]));
+
+  it("a module that is its own `self` does", () =>
+    all([
+      [
+        "module M\n  extend self\n  @x = 's'\n  def go; @x.‸; end\nend\n",
+        "String",
+      ],
+      [
+        "module M\n  @x = 's'\n  def go; @x.‸; end\n  module_function :go\nend\n",
+        "String",
+      ],
+      [
+        "module M\n  def go; @x.‸; end\nend\nclass G\n  extend M\n  @x = 's'\nend\n",
+        "String",
+      ],
+    ]));
+
+  it("a subclass writes its parent's", () =>
+    all([
+      [
+        `${
+          G("def initialize; @x = 1; end\ndef go; @x.‸; end")
+        }class H < G\n  def initialize; @x = 's'; end\nend\n`,
+        null,
+      ],
+      [
+        `${
+          G("def go; @x.‸; end")
+        }class H < G\n  def initialize; @x = 's'; end\nend\n`,
+        "String",
+      ],
+      [
+        "module M\n  def go; @x.‸; end\nend\nclass G\n  include M\n  def initialize; @x = 's'; end\nend\n",
+        "String",
+      ],
+      // Another subclass's is another object's.
+      [
+        `class G; end\nclass H < G\n  def initialize; @x = 1; end\nend\nclass I < G\n  def initialize; @x = 's'; end\n  def go; @x.‸; end\nend\n`,
+        "String",
+      ],
+    ]));
+});
