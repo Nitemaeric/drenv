@@ -1,4 +1,4 @@
-import { nodeRange } from "../analyze.ts";
+import { literalName, nodeRange } from "../analyze.ts";
 import { constantPath, unwrapParens } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Def } from "../types.ts";
@@ -56,21 +56,6 @@ const HINT =
 // `attr_reader :x, :y`, the common line: it adds those names only.
 const PLAIN_ATTR =
   /^\s*attr(?:_reader|_writer|_accessor)?[ (]+:\w+(?:\s*,\s*:\w+)*\)?\s*$/;
-
-/** The name a symbol, a string or an `alias` operand gives, when written out. */
-const literalName = (node: Node | null | undefined): string | null => {
-  if (!node) return null;
-  if (node.type === "simple_symbol") return node.text.slice(1);
-  if (node.type === "string" || node.type === "delimited_symbol") {
-    const [only, ...rest] = node.namedChildren;
-    return only?.type === "string_content" && rest.length === 0
-      ? only.text
-      : null;
-  }
-  return ["identifier", "constant", "operator", "setter"].includes(node.type)
-    ? node.text
-    : null;
-};
 
 const methodName = (call: Node | null | undefined): string =>
   call?.type === "call" ? call.childForFieldName("method")?.text ?? "" : "";

@@ -10,7 +10,7 @@ import {
 } from "@std/path";
 
 import { readLock } from "../../utils/lockfile.ts";
-import { nodeRange, writtenParams } from "./analyze.ts";
+import { literalName, nodeRange, writtenParams } from "./analyze.ts";
 import {
   constantPath,
   joinSpaced,
@@ -169,6 +169,9 @@ export class Workspace {
   /** Superclass text and its cref as written on that class def, not a copy
    * from a reopen. */
   #declaredSuper = new WeakMap<Def, { name: string; cref: string[] }>();
+  /** Constants written as a path in a namespace body (`Config::MAX = 1`), with
+   * the path before the name and the bodies around it. See `#placePaths`. */
+  #paths = new Map<Def, { scope: string; cref: string[] }>();
   /** Uris `scan` indexed. A later scan drops one that was deleted or skipped. */
   #scanned = new Set<string>();
   /** Uris whose last text the parser threw on, with the error. */
@@ -309,6 +312,86 @@ export class Workspace {
       });
     };
 
+    /** `class K` / `def K.x` in the body of `K`, and a path at top level, name
+     * that class for certain. Elsewhere the lookup needs the whole index. */
+    const namedClass = (
+      object: Node | null,
+      container: string,
+      mode: Mode,
+    ): string | null => {
+      const path = mode === "instance" ? constantPath(object) : null;
+      if (!path) return null;
+      const { absolute, written } = splitAbsolute(path);
+      if (absolute || !container) return written;
+      return `::${container}`.endsWith(`::${written}`) ? container : null;
+    };
+
+    // `alias b a`, `alias_method :b, :a` and `define_method(:b) { |x| … }`
+    // name a method outright. An alias of a method that is not above it in
+    // this file takes `...`: its parameters are not known here.
+    const namedMethod = (node: Node, container: string, mode: Mode) => {
+      if (mode !== "instance" && mode !== "singleton") return;
+      let name: Node | null | undefined;
+      let from: Node | null | undefined;
+      if (node.type === "alias") {
+        name = node.childForFieldName("name");
+        from = node.childForFieldName("alias");
+      } else {
+        const recv = unwrapParens(node.childForFieldName("receiver"));
+        const method = node.childForFieldName("method")?.text;
+        if (!container || (recv && recv.type !== "self")) return;
+        if (method !== "alias_method" && method !== "define_method") return;
+        const args = node.childForFieldName("arguments")?.namedChildren ?? [];
+        name = args[0]?.type === "identifier" ? null : args[0];
+        if (method === "alias_method") from = args[1];
+      }
+      const written = literalName(name);
+      if (!name || !written) return;
+      const singleton = mode === "singleton";
+      const source = this.defs.get(literalName(from) ?? "")?.findLast((d) =>
+        d.uri === uri && d.kind === "method" && !!d.singleton === singleton &&
+        (d.container ?? "") === container
+      );
+      const block = from ? null : node.childForFieldName("block");
+      const doc = docAbove(node.startPosition.row) ?? source?.doc;
+      const tags = tagsOf(doc);
+      addDef(written, {
+        uri,
+        range: nodeRange(name),
+        kind: "method",
+        name: written,
+        container: container || undefined,
+        doc,
+        rubyParams: source
+          ? source.rubyParams
+          : block
+          ? writtenParams(block)
+          : [{ name: "...", label: "..." }],
+        ...(tags ? { tags } : {}),
+        ...(singleton ? { singleton: true } : {}),
+      });
+    };
+
+    /** The members of `Struct.new(:x, :y)`: readers and writers. */
+    const structMembers = (args: (Node | null)[], container: string) => {
+      for (const arg of args) {
+        if (arg?.type !== "simple_symbol") continue;
+        const member = arg.text.slice(1);
+        for (const name of [member, `${member}=`]) {
+          addDef(name, {
+            uri,
+            range: nodeRange(arg),
+            kind: "method",
+            name,
+            container,
+            ...(name.endsWith("=")
+              ? { rubyParams: [{ name: member, label: member }] }
+              : {}),
+          });
+        }
+      }
+    };
+
     // `Point = Struct.new(:x, :y) do ... end` and `Klass = Class.new(Base) do
     // ... end` make a class: a `def` in the block is its instance method, and
     // `self` there is the class. Constants in the block stay in the outer
@@ -338,22 +421,7 @@ export class Workspace {
           def.superclassCref = def.cref = cref;
         }
       } else {
-        for (const arg of args) {
-          if (arg?.type !== "simple_symbol") continue;
-          const member = arg.text.slice(1);
-          for (const name of [member, `${member}=`]) {
-            addDef(name, {
-              uri,
-              range: nodeRange(arg),
-              kind: "method",
-              name,
-              container: qualified,
-              ...(name.endsWith("=")
-                ? { rubyParams: [{ name: member, label: member }] }
-                : {}),
-            });
-          }
-        }
+        structMembers(args, qualified);
       }
       const block = call.childForFieldName("block");
       if (!block) return;
@@ -442,6 +510,22 @@ export class Workspace {
           cref,
         };
         addDef(at < 0 ? inner : inner.slice(at + 2), def);
+        // `class P < Struct.new(:x)`: the unnamed parent's members.
+        const parent = superclass ? null : unwrapParens(
+          node.childForFieldName("superclass")?.namedChild(0) ?? null,
+        );
+        if (
+          parent?.type === "call" &&
+          parent.childForFieldName("method")?.text === "new" &&
+          /^(::)?Struct$/.test(
+            constantPath(parent.childForFieldName("receiver")) ?? "",
+          )
+        ) {
+          structMembers(
+            parent.childForFieldName("arguments")?.namedChildren ?? [],
+            inner,
+          );
+        }
         for (let i = 0; i < node.namedChildCount; i++) {
           visit(node.namedChild(i)!, inner, def, "instance", [inner, ...cref]);
         }
@@ -449,12 +533,19 @@ export class Workspace {
       }
 
       if (node.type === "singleton_class") {
-        const next: Mode = singletonValue(node)?.type === "self" &&
-            mode === "instance"
-          ? "singleton"
-          : "skip";
+        const value = singletonValue(node);
+        const own = value?.type === "self" && mode === "instance"
+          ? container
+          : namedClass(value, container, mode);
+        const next: Mode = own === null ? "skip" : "singleton";
         for (let i = 0; i < node.namedChildCount; i++) {
-          visit(node.namedChild(i)!, container, owner, next, cref);
+          visit(
+            node.namedChild(i)!,
+            own ?? container,
+            own === container ? owner : undefined,
+            next,
+            cref,
+          );
         }
         return;
       }
@@ -478,16 +569,20 @@ export class Workspace {
       }
 
       // `def self.x` is a class method only in the class body. Inside
-      // `class << self`, `self` is the eigenclass. A non-`self` receiver
-      // is not this namespace. Inside a method, `def self` is that object's
-      // singleton method, not the enclosing class's.
-      if (
-        node.type === "singleton_method" &&
-        unwrapParens(node.childForFieldName("object"))?.type === "self" &&
-        mode === "instance"
-      ) {
+      // `class << self`, `self` is the eigenclass. Inside a method, `def self`
+      // is that object's singleton method, not the enclosing class's. `def K.x`
+      // is `K`'s where that is certain (`namedClass`).
+      if (node.type === "singleton_method" && mode === "instance") {
         const name = node.childForFieldName("name");
-        if (name) addMethod(node, name, container, true);
+        const object = unwrapParens(node.childForFieldName("object"));
+        const own = object?.type === "self"
+          ? container
+          : namedClass(object, container, mode);
+        if (name && own !== null) addMethod(node, name, own, true);
+      }
+
+      if (node.type === "alias" || node.type === "call") {
+        namedMethod(node, container, mode);
       }
 
       // `include M` / `extend M` / `prepend M` recorded on the enclosing
@@ -559,8 +654,10 @@ export class Workspace {
       // `attr` is `attr_accessor`, not Ruby's reader. Writers are `name=`,
       // matching `@!attribute [w]`.
       if (
-        node.type === "call" && !node.childForFieldName("receiver") &&
-        mode !== "skip" &&
+        node.type === "call" && mode !== "skip" && mode !== "body" &&
+        /^$|^self$/.test(
+          unwrapParens(node.childForFieldName("receiver"))?.text ?? "",
+        ) &&
         ATTRS.has(node.childForFieldName("method")?.text ?? "")
       ) {
         const which = node.childForFieldName("method")!.text;
@@ -571,7 +668,6 @@ export class Workspace {
         for (let i = 0; i < (argsNode?.namedChildCount ?? 0); i++) {
           args.push(argsNode!.namedChild(i)!);
         }
-        const symbols = args.filter((arg) => arg.type === "simple_symbol");
         const addAttr = (methodName: string, arg: Node) => {
           addDef(methodName, {
             uri,
@@ -592,8 +688,9 @@ export class Workspace {
               : {}),
           });
         };
-        for (const arg of symbols) {
-          const attrName = arg.text.slice(1);
+        for (const arg of args) {
+          const attrName = arg.type === "identifier" ? null : literalName(arg);
+          if (!attrName) continue;
           const reader = which !== "attr_writer";
           const writer = which !== "attr_reader";
           if (reader) addAttr(attrName, arg);
@@ -632,6 +729,9 @@ export class Workspace {
             container: owner || undefined,
             doc: docAbove(node.startPosition.row),
           };
+          if (scope && !absolute && cref.length > 0) {
+            this.#paths.set(def, { scope, cref });
+          }
           addDef(nameNode!.text, def);
           if (node.type === "assignment" && targets.length === 1) {
             const qualified = [owner, nameNode!.text].filter(Boolean)
@@ -659,6 +759,7 @@ export class Workspace {
     };
     visit(tree.rootNode, "", undefined, "instance");
     this.#indexDirectives(uri, lines, tree, addDef);
+    this.#placePaths();
     return tree;
   }
 
@@ -824,6 +925,29 @@ export class Workspace {
       } else this.defs.delete(name);
     }
     this.#typeTags.delete(uri);
+    for (const def of this.#paths.keys()) {
+      if (def.uri === uri) this.#paths.delete(def);
+    }
+    this.#placePaths();
+  }
+
+  /** `Config::MAX = 1` in `module Game` is in `Game::Config` when there is one,
+   * else in `::Config`. Any file may define or drop either. */
+  #placePaths(): void {
+    const exists = (qualified: string) => {
+      const at = qualified.lastIndexOf("::");
+      const container = at < 0 ? "" : qualified.slice(0, at);
+      return this.defs.get(at < 0 ? qualified : qualified.slice(at + 2))
+        ?.some((d) =>
+          d.kind && d.kind !== "method" && (d.container ?? "") === container
+        );
+    };
+    for (const [def, { scope, cref }] of this.#paths) {
+      const first = scope.split("::")[0];
+      const body = cref.find((c) => exists(`${c}::${first}`)) ??
+        (exists(first) ? "" : cref[0]);
+      def.container = body ? `${body}::${scope}` : scope;
+    }
   }
 
   /** The first class def is what lookup reads. Give it the earliest written

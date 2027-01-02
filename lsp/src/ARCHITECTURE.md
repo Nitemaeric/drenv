@@ -294,10 +294,13 @@ export class Workspace {
    * (`module Game::Tools` is `Tools` in `Game`, like the nested form),
    * value constants (`MAX = 3`, `A, B = …`, `X ||= …` in a namespace body or
    * at top level; kind `constant`, resolved like a class by `resolveConst`),
-   * attr_reader/writer/accessor symbol defs, superclass capture, `include`/
+   * attr_reader/writer/accessor defs, `alias`, `alias_method` and
+   * `define_method` with a literal name, `def K.x` and `class << K` in the
+   * body of `K` or at top level, superclass capture, `include`/
    * `extend`/`prepend` module-name capture on the enclosing namespace,
    * `X = Struct.new(:a) do … end` / `X = Class.new(Base) do … end` as class
    * bodies of the constant `X` (Struct members become readers and writers,
+   * those of `class X < Struct.new(:a)` too,
    * `Base` its superclass), line-walk docAbove
    * (comments are NOT reliable tree siblings). If the parser throws, the text
    * is still stored, the tree is that of a blank text of the same lines, the
