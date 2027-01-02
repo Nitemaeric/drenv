@@ -760,3 +760,56 @@ Deno.test("a watch event for a file that is already gone does not stall", async 
     assert(took < 3000, `the next reply took ${took.toFixed(0)} ms`);
   });
 });
+
+Deno.test("indexes every workspace folder, and follows the list", async () => {
+  const MAIN = "Alpha\nBeta\nGamma\n";
+  const root = await Deno.realPath(
+    await Deno.makeTempDir({ prefix: "drenv-lsp-folders-" }),
+  );
+  try {
+    const files = {
+      "one/mygame/app/main.rb": MAIN,
+      "one/mygame/app/alpha.rb": "class Alpha\nend\n",
+      "two/mygame/app/beta.rb": "class Beta\nend\n",
+      "three/mygame/app/gamma.rb": "class Gamma\nend\n",
+    };
+    for (const [path, text] of Object.entries(files)) {
+      await ensureDir(dirname(join(root, path)));
+      await Deno.writeTextFile(join(root, path), text);
+    }
+    const folder = (name: string) => ({
+      uri: toFileUrl(join(root, name)).href,
+      name,
+    });
+    const editor = new Editor(root);
+    const init = await editor.request("initialize", {
+      processId: null,
+      rootUri: null,
+      workspaceFolders: [folder("one"), folder("two")],
+      capabilities: {},
+    });
+    assertEquals(init.capabilities.workspace.workspaceFolders, {
+      supported: true,
+      changeNotifications: true,
+    });
+    await editor.notify("initialized", {});
+    const main = toFileUrl(join(root, "one/mygame/app/main.rb")).href;
+    await editor.open(main, MAIN);
+    const found = async () => {
+      const out = [];
+      for (const line of [0, 1, 2]) {
+        const at = { line, character: 2 };
+        out.push((await editor.at("definition", main, at)).length);
+      }
+      return out;
+    };
+    assertEquals(await found(), [1, 1, 0]);
+    await editor.notify("workspace/didChangeWorkspaceFolders", {
+      event: { added: [folder("three")], removed: [folder("two")] },
+    });
+    assertEquals(await found(), [1, 0, 1]);
+    await editor.close();
+  } finally {
+    await Deno.remove(root, { recursive: true }).catch(() => {});
+  }
+});

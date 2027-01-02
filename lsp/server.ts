@@ -101,6 +101,29 @@ const readWatchedFile = async (path: string): Promise<string> => {
   }
 };
 
+/** The directory a `file:` uri names, or null: other schemes have none. */
+const folderPath = (uri: string): string | null => {
+  try {
+    return resolve(fromFileUrl(uri));
+  } catch {
+    return null;
+  }
+};
+
+const folderPaths = (folders: { uri: string }[]): string[] =>
+  folders.flatMap((f) => folderPath(f.uri) ?? []);
+
+/** The directories the editor has open. `workspaceFolders` wins over the
+ * deprecated `rootUri` and `rootPath`. */
+// deno-lint-ignore no-explicit-any
+const openedFolders = (params: any): string[] => {
+  if (params.workspaceFolders?.length) {
+    return folderPaths(params.workspaceFolders);
+  }
+  if (params.rootUri) return folderPaths([{ uri: params.rootUri }]);
+  return [resolve(params.rootPath ?? Deno.cwd())];
+};
+
 export default async function lsp() {
   const ruby = await Ruby.init();
   const conn = new Connection(Deno.stdout);
@@ -109,6 +132,7 @@ export default async function lsp() {
   let dormant = false;
   let initialized = false;
   let shutdownReceived = false;
+  let folders: string[] = [];
   let roots: string[] = [];
   let indexedRoots = new Set<string>();
 
@@ -123,7 +147,10 @@ export default async function lsp() {
   // that file on disk. Replies about an open document use the spelling the
   // client opened it with.
   let aliases: RootAlias[] = [];
-  const toKey = (uri: string) => workspaceUri(uri, aliases);
+  // An open document keeps its key if the folders change under it.
+  const openKeys = new Map<string, string>();
+  const toKey = (uri: string) =>
+    openKeys.get(uri) ?? workspaceUri(uri, aliases);
   const clientUris = new Map<string, string>();
   const toClient = (uri: string) => clientUris.get(uri) ?? uri;
   const locsToClient = (locs: { uri: string }[]) =>
@@ -175,13 +202,30 @@ export default async function lsp() {
       diagnostics: manifestDiagnostics(tomlDocs.get(uri) ?? ""),
     });
 
+  /** The project directories in `folders`, and what follows from them. */
+  const locateProjects = async () => {
+    const found = await Promise.all(folders.map(detectProjectDirs));
+    roots = [...new Set(found.flat())];
+    indexedRoots = new Set([...folders, ...roots].map((p) => resolve(p)));
+    aliases = rootAliases(indexedRoots);
+  };
+
+  /** Re-reads the workspace from disk. Open buffers keep their own text. */
+  const rescan = async () => {
+    if (!ctx) return;
+    const overlays = new Map<string, string>();
+    for (const u of openUris) {
+      const t = ctx.ws.fileText(u);
+      if (t !== undefined) overlays.set(u, t);
+    }
+    await ctx.ws.scan(roots, indexedRoots);
+    for (const [u, t] of overlays) ctx.ws.indexFile(u, t);
+  };
+
   const initialize = async (id: number | string, params: any) => {
     initialized = true;
-    const root = params.rootUri
-      ? fromFileUrl(params.rootUri)
-      : params.rootPath ?? Deno.cwd();
-
-    roots = await detectProjectDirs(root);
+    folders = openedFolders(params);
+    await locateProjects();
     if (roots.length === 0) {
       dormant = true;
       await conn.respond(id, {
@@ -195,12 +239,13 @@ export default async function lsp() {
     // An engine unpacked in the workspace (docs/oss beside mygame/) wins over
     // drenv-managed versions: it's the version the project actually runs, and
     // works even when drenv manages no copy of it.
-    const wsEngine = await detectWorkspaceEngine(root, roots);
+    let wsEngine: string | null = null;
+    for (const folder of folders) {
+      wsEngine ??= await detectWorkspaceEngine(folder, roots);
+    }
     const engine = wsEngine
       ? await EngineIndex.build(ruby, { rootDir: wsEngine })
       : await EngineIndex.build(ruby);
-    indexedRoots = new Set([root, ...roots].map((p) => resolve(p)));
-    aliases = rootAliases(indexedRoots);
     await ws.scan(roots, indexedRoots);
 
     const resolver = new Resolver(ws);
@@ -214,6 +259,9 @@ export default async function lsp() {
       hoverProvider: true,
       definitionProvider: true,
       referencesProvider: true,
+      workspace: {
+        workspaceFolders: { supported: true, changeNotifications: true },
+      },
     };
     // Our internals are UTF-16 already; only advertise it when the client asks.
     if (Array.isArray(params.capabilities?.general?.positionEncodings)) {
@@ -247,7 +295,7 @@ export default async function lsp() {
 
   const didChangeWatchedFiles = async (params: any) => {
     if (!ctx) return;
-    let rescan = false;
+    let stale = false;
     for (const ev of params?.changes ?? []) {
       const uri = toKey(ev.uri);
       const type: number = ev.type; // 1 Created, 2 Changed, 3 Deleted
@@ -280,12 +328,12 @@ export default async function lsp() {
           }
         }
       } else if (uri.endsWith("drenv.lock")) {
-        rescan = true;
+        stale = true;
       } else if (isManifest(uri)) {
         // A manifest change may alter the dependency graph (re-scan), and — for
         // a drenv.toml with no open buffer — refreshes its manifest diagnostics
         // from disk. Open buffers keep their overlay and refresh via didChange.
-        rescan = true;
+        stale = true;
         if (!tomlDocs.has(uri)) {
           const diagnostics = await Deno.readTextFile(fromFileUrl(uri))
             .then((t) => manifestDiagnostics(t))
@@ -298,17 +346,31 @@ export default async function lsp() {
       }
     }
 
-    if (rescan) {
-      // scan() re-reads from disk, so snapshot and re-apply open overlays.
-      const overlays = new Map<string, string>();
-      for (const u of openUris) {
-        const t = ctx.ws.fileText(u);
-        if (t !== undefined) overlays.set(u, t);
-      }
-      await ctx.ws.scan(roots, indexedRoots);
-      for (const [u, t] of overlays) ctx.ws.indexFile(u, t);
-    }
+    if (stale) await rescan();
 
+    for (const u of openUris) await publishDiagnostics(u);
+  };
+
+  // The engine stays the one chosen at `initialize`.
+  // deno-lint-ignore no-explicit-any
+  const didChangeWorkspaceFolders = async (params: any) => {
+    if (!ctx) return;
+    const removed = new Set(folderPaths(params.event.removed));
+    folders = [
+      ...new Set([
+        ...folders.filter((f) => !removed.has(f)),
+        ...folderPaths(params.event.added),
+      ]),
+    ];
+    await locateProjects();
+    await rescan();
+    // A scan drops what is gone from disk, not what is no longer open here.
+    for (const u of [...ctx.ws.fileUris()]) {
+      if (openUris.has(u)) continue;
+      if (!await ctx.ws.wouldScan(u, roots, indexedRoots)) {
+        ctx.ws.removeFile(u);
+      }
+    }
     for (const u of openUris) await publishDiagnostics(u);
   };
 
@@ -391,6 +453,7 @@ export default async function lsp() {
       case "textDocument/didOpen": {
         const uri = params.textDocument.uri;
         clientUris.set(uri, sentUri);
+        openKeys.set(sentUri, uri);
         if (isToml(uri)) {
           if (isManifest(uri)) {
             tomlDocs.set(uri, params.textDocument.text);
@@ -443,6 +506,7 @@ export default async function lsp() {
 
       case "textDocument/didClose": {
         const uri = params.textDocument.uri;
+        openKeys.delete(sentUri!);
         if (isToml(uri)) {
           if (tomlDocs.delete(uri)) {
             await conn.notify("textDocument/publishDiagnostics", {
@@ -472,6 +536,9 @@ export default async function lsp() {
 
       case "workspace/didChangeWatchedFiles":
         return didChangeWatchedFiles(params);
+
+      case "workspace/didChangeWorkspaceFolders":
+        return didChangeWorkspaceFolders(params);
 
       case "textDocument/completion": {
         const uri = params.textDocument.uri;
