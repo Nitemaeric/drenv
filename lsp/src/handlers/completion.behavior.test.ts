@@ -1830,3 +1830,96 @@ describe("completion in code that does not parse yet", () => {
     assertEquals(s.complete().top(1), ["hp"]);
   });
 });
+
+describe("where a new name is being given", () => {
+  const PROJECT = `class Door
+  def open_it; end
+end
+def turn; end
+SIZE = 3
+`;
+  /** The menu in a project with a class, a method and a constant. */
+  const menuAt = async (code: string) =>
+    (await given({ "app/main.rb": `${PROJECT}${code}\n` })).complete();
+
+  it("no name there is can go", async () => {
+    for (
+      const code of [
+        "def t‸\nend",
+        "def go(a, ‸)\nend",
+        "def go(a = 1, t‸)\nend",
+        "def go(\n  a,\n  t‸\n)\nend",
+        "def go a, t‸\nend",
+        "def size=(t‸)\nend",
+        "[1].each { |‸| }",
+        "[1].each { |a, t‸| }",
+        "[1].each do |t‸|\nend",
+        "f = ->(t‸) { }",
+        "for t‸ in [1]\nend",
+        "x = :t‸",
+        "go(a, :‸)",
+        "[1].map(&:t‸)",
+      ]
+    ) assertEquals((await menuAt(code)).labels, [], code);
+  });
+
+  it("but a value can", async () => {
+    for (
+      const code of [
+        "def go(a = ‸)\nend",
+        "def go(a: ‸)\nend",
+        "def go(a = [1, ‸])\nend",
+        "def go() ‸ end",
+        "def go; ‸; end",
+        "def go(a)\n  ‸\nend",
+        "def go(a) = ‸",
+        "def go a\n  ‸\nend",
+        "[1].each { |a| ‸ }",
+        "f = ->(a) { ‸ }",
+        "f = -> { ‸ }",
+        "for a in ‸\nend",
+        "x = true ? 1 :‸",
+        "x = true ? 1 : ‸",
+        "go(a: ‸)",
+      ]
+    ) {
+      const menu = await menuAt(code);
+      assertEquals([menu.has("Door"), menu.has("turn")], [true, true], code);
+    }
+  });
+
+  it("a class after `class` and `<`, and a method in `send(:x)`", async () => {
+    for (
+      const code of ["class ‸\nend", "class Boss < ‸\nend", "module D‸\nend"]
+    ) {
+      const menu = await menuAt(code);
+      assertEquals(
+        ["Door", "turn", "puts", "if"].filter((l) => menu.has(l)),
+        ["Door"],
+        code,
+      );
+    }
+    for (const code of ["send(:‸)", "method :t‸", "respond_to?(:‸)"]) {
+      const menu = await menuAt(code);
+      assertEquals([menu.has("turn"), menu.has("Door")], [true, false], code);
+    }
+  });
+
+  it("`$` lists the globals", async () => {
+    const menu = await menuAt("$score = 1\n$‸");
+    assertEquals(menu.has("$score"), true);
+    assertEquals(menu.item("$gtk")?.detail, "args.gtk");
+    assertEquals(menu.has("turn"), false);
+    assertEquals(
+      menu.item("$score")?.textEdit?.range.start.character,
+      0,
+      "the `$` is replaced too",
+    );
+    assertEquals((await menuAt("$sc‸")).has("$sc"), false);
+  });
+
+  it("a local is offered from where it is written on", async () => {
+    const menu = await menuAt("def go\n  a_one = 1\n  a_‸\n  a_two = 2\nend");
+    assertEquals([menu.has("a_one"), menu.has("a_two")], [true, false]);
+  });
+});

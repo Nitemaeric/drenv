@@ -4,11 +4,12 @@ import {
   enclosingMethod,
   HASH_METHODS,
   hashLiteralKeys,
+  isBlockNode,
   literalCoreClass,
   selfKind,
   unwrapParens,
 } from "../resolve.ts";
-import { attrGtkMethods } from "../chain.ts";
+import { attrGtkMethods, GLOBALS } from "../chain.ts";
 import type { Node, Tree } from "../ruby.ts";
 import type { Def, Pos } from "../types.ts";
 import type { Ctx } from "./ctx.ts";
@@ -84,6 +85,28 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     return resolver.variablesInScope(uri, pos, kind).map((name) => ({
       label: name,
       kind: 6, // Variable
+      filterText: name,
+      textEdit: {
+        range: { start: { line: pos.line, character: start }, end: pos },
+        newText: name,
+      },
+    }));
+  }
+
+  // `$gt`: the globals. The edit takes the `$` along, as for `@`.
+  const global = prefix.match(/\$\w*$/);
+  if (global) {
+    const start = pos.character - global[0].length;
+    const names = new Set([
+      ...resolver.globalsInProject(uri, pos),
+      ...(engine.api.size > 0 ? Object.keys(GLOBALS) : []),
+    ]);
+    return [...names].map((name) => ({
+      label: name,
+      kind: 6, // Variable
+      ...(GLOBALS[name] && engine.api.size > 0
+        ? { detail: GLOBALS[name] }
+        : {}),
       filterText: name,
       textEdit: {
         range: { start: { line: pos.line, character: start }, end: pos },
@@ -322,6 +345,11 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // After a dot with nothing before it (a blank line ends the statement).
   if (AFTER_DOT.test(prefix)) return [];
 
+  const place = namePlace(prefix, here ?? null);
+  if (place === "new") {
+    return /\bdef\s+\w*$/.test(prefix) ? keywordsAt(prefix, typed) : [];
+  }
+
   // Bare identifier (no receiver): only what Ruby could actually reach here —
   // locals in scope, methods on `self` (the enclosing class chain) or defined
   // at top level, and constants. NOT every method name in the workspace: a
@@ -410,6 +438,11 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // A finished keyword (`if`) is not the start of a call, so a function that
   // only holds its letters somewhere (`functIon_…_deFault`) is noise that
   // would lead the menu. Names it starts (`iffy`) stay.
+  // After `class` and `<` comes a constant, in `send(:x)` a method.
+  const fits = (i: { kind: number }) =>
+    place === "constant"
+      ? i.kind === 7 || i.kind === 9 || i.kind === 21
+      : place !== "method" || i.kind === 2 || i.kind === 3;
   const meant = (list: unknown[]) =>
     IS_KEYWORD.has(typed)
       ? (list as { label: string; kind: number }[]).filter((i) =>
@@ -417,7 +450,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       )
       : list;
   const keywords = keywordsAt(prefix, typed) as { label: string }[];
-  return ranked([
+  const groups: Group[] = [
     // `end` typed in full is `end`, not the project's `end_turn`.
     { origin: "user", items: keywords.filter((k) => k.label === typed) },
     { origin: "user", items: meant(items) },
@@ -437,7 +470,61 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         })),
       ],
     },
-  ], typed);
+  ];
+  return ranked(
+    groups.map(({ origin, items }) => ({
+      origin,
+      items: (items as { kind: number }[]).filter(fits),
+    })),
+    typed,
+  );
+};
+
+/** What the name being typed at the end of `prefix` has to be: a `constant`
+ * (`class Boss < N`), a `method` (`send(:n`), or a `new` one, that no name
+ * there is helps with: `def n`, `|a, n|`, `for n`, `:n`. Null where any name
+ * can go. `here` is the node at the cursor: a parameter list can have begun on
+ * a line above. */
+const namePlace = (
+  prefix: string,
+  here: Node | null,
+): "constant" | "method" | "new" | null => {
+  if (/\b(?:class|module)\s+[\w:]*$/.test(prefix)) return "constant";
+  if (/\bclass\s+[\w:]+\s*<\s*[\w:]*$/.test(prefix)) return "constant";
+  if (/\bdef\s+\w*$|\bfor\s+(?:\w+\s*,\s*)*\w*$/.test(prefix)) return "new";
+  // `a ? b :c` is a value. `a ?b :c` is not written.
+  if (/(?:^|[^:\w?!)\]}"'])&?:\w*$/.test(prefix) && !/\s\?\s/.test(prefix)) {
+    return /(?:^|[^.\w])(?:send|method|respond_to\?|alias_method|define_method|module_function|private|public|protected)[\s(]+(?::\w+,\s*)*:\w*$/
+        .test(prefix)
+      ? "method"
+      : "new";
+  }
+  const params = prefix.match(
+    /\bdef\s+(?:\w+\.)?(?:\w+[?!=]?|[^\w\s(;]{1,3})(?:\s*\(|\s+(?![=;(]))(.*)$/,
+  )?.[1] ?? prefix.match(/(?:\bdo|\{)\s*\|([^|]*)$/)?.[1] ??
+    prefix.match(/->\s*\(?([^(){]*)$/)?.[1];
+  if (params !== undefined) return lastParam(params);
+  for (let n = here; n; n = n.parent) {
+    if (/^(?:method|block|lambda)_parameters$/.test(n.type)) {
+      return n.startPosition.row < n.endPosition.row ? lastParam(prefix) : null;
+    }
+    if (isBlockNode(n) || n.type.endsWith("method")) return null;
+  }
+  return null;
+};
+
+/** `new` when the last parameter of the unfinished list `params` is still its
+ * name, not its default (`b = n`, `b: n`). Null past the end of the list. */
+const lastParam = (params: string): "new" | null => {
+  let depth = 0;
+  let last = 0;
+  for (let i = 0; i < params.length; i++) {
+    if ("([{".includes(params[i]!)) depth++;
+    else if (")]}".includes(params[i]!) && --depth < 0) return null;
+    else if (params[i] === "," && depth === 0) last = i + 1;
+    else if (params[i] === ";") return null;
+  }
+  return /=|\w:\s/.test(params.slice(last)) ? null : "new";
 };
 
 /** Classes, though only their class methods are used. */

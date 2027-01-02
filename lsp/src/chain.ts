@@ -62,7 +62,7 @@ const ATTR_DR_METHODS: Record<string, string> = {
 };
 
 // The engine's globals (`docs/oss/dragon/runtime.rb` and `args.rb`).
-const GLOBALS: Record<string, string> = {
+export const GLOBALS: Record<string, string> = {
   $args: "args",
   $gtk: "args.gtk",
   $state: "args.state",

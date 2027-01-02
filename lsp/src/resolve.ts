@@ -1182,6 +1182,12 @@ export class Resolver implements ConstResolver {
     const scan = (n: Node) => {
       if (hidesInnerScope(scope, n)) return false;
       for (const id of writtenLocals(n)) {
+        // Ruby has a local from where it is first written, read top to bottom.
+        if (
+          id.startPosition.row > pos.line ||
+          (id.startPosition.row === pos.line &&
+            id.startPosition.column > pos.character)
+        ) continue;
         if (!this.#hiddenBinding(n, id.text, scope, node)) names.add(id.text);
       }
     };
@@ -1280,6 +1286,25 @@ export class Resolver implements ConstResolver {
           n.endPosition.column >= pos.character;
         if (typing) continue;
         if (visible.has(this.enclosingNamespace(n))) names.add(n.text);
+      }
+    }
+    return [...names];
+  }
+
+  /** Each global variable (`$score`) the project names, but not the one being
+   * typed at `pos`. */
+  globalsInProject(uri: string, pos: Pos): string[] {
+    const names = new Set<string>();
+    for (const at of this.#ws.fileUris()) {
+      if (!this.#ws.fileText(at)?.includes("$")) continue;
+      for (
+        const n of this.#ws.fileTree(at)?.rootNode
+          .descendantsOfType("global_variable") ?? []
+      ) {
+        const typing = at === uri && n?.startPosition.row === pos.line &&
+          n.startPosition.column <= pos.character &&
+          n.endPosition.column >= pos.character;
+        if (n && !typing && /^\$\w/.test(n.text)) names.add(n.text);
       }
     }
     return [...names];
