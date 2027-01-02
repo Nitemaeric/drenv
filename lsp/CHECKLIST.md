@@ -141,7 +141,10 @@ Show every method the engine or the project can actually reach.
 - [x] `@param` names and types on that signature. `shipped`
 - [x] Bare calls and `self.` calls: the method `self` reaches in the enclosing
       class chain, then a top-level def. `shipped`
-- [x] Help ends at the closing paren. An enclosing call takes over. `shipped`
+- [x] Help ends at the closing paren, and a paren-less call's at its block. An
+      enclosing call takes over. `shipped`
+- [x] Writers and index calls (`x.name =`, `x[`, `x[i] =`), and calls in a `#{`
+      of a string not closed yet. `shipped`
 - [x] Without parentheses, help appears after the space that follows a method
       name taking arguments, and follows the commas, on later lines too.
       `shipped`

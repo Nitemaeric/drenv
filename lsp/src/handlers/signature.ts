@@ -1,15 +1,10 @@
-// The same specifier as ruby.ts, so both share one loaded module.
-// deno-lint-ignore no-import-prefix
-import { Parser, type Tree } from "npm:web-tree-sitter@0.25.3";
-
 import {
   CORE_CLASSES,
   enclosingMethod,
   selfKind,
   unwrapParens,
 } from "../resolve.ts";
-import { parseWith } from "../grammar-gaps.ts";
-import type { Node } from "../ruby.ts";
+import type { Node, Tree } from "../ruby.ts";
 import type { ApiEntry, Def, Pos, YardSig } from "../types.ts";
 import { typeArms } from "../yard.ts";
 import { constructors } from "./constructor.ts";
@@ -244,18 +239,13 @@ const openCall = (token: Node): Node | null => {
     : null;
 };
 
-// One per grammar, to parse a buffer the workspace does not hold.
-const sideParsers = new WeakMap<Tree["language"], Parser>();
+/** CPU time in ms for parsing the buffer again. Whole code takes about 1.2 ms
+ * per 1,000 characters; a long broken file can take seconds, and then there
+ * is no answer. */
+const asideTime = (text: string): number => 50 + text.length * 0.002;
 
-const parseAside = (like: Tree, text: string): Tree | null => {
-  let parser = sideParsers.get(like.language);
-  if (!parser) {
-    parser = new Parser();
-    parser.setLanguage(like.language);
-    sideParsers.set(like.language, parser);
-  }
-  return parseWith(parser, text);
-};
+const parseAside = (ctx: Ctx, text: string): Tree | null =>
+  ctx.ws.parseWithin(text, asideTime(text));
 
 /** The signature of this call, if it takes an argument. */
 const signTaking = (ctx: Ctx, uri: string, call: Node, pos: Pos): unknown => {
@@ -371,7 +361,7 @@ const pendingSignature = (
   const space = /^[\p{L}\p{N}_]/u.test(after) ? " " : "";
   const typed = withoutOpenAbove(tree, text, token.end, token.row);
   const patched = parseAside(
-    tree,
+    ctx,
     typed.slice(0, offset) + PENDING + space + closers + typed.slice(offset),
   );
   if (!patched) return null;
@@ -478,14 +468,15 @@ const openInterpolation = (line: string): string | null => {
 };
 
 /** Signature help inside `"#{…` before the string is closed: the tree holds
- * none of it, so the buffer is parsed again with it closed. */
+ * none of it, so the buffer is parsed again with it closed. Undefined where
+ * the line leaves no `#{` open, and nothing is parsed. */
 const stringSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   const tree = ctx.ws.fileTree(uri);
   const text = ctx.ws.fileText(uri);
-  if (!tree || text === undefined) return null;
+  if (!tree || text === undefined) return undefined;
   const line = text.split("\n")[pos.line] ?? "";
   const closers = openInterpolation(line.slice(0, pos.character));
-  if (!closers || line.slice(pos.character).trim()) return null;
+  if (!closers || line.slice(pos.character).trim()) return undefined;
   const offset = offsetOf(text, pos);
   const waiting = waitingText(
     text,
@@ -497,7 +488,7 @@ const stringSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     return pendingSignature(ctx, uri, tree, text, waiting, pos, closers);
   }
   const patched = parseAside(
-    tree,
+    ctx,
     text.slice(0, offset) + closers + text.slice(offset),
   );
   if (!patched) return null;
@@ -659,8 +650,13 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
       written.value.trimStart(),
     );
   const own = () => written && writtenSignature(ctx, uri, written, pos);
-  return (!command && own()) || stringSignature(ctx, uri, pos) ||
-    commandSignature(ctx, uri, pos) ||
+  const first = !command && own();
+  if (first) return first;
+  // One parse of the buffer a request: after that of a string not closed yet,
+  // only the tree is read.
+  const inString = stringSignature(ctx, uri, pos);
+  return inString ||
+    (inString === undefined && commandSignature(ctx, uri, pos)) ||
     enclosingSignature(ctx, uri, tree, pos) || own() || null;
 };
 

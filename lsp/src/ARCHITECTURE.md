@@ -628,27 +628,32 @@ perf hints are all version-independent and keep firing with an empty engine.
 - `signature.ts`: `signatureHelp(ctx, uri, pos)` — tree-based active param for
   engine methods and for user methods. The call is the innermost one whose
   argument list holds the cursor (`go(1, pl.foo|)` is `go`), else the one the
-  cursor is on; past a closing `)` the enclosing call takes over. A
-  receiver-less call and `self.x` resolve like a call on `self` (enclosing class
-  chain on the instance or singleton side, then a top-level def). Copies of the
-  method in several other files have to agree on their parameters. `Klass.new`
-  is resolved by `constructors` (`constructor.ts`, shared with hover and
-  definition): the class's own `self.new`, else the nearest `initialize`. The
-  active argument is the one after the last comma before the cursor; a keyword,
-  also half typed, goes to the parameter of that name, else to `**`; so does a
-  bare word starting a keyword where the positional is optional, if it reads no
-  local or method. An `@overload` is chosen for the argument being typed, not
-  only the ones written, after the keyword names and positional arguments have
-  narrowed the choice. An argument no parameter takes gets an index out of
-  range, so none is highlighted. `super` shows the method it reaches above the
-  namespace. A paren-less call has no node for an argument not written yet, so
-  after a name or `key:` and a space, or after a comma, the call is read from
-  the workspace tree and signed if it takes arguments; a local, or an operator
-  after the cursor, is not such a call. Only where that tree cannot say (what
-  was typed is blanked, or left in an `ERROR` node) is the buffer parsed again
-  aside, once, with a placeholder at the cursor. A space after a written
-  argument keeps the paren-less call it ends. The server lists a space as a
-  signature help trigger for this.
+  cursor is on; past a closing `)`, or inside the block of a paren-less call,
+  the enclosing call takes over. A receiver-less call and `self.x` resolve like
+  a call on `self` (enclosing class chain on the instance or singleton side,
+  then a top-level def). Copies of the method in several other files have to
+  agree on their parameters. `Klass.new` is resolved by `constructors`
+  (`constructor.ts`, shared with hover and definition): the class's own
+  `self.new`, else the nearest `initialize`. The active argument is the one
+  after the last comma before the cursor; a keyword, also half typed, goes to
+  the parameter of that name, else to `**`; so does a bare word starting a
+  keyword where the positional is optional, if it reads no local or method. An
+  `@overload` is chosen for the argument being typed, not only the ones written,
+  after the keyword names and positional arguments have narrowed the choice. An
+  argument no parameter takes gets an index out of range, so none is
+  highlighted. `super` shows the method it reaches above the namespace. A
+  paren-less call has no node for an argument not written yet, so after a name
+  or `key:` and a space, or after a comma, the call is read from the workspace
+  tree and signed if it takes arguments; a local, or an operator after the
+  cursor, is not such a call. Only where that tree cannot say (what was typed is
+  blanked, or left in an `ERROR` node) is the buffer parsed again aside, once,
+  with a placeholder at the cursor and the `(` of calls left open above it
+  blanked; that parse is stopped, with no answer, after about twice the time of
+  whole code. `x.name =`, `x[` and `x[i] =` are read from the cursor's line and
+  sign the project's writer or index method. In a `#{` of a string not closed
+  yet the text is parsed aside with it closed. A space after a written argument
+  keeps the paren-less call it ends. The server lists a space as a signature
+  help trigger for this.
 - `diagnostics.ts`: `diagnostics(ctx, uri): unknown[]` — syntax errors,
   validity, arity, kwargs, duck shapes, perf hints. Validity/arity/kwargs/shape
   fire only when both `engine.validityReceivers.has(recv)` AND `engine.api` has

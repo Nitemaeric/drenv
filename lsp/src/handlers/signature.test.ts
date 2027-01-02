@@ -13,6 +13,7 @@ import { YardRenderer } from "../yard.ts";
 import { EngineIndex } from "../engine.ts";
 import type { Ctx } from "./ctx.ts";
 import { signatureHelp } from "./signature.ts";
+import process from "node:process";
 
 const GEOMETRY_RB = `module Geometry
   # Instance wrapper. Constant calls must not use this signature.
@@ -1527,6 +1528,38 @@ end
         "  pl.kw 1, speed: ‸",
       ]
     ) assertEquals(parses(FILE(line)), [0, true], line);
+  });
+
+  it("gives no answer when parsing the text again takes too long", () => {
+    // One unclosed row of a data table: a plain parse takes seconds.
+    const rows = Array.from(
+      { length: 12_000 },
+      (_, i) => `  { id: ${i}, x: 1, y: 2 },`,
+    );
+    rows[10] = "  { id: 10, x: 1, ";
+    const line = 's = "#{two(1,';
+    const ws = new Workspace(ruby);
+    const resolver = new Resolver(ws);
+    const yard = new YardRenderer(resolver);
+    const uri = "file:///test/slow.rb";
+    ws.indexFile(
+      uri,
+      `def two(a, b); end\ndef f\n${line}\nend\nE = [\n${rows.join("\n")}\n]\n`,
+    );
+    // CPU time, so that a busy computer does not fail the test.
+    const start = process.cpuUsage();
+    const help = signatureHelp(
+      { ws, resolver, yard, engine: ctx.engine },
+      uri,
+      { line: 2, character: line.length },
+    );
+    const used = process.cpuUsage(start);
+    const took = (used.user + used.system) / 1000;
+    assertEquals(help, null);
+    assert(took < 2500, `${took} ms`);
+    // The parser goes on working.
+    ws.indexFile(uri, "def two(a, b); end\ntwo 1, 2\n");
+    assertEquals(ws.fileTree(uri)!.rootNode.hasError, false);
   });
 
   it("parses once when what was typed is blanked", () => {

@@ -198,11 +198,23 @@ export class Ruby {
     return tree;
   }
 
+  /** A parse of `text` for one request: null once it has used `ms` of CPU
+   * time, which only tree-sitter's recovery in broken text comes near. The
+   * caller frees the tree. */
+  parseWithin(text: string, ms: number): Tree | null {
+    return this.#budget(ms)(text);
+  }
+
   /** A parse that gives up, with null, once all of its calls together have
    * used the CPU time `timeFor(length)`. CPU time, so that a busy computer
    * does not make whole code look broken. */
   #timed(length: number): BudgetParse {
-    let left = timeFor(length) * 1000;
+    return this.#budget(timeFor(length));
+  }
+
+  /** The same, with `ms` for all its calls. */
+  #budget(ms: number): BudgetParse {
+    let left = ms * 1000;
     return (text) => {
       if (left <= 0) return null;
       const start = process.cpuUsage();
