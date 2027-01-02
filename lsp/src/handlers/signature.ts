@@ -9,7 +9,7 @@ import type { ApiEntry, Def, Pos, YardSig } from "../types.ts";
 import { typeArms } from "../yard.ts";
 import { constructors } from "./constructor.ts";
 import type { Ctx } from "./ctx.ts";
-import { engineChain } from "./engine-receiver.ts";
+import { definedInWorkspace, engineChain } from "./engine-receiver.ts";
 
 const entryFor = (
   ctx: Ctx,
@@ -56,21 +56,6 @@ const onNode = (node: Node, pos: Pos): boolean =>
   pos.character >= node.startPosition.column &&
   pos.character < node.endPosition.column;
 
-/** `Geometry`, `(Geometry)`, and `::Geometry`. `Foo::Geometry` is not.
- * `:: Geometry` is still Geometry. The label keeps the source text. */
-const engineReceiverKey = (receiver: Node): string | null => {
-  const bare = unwrapParens(receiver) ?? receiver;
-  if (bare.type === "constant") return bare.text;
-  if (bare.type === "scope_resolution" && !bare.childForFieldName("scope")) {
-    const name = bare.childForFieldName("name");
-    if (
-      name?.type === "constant" && /^[A-Z]\w*$/.test(name.text) &&
-      bare.text.trimStart().startsWith("::")
-    ) return name.text;
-  }
-  return null;
-};
-
 const engineSingletonOnly = (
   ctx: Ctx,
   receiver: string,
@@ -80,6 +65,17 @@ const engineSingletonOnly = (
     e.label === method
   );
   return !!matches?.length && matches.every((e) => e.singleton);
+};
+
+/** The project's defs that replace an engine module's method. A def written
+ * in the module's body counts too: the engine's module extends itself. */
+const overriding = (ctx: Ctx, module: string, name: string): Def[] => {
+  const singleton = ctx.resolver.nearestMethods(module, name, true);
+  return singleton.length > 0
+    ? singleton
+    : (ctx.ws.defs.get(name) ?? []).filter((d) =>
+      d.kind === "method" && d.container === module
+    );
 };
 
 /** True when the cursor is among this call's arguments: between its
@@ -690,15 +686,18 @@ const signCall = (ctx: Ctx, uri: string, node: Node, pos: Pos): unknown => {
 
   // Direct engine receiver (Geometry, args.*, …), else one-hop typed variable.
   // An engine entry wins unchanged: no YARD types and no arrow.
-  // `(Geometry)` and `::Geometry` are that engine module. The label keeps
-  // the receiver text the cursor is on.
-  let entry = entryFor(
-    ctx,
-    engineChain(ctx, uri, receiverNode) ?? engineReceiverKey(receiverNode) ??
-      receiver,
-    method,
-    true,
-  );
+  // `(Geometry)` and `::Geometry` are that engine module, a project's
+  // `Game::Geometry` is not. The label keeps the receiver text.
+  const chain = engineChain(ctx, uri, receiverNode);
+  // `module Geometry; def self.distance` in the project replaces the
+  // engine's, as hover and diagnostics have it.
+  if (chain && definedInWorkspace(ctx, chain, method)) {
+    const def = settled(overriding(ctx, chain, method), uri);
+    return def
+      ? renderUser(ctx, uri, def, node, pos, `${receiver}.${method}`)
+      : null;
+  }
+  let entry = chain ? entryFor(ctx, chain, method, true) : undefined;
   if (!entry && receiverNode) {
     const cls = ctx.resolver.receiverType(uri, receiverNode)?.class;
     if (cls) {

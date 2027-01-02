@@ -1701,3 +1701,35 @@ end
     ) assertEquals(sig(`  ${line}`)?.startsWith("pl.") ?? false, false, line);
   });
 });
+
+describe("signature help on a project's own `Geometry`", () => {
+  const sig = (src: string) => helpIn({ "main.rb": src }).sig;
+
+  it("signs the module Ruby calls, not the engine's by name", () => {
+    const nested = (body: string) =>
+      `module Game\n  module Geometry\n${body}  end\n  def self.go\n    Geometry.distance(‸)\n  end\nend\n`;
+    assertEquals(
+      sig(nested("    def self.distance(a, b, c); end\n")),
+      "Geometry.distance(a, b, c) @0",
+    );
+    // Ruby raises there.
+    assertEquals(sig(nested("")), null);
+  });
+
+  it("signs the project's def that replaces the engine's", () => {
+    for (
+      const def of [
+        "module Geometry\n  def self.distance(a, b, c); end\nend\n",
+        "module Geometry\n  def distance(a, b, c); end\nend\n",
+        "def Geometry.distance(a, b, c); end\n",
+        "module Geometry\n  class << self\n    def distance(a, b, c); end\n  end\nend\n",
+      ]
+    ) {
+      assertEquals(
+        sig(`${def}Geometry.distance(1, ‸)\n`),
+        "Geometry.distance(a, b, c) @1",
+        def,
+      );
+    }
+  });
+});
