@@ -2545,7 +2545,7 @@ export class Resolver implements ConstResolver {
     const core = CORE_CLASSES.has(on.class) || on.class === "Enumerator";
     for (const owner of core ? coreOwners(on.class) : [on.class]) {
       const own = this.nearestMethod(owner, name);
-      if (own) return this.#guessReturn(own);
+      if (own) return this.#guessReturn(own) ?? this.#typeReader(own, on.class);
     }
     if (SAME_OBJECT.has(name) && (name !== "tap" || call.block)) return on;
     const cls = TO_STRING.has(name)
@@ -3315,12 +3315,7 @@ export class Resolver implements ConstResolver {
     const shared = this.#sharing(owner);
     return {
       owner: `in ${owner}`,
-      isSame: (_, on) => {
-        const at = this.#ownerOf(on);
-        return at.endsWith("?")
-          ? SIDES.some((side) => shared.has(at.slice(0, -1) + side))
-          : shared.has(at);
-      },
+      isSame: (_, on) => this.#isIn(shared, on),
       shared: receiver.type === "instance_variable" ? shared : null,
     };
   }
@@ -3360,6 +3355,14 @@ export class Resolver implements ConstResolver {
       this.#owners.set(variable, owner);
     }
     return owner;
+  }
+
+  /** Whether the code `variable` is in can be one of `shared`. */
+  #isIn(shared: ReadonlySet<string>, variable: Node): boolean {
+    const at = this.#ownerOf(variable);
+    return at.endsWith("?")
+      ? SIDES.some((side) => shared.has(at.slice(0, -1) + side))
+      : shared.has(at);
   }
 
   /** For each object there can be, the code that runs with it as `self`. */
@@ -3460,6 +3463,30 @@ export class Resolver implements ConstResolver {
       };
     });
     return guess && held(guess, "ivar");
+  }
+
+  /** What `attr_reader :hp` on an instance of `cls` returns: what `@hp` holds,
+   * when `def` was made by one. */
+  #typeReader(def: Def, cls: string): TypeGuess | null {
+    const name = def.name ?? "";
+    if (def.singleton || name.endsWith("=") || !this.#isAttr(def)) return null;
+    const shared = this.#sharing(`${cls}#`);
+    // The first write stands in for a place where `@hp` is read.
+    this.#fields();
+    const at = this.#stored.get(`@${name}`)?.find((w) =>
+      this.#isIn(shared, w.name)
+    );
+    return at
+      ? notNil(
+        this.#agreeIvar(
+          at.uri,
+          at.name,
+          `in ${cls}#`,
+          (_, on) => this.#isIn(shared, on),
+          shared,
+        ),
+      )
+      : null;
   }
 
   /** What is put in `@name` through its `attr_accessor`: `player.name = 1`,
@@ -3629,7 +3656,11 @@ export class Resolver implements ConstResolver {
       }
     }
     if (!target) return null;
-    return this.#guessReturn(target);
+    return this.#guessReturn(target) ??
+      // Not for a name that is only unique: what it is called on is not known.
+      (recvType?.class && arms?.length === 1
+        ? this.#typeReader(target, recvType.class)
+        : null);
   }
 
   #classChain(qualified: string): string[] {

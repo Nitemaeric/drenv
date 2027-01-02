@@ -747,3 +747,41 @@ describe("numbers and lists, by DragonRuby's own methods", () => {
     assertEquals((await menuOf("3.‸")).has("each"), true);
   });
 });
+
+describe("an `attr` reader", () => {
+  const menuOf = async (body: string, rest = "") =>
+    (await given({
+      "app/main.rb":
+        `class Foo\n  def foo; end\nend\nclass Pl\n  attr_accessor :hp, :foo, :list\n  attr_reader :none\n  def initialize\n    @hp = 10\n    @foo = Foo.new\n    @list = [Foo.new]\n    @none = nil\n  end\n${rest}end\nclass Kid < Pl; end\ndef tick args\n  pl = Pl.new\n  ${body}\nend\n`,
+    })).complete();
+
+  it("returns what its variable holds", async () => {
+    for (
+      const [body, label] of [
+        ["pl.hp.‸", "times"],
+        ["n = pl.hp\n  n.‸", "times"],
+        ["pl.foo.‸", "foo"],
+        ["Kid.new.foo.‸", "foo"],
+        ["pl.list.each { |f| f.‸ }", "foo"],
+        ["args.state.pl = Pl.new\n  args.state.pl.hp.‸", "times"],
+        ["(pl.hp + 1).‸", "times"],
+      ]
+    ) assertEquals((await menuOf(body!)).has(label!), true, body);
+  });
+
+  it("nothing where that is not certain", async () => {
+    for (
+      const [body, rest] of [
+        ["pl.hp = 's'\n  pl.hp.‸"],
+        ["pl.none.‸"],
+        ["pl.hp.‸", "  def hp; go; end\n"],
+        ["pl.hp.‸", "  def hurt; @hp = go; end\n"],
+        // `go` can be anything that has an `hp`.
+        ["go.hp.‸"],
+      ]
+    ) {
+      const menu = await menuOf(body!, rest);
+      assertEquals([menu.has("times"), menu.has("nil?")], [false, true], body);
+    }
+  });
+});
