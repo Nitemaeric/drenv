@@ -35,9 +35,21 @@ export class YardRenderer {
     return epoch;
   }
 
-  /** RDoc inline code markup (`+foo+`) → markdown backticks. */
+  /** RDoc inline markup → markdown: `+foo+` and `<tt>` to backticks, `<b>`
+   * and `<i>` to emphasis. Any other `<` that would start an HTML tag is
+   * escaped, or a client drops `<String>` from `Array<String>`. Code spans and
+   * indented code stay as written. */
   inlineMd(s: string): string {
-    return s.replace(/\+([^\s+][^+]*?)\+/g, "`$1`");
+    const code = s.replace(/\+([^\s+][^+]*?)\+/g, "`$1`")
+      .replace(/<(tt|code)>([^`]*?)<\/\1>/g, "`$2`");
+    if (/^(?: {4}|\t)/.test(code)) return code;
+    // Odd pieces are the code spans.
+    return code.split(/(`[^`]*`)/).map((piece, i) =>
+      i % 2 ? piece : piece
+        .replace(/<(b|strong)>([^<]*)<\/\1>/g, "**$2**")
+        .replace(/<(i|em)>([^<]*)<\/\1>/g, "*$2*")
+        .replace(/<(?=[A-Za-z/!])(?!https?:|mailto:)/g, "\\<")
+    ).join("");
   }
 
   /** Renders a YARD type list (`[Animation, nil]`), linking each alternative
@@ -75,6 +87,8 @@ export class YardRenderer {
     const intro: string[] = [];
     const params: string[] = [];
     const yields: string[] = [];
+    const options: string[] = [];
+    let fenced = false;
     const raises: string[] = [];
     const extras: string[] = [];
     const examples: string[][] = [];
@@ -112,6 +126,15 @@ export class YardRenderer {
           continue;
         }
         overload = null;
+      }
+
+      // A code fence in the comment is shown as written.
+      const fence = /^\s*```/.test(line);
+      if (fence || fenced) {
+        if (fence) fenced = !fenced;
+        continuation = null;
+        intro.push(line);
+        continue;
       }
 
       const tag = line.match(/^@(\w+)\s*(.*)$/);
@@ -167,8 +190,29 @@ export class YardRenderer {
           break;
         }
         case "yieldreturn":
-          yields.push(`**Yield returns** ${typed(rest)}`);
+          // Its own paragraph, or it runs into a `@yieldparam` item above.
+          yields.push(`\n**Yield returns** ${typed(rest)}`);
           break;
+        case "option": {
+          // `@option opts [String] :name (default) text`
+          const [, hash, after = ""] = rest.match(/^(\S+)\s*(.*)$/) ?? [];
+          const type = readBracket(after);
+          const tail = type === null ? after : after.slice(type.length + 2);
+          const [, key, text = ""] = tail.trim().match(/^(\S+)\s*(.*)$/) ?? [];
+          if (!key) {
+            extras.push(`_@option_ ${this.inlineMd(rest)}`);
+            break;
+          }
+          options.push(
+            `- \`${hash}[${key}]\`${
+              type === null
+                ? ""
+                : ` (${this.renderType(normType(type), container)})`
+            }${text ? ` — ${this.inlineMd(text)}` : ""}`,
+          );
+          continuation = { arr: options, quote: false };
+          break;
+        }
         case "raise":
           raises.push(typed(rest));
           break;
@@ -194,6 +238,7 @@ export class YardRenderer {
 
     const sections = [intro.join("\n").trim()];
     if (params.length) sections.push(`**Parameters**\n${params.join("\n")}`);
+    if (options.length) sections.push(`**Options**\n${options.join("\n")}`);
     if (returns) sections.push(`**Returns** ${returns}`);
     for (const { signature, body } of overloads) {
       const title = signature ? ` \`${signature}\`` : "";
