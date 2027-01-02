@@ -241,12 +241,13 @@ as a name (`k.def`): steps 3 to 5 run when a header line was lost that way.
 plain parse and the parse of the patched text has a budget of twice the file's
 length plus 20,000 characters of parser input; a segment that would exceed it is
 left as it is. `Ruby` remembers, by text, what each segment and header line
-needed (`#fixes`, `#headers`, cleared past 4 MB of keys), so a keystroke parses
-again only the segment it changed: the plain text, that segment, the patched
-text. In a file with only local errors, dots are tried all together and then at
-most three alone. Measured at 1,500 lines: clean 22 ms, broken in one to nine
-places 31 to 45 ms per `indexFile`. The plain parse of broken text is itself
-slower than of clean text (tree-sitter's recovery).
+needed (`#fixes`, cleared past 4 million characters, and `#headers`, past 20,000
+lines; both hold copies, because a line cut from a text keeps the whole text in
+memory), so a keystroke parses again only the segment it changed: the plain
+text, that segment, the patched text. In a file with only local errors, dots are
+tried all together and then at most three alone. Measured at 1,500 lines: clean
+22 ms, broken in one to nine places 31 to 45 ms per `indexFile`. The plain parse
+of broken text is itself slower than of clean text (tree-sitter's recovery).
 
 **Long texts.** That recovery grows with the square of what follows an unclosed
 bracket: 12,000 rows of hashes with one left open took 10.8 s per edit. A text

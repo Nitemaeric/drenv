@@ -189,6 +189,45 @@ describe("repair of a long text — out of time", () => {
   });
 });
 
+describe("what the repair remembers", () => {
+  it("does not hold on to the text of each broken edit", async () => {
+    // `gc` needs a V8 flag, so this runs in a process of its own.
+    const code = `
+      const { Ruby } = await import(${
+      JSON.stringify(new URL("./ruby.ts", import.meta.url).href)
+    });
+      const ruby = await Ruby.init();
+      const lines = [];
+      for (let k = 0; k < 80; k++) {
+        lines.push("class C" + k, "  def m(a, b)", "    x = a + b",
+          "    args.outputs.labels << { x: 1, y: 2, text: 'hi there' }",
+          "  end", "end");
+      }
+      const edit = (i) => {
+        const text = lines.slice();
+        text[2 + 6 * (i % 50)] = "    x = a + foo(" + i + ",";
+        ruby.parseRepaired(text.join("\\n")).delete();
+      };
+      const used = () => { gc(); gc(); return Deno.memoryUsage().heapUsed; };
+      for (let i = 0; i < 50; i++) edit(i);
+      const before = used();
+      for (let i = 50; i < 550; i++) edit(i);
+      console.log((used() - before) / 500 / lines.join("\\n").length);
+    `;
+    const { stdout, stderr } = await new Deno.Command(Deno.execPath(), {
+      args: ["eval", "--no-lock", "--v8-flags=--expose-gc", code],
+    }).output();
+    const copies = Number(new TextDecoder().decode(stdout));
+    // Before: 1.1 copies of the file for each edit. Now: 0.1.
+    assert(
+      stdout.length > 0 && copies < 0.5,
+      `${copies} copies of the file per edit ${
+        new TextDecoder().decode(stderr)
+      }`,
+    );
+  });
+});
+
 describe("unclosedByLayout", () => {
   const closers = (text: string) =>
     unclosedByLayout(text.split("\n"), new Set()).map((c) =>

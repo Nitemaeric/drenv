@@ -2,7 +2,6 @@ import { Language, Parser, type Tree } from "npm:web-tree-sitter@0.25.3";
 
 export type { Node, Tree } from "npm:web-tree-sitter@0.25.3";
 
-// deno-lint-ignore no-unversioned-import
 import process from "node:process";
 
 import { parseWith } from "./grammar-gaps.ts";
@@ -13,6 +12,7 @@ import {
   closingsHold,
   collapsed,
   type Dangling,
+  detached,
   errorWeight,
   type Fix,
   lostHeader,
@@ -108,8 +108,10 @@ const MAX_AS_WRITTEN = 1_000;
 /** Dangling dots tried one at a time in a file whose structure is whole.
  * Each try is a parse of the file. */
 const MAX_ALONE = 3;
-/** Segment repairs remembered between parses, in characters of key. */
+/** Segment repairs remembered between parses, in characters of key and fix. */
 const MAX_REMEMBERED = 4_000_000;
+/** Header lines remembered between parses. */
+const MAX_HEADERS = 20_000;
 
 // `Parser.init` swaps the WASM module under every parser and tree made before
 // it, so it runs once per process however many `Ruby`s there are.
@@ -311,7 +313,11 @@ export class Ruby {
       if (plain && errorWeight(plain) === 0) {
         if (this.#asWritten.size > MAX_AS_WRITTEN) this.#asWritten.clear();
         for (const { opened } of closings) {
-          for (const line of opened) this.#asWritten.add(lines[line].trim());
+          for (const line of opened) {
+            this.#asWritten.add(
+              detached(lines[line].trim()),
+            );
+          }
         }
       }
       if (plain && (!closed || errorWeight(plain) <= errorWeight(closed))) {
@@ -348,7 +354,7 @@ export class Ruby {
    * time. */
   #cut(text: string, lines: string[]): Tree {
     const parse = this.#timed(text.length);
-    let skeleton = segmentsOf(lines, parse, this.#headers);
+    let skeleton = segmentsOf(lines, parse, this.#checkedHeaders());
     if (skeleton.segments.length + skeleton.headers.length === 0) {
       const all = { first: 0, last: lines.length - 1 };
       skeleton = { ...skeleton, segments: [all] };
@@ -417,6 +423,12 @@ export class Ruby {
       console.error("drenv-lsp: could not repair a file:", error);
       return plain;
     }
+  }
+
+  /** Header lines checked so far, for `segmentsOf` to read and fill. */
+  #checkedHeaders(): Map<string, boolean | Fix> {
+    if (this.#headers.size > MAX_HEADERS) this.#headers.clear();
+    return this.#headers;
   }
 
   /** The text with the bodies of its endless methods parenthesized, when
@@ -557,14 +569,13 @@ export class Ruby {
     };
     if (this.#fixesSize > MAX_REMEMBERED) {
       this.#fixes.clear();
-      this.#headers.clear();
       this.#fixesSize = 0;
     }
     const root = plain.rootNode;
     const skeleton = segmentsOf(
       lines,
       parse,
-      this.#headers,
+      this.#checkedHeaders(),
       (row, column) =>
         /^(?:string|heredoc)_content$/.test(
           root.descendantForPosition({ row, column })?.type ?? "",
@@ -595,8 +606,8 @@ export class Ruby {
           : undefined;
         fix = repairSegment(own, dots, parse, whole);
         if (fix === undefined) return null;
-        this.#fixes.set(key, fix);
-        this.#fixesSize += key.length;
+        this.#fixes.set(detached(key), detached(fix));
+        this.#fixesSize += key.length * (fix ? 2 : 1);
       }
       return fix;
     });

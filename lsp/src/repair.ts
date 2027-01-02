@@ -144,6 +144,11 @@ const HEADER_NODES = new Set([
 const MAX_CUTS = 8;
 const HEREDOC = /<<([~-]?)(["'`]?)([A-Za-z_]\w*)\2/g;
 
+/** A copy of `value` that shares no text with it. A line cut from a file's text
+ * is a view of the whole text to the engine, so one line kept is the file
+ * kept: what outlives a parse is stored as a copy. */
+export const detached = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+
 /** Length of the line without its `\r`. */
 const codeLength = (line: string): number =>
   line.endsWith("\r") ? line.length - 1 : line.length;
@@ -363,7 +368,7 @@ export const segmentsOf = (
       }
       unknown.forEach((h, i) => {
         if (validHeader(byRow.get(2 * i) ?? null, 2 * i)) {
-          checked.set(code[h.line]!, true);
+          checked.set(detached(code[h.line]!), true);
           h.invalid = false;
         } else unsure.push(h);
       });
@@ -377,7 +382,7 @@ export const segmentsOf = (
       if (known === undefined) {
         known = wholeAlone(text) || mend(text);
         if (known === undefined) return NOTHING;
-        checked.set(text, known);
+        checked.set(detached(text), detached(known));
       }
       h.invalid = known === false;
     }
