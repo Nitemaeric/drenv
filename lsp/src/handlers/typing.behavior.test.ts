@@ -344,6 +344,11 @@ describe("the cost of locals that depend on each other", () => {
   const times = (n: number, line: (i: number) => string) =>
     Array.from({ length: n }, (_, i) => line(i));
 
+  it("a chain of hundreds keeps its type", async () => {
+    const lines = times(400, (i) => `v${i + 1} = v${i}.map { |x| x }`);
+    await work(["v0 = [1]", ...lines], "v400");
+  });
+
   for (
     const [name, program] of Object.entries({
       "a chain of locals": (n: number) =>

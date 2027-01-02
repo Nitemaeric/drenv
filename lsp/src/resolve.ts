@@ -358,6 +358,8 @@ const isEither = (write: Node): boolean =>
 const MAX_OPEN = 150;
 /** With more writes of one local than this, each is typed before the next. */
 const MAX_CHAIN = 40;
+/** With more than this being typed, what a local needs is typed before it. */
+const DEEP = 60;
 /** An Enumerator is only a link in a chain: what it answers is not in the core
  * tables. */
 const answersKnown = (guess: TypeGuess | null): boolean =>
@@ -3005,6 +3007,7 @@ export class Resolver implements ConstResolver {
   #flowOf(uri: string, scope: Node): ScopeFlow {
     if (this.#flowGeneration !== this.#ws.generation) {
       this.#flows.clear();
+      this.#needed.clear();
       this.#flowGeneration = this.#ws.generation;
     }
     const key = `${uri}:${scope.id}`;
@@ -3051,12 +3054,45 @@ export class Resolver implements ConstResolver {
         this.#typeLocalWrite(local, write);
       }
     }
+    if (this.#assumed.size > DEEP) this.#typeNeeded(uri, name, scope);
     const guess = this.#held(local, reach);
     return {
       guess: guess?.class === "Array"
         ? this.#withAdded(uri, scope, name, guess)
         : guess,
     };
+  }
+
+  /** Writes `#typeNeeded` has been at, until the next edit. */
+  #needed = new Set<Node>();
+
+  /** Types the locals that `name` is worked out from, each after those it needs
+   * itself: `b = a.sort`, `c = b.uniq`, … goes as deep as it is long. */
+  #typeNeeded(uri: string, name: Node, scope: Node): void {
+    /** Each write, and then, `ready`, again when all it needs are typed. */
+    const pending: { name: Node; scope: Node; write: Node; ready: boolean }[] =
+      [];
+    const add = (name: Node, scope: Node) => {
+      for (const write of this.#reaching(uri, scope, name).reach.writes) {
+        if (this.#needed.has(write)) continue;
+        this.#needed.add(write);
+        pending.push({ name, scope, write, ready: false });
+      }
+    };
+    add(name, scope);
+    for (let at = pending.pop(); at; at = pending.pop()) {
+      if (at.ready) {
+        const { flow, isParam } = this.#reaching(uri, at.scope, at.name);
+        this.#typeLocalWrite({ uri, ...at, flow, isParam }, at.write);
+        continue;
+      }
+      pending.push({ ...at, ready: true });
+      const value = at.write.childForFieldName("right");
+      for (const id of value?.descendantsOfType("identifier") ?? []) {
+        const scope = id && localScope(id, id.text);
+        if (scope) add(id, scope);
+      }
+    }
   }
 
   /** What `local` holds where `reach` says what it was last given. */
