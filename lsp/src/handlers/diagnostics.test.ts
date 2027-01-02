@@ -1148,6 +1148,12 @@ describe("diagnostics — a call still being typed", () => {
     assertEquals(warnings(ctx).length, 1);
   });
 
+  it("warns about a paren-less call once the cursor leaves its line", () => {
+    const ctx = typed("Geometry.dot 1", false);
+    insert(ctx, 16, "\n  ");
+    assertEquals(warnings(ctx).length, 1);
+  });
+
   it("says only that an unclosed call is unclosed", () => {
     const found = run(engine, "def go\n  Geometry.dot(1\n  x = 2\nend\n");
     assert(found.length > 0);
