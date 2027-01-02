@@ -436,3 +436,75 @@ pl = Plain.new
     assertEquals(await goes("thing‸[0]"), [null, []]);
   });
 });
+
+describe("constants", () => {
+  const goes = async (src: string) =>
+    (await given(src)).definition().map((d) => d.replace(`${MAIN}:`, ""));
+
+  it("written in `class Object` are top-level ones", async () => {
+    const src = "class Object\n  MAX = 1\n  class Deep; LOW = 2; end\nend\n" +
+      "module Game; class K; def go; BODY; end; end; end\n";
+    for (
+      const [body, line] of [
+        ["‸MAX", "2"],
+        ["::‸MAX", "2"],
+        ["‸Deep", "3"],
+        ["Deep::‸LOW", "3"],
+      ]
+    ) assertEquals(await goes(src.replace("BODY", body)), [line], body);
+    assertEquals(await goes(src.replace("BODY", "Game::‸MAX")), []);
+  });
+
+  it("in `class << self`: top level before what is inherited", async () => {
+    const src = (top: string, body: string) =>
+      `class Base; MAX = 1; end\n${top}\n` +
+      `class K < Base\n  OWN = 3\n  class << self\n    ${body}\n  end\nend\n`;
+    for (const body of ["‸MAX", "def go; ‸MAX; end"]) {
+      assertEquals(await goes(src("MAX = 2", body)), ["2"], body);
+      // A NameError in CRuby. DragonRuby 7.25 finds it.
+      assertEquals(await goes(src("", body)), ["1"], body);
+    }
+    assertEquals(await goes(src("OWN = 2", "‸OWN")), ["4"]);
+  });
+});
+
+describe("the order of mixins", () => {
+  const M = "module M; def go(m); end; end\n";
+
+  it("a base class that includes the module after its subclass", async () => {
+    const base = "class Base; def go(b); end; end\n";
+    const kid = "class Kid < Base; include M; end\n";
+    const late = "class Base; include M; end\n";
+    assertEquals(await ask(`${M}${base}${kid}${late}Kid.new.‸go`), {
+      hover: "M#go",
+      def: ["1"],
+      menu: true,
+      sign: "Kid.new.go(m)",
+    });
+    // Included first in the base, a second `include` does nothing.
+    assertEquals(
+      (await ask(`${M}${base}${late}${kid}Kid.new.‸go`)).hover,
+      "Base#go",
+    );
+  });
+
+  it("`prepend` in `class << self` is before the class's own", async () => {
+    assertEquals(
+      await ask(
+        `${M}class K; def self.go(k); end; class << self; prepend M; end; end\n` +
+          "K.‸go",
+      ),
+      { hover: "M#go", def: ["1"], menu: true, sign: "K.go(m)" },
+    );
+  });
+
+  it("`def self.go` is before the `def go` that `extend self` adds", async () => {
+    assertEquals(
+      await ask(
+        "module U\n  extend self\n  def go(i); end\n  def self.go(s); end\nend\n" +
+          "U.‸go",
+      ),
+      { hover: "U.go", def: ["4"], menu: true, sign: "U.go(s)" },
+    );
+  });
+});

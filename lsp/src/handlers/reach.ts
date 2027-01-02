@@ -93,7 +93,9 @@ const reachOf = (
     if (CORE_CLASSES.has(ns) || openings.length === 0) open = true;
     for (const def of openings) {
       const scopes = [ns, ...(def.cref ?? nested(def.container ?? ""))];
-      for (const mod of def.extends ?? []) {
+      for (
+        const mod of [...def.extends ?? [], ...def.singletonPrepends ?? []]
+      ) {
         // `define_method` in a method of `mod` runs on this class.
         if (side === "class") follow("instance", mod, scopes);
         if (side === "instance") follow("macro", mod, scopes);

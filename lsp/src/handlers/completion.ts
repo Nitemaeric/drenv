@@ -1008,7 +1008,9 @@ const methodDetail = (
   defs: Def[],
 ): { detail?: string } => {
   const target = settled(
-    defs.filter((d) => d.container === defs[0]?.container),
+    defs.filter((d) =>
+      d.container === defs[0].container && !d.singleton === !defs[0].singleton
+    ),
     uri,
   );
   if (!target || !/^[\p{L}_][\p{L}\p{N}_]*[?!]?$/u.test(name)) return {};

@@ -918,10 +918,23 @@ export const superclassPath = (classNode: Node): string | null => {
   return joinSpaced(left, right) ?? direct;
 };
 
-/** An `include` / `extend` name and the cref of the body that wrote it. */
-type Mixin = { name: string; scopes: string[] };
+/** An `include` / `extend` name, the cref of the body that wrote it, and that
+ * body's opening. */
+type Mixin = { name: string; scopes: string[]; at: Def };
 
-type Mixins = { includes: Mixin[]; extends: Mixin[]; prepends: Mixin[] };
+type Mixins = {
+  includes: Mixin[];
+  extends: Mixin[];
+  prepends: Mixin[];
+  singletonPrepends: Mixin[];
+};
+
+const NO_MIXINS: Mixins = {
+  includes: [],
+  extends: [],
+  prepends: [],
+  singletonPrepends: [],
+};
 
 /** Ruby's ancestor chain for `head`, given the ancestors of each module it
  * `prepend`s and `include`s (in call order, `include A, B` already split into
@@ -1304,10 +1317,17 @@ export class Resolver implements ConstResolver {
   /** Ruby's cref at `n`: the qualified name of each enclosing `class` /
    * `module` body, innermost first. `class Game::Enemy` opens one scope
    * (`Game::Enemy`), not two; `module Game; class Enemy` opens two. The name
-   * and superclass of a `class` are evaluated outside its body. */
+   * and superclass of a `class` are evaluated outside its body. In `class <<
+   * self` top level (`""`) is the last scope: it comes before what the class
+   * inherits. (Ruby does not look there at all; DragonRuby 7.25 does.) */
   lexicalScopes(n: Node): string[] {
     const openings: { written: string; absolute: boolean }[] = [];
+    let eigen = false;
     for (let c = n, p = n.parent; p; c = p, p = p.parent) {
+      if (
+        p.type === "singleton_class" && openings.length === 0 &&
+        p.childForFieldName("value")?.id !== c.id
+      ) eigen = true;
       if (p.type !== "class" && p.type !== "module") continue;
       const name = p.childForFieldName("name");
       if (!name) continue;
@@ -1328,6 +1348,7 @@ export class Resolver implements ConstResolver {
       q = absolute || !q ? written : `${q}::${written}`;
       out.unshift(q);
     }
+    if (eigen) out.push("");
     return out;
   }
 
@@ -1365,11 +1386,11 @@ export class Resolver implements ConstResolver {
     if (path.startsWith("::")) {
       const abs = path.replace(/^::+/, "");
       if (!abs) return null;
-      return ns.has(abs) ? abs : this.#qualified(abs, [""], null);
+      return this.#topLevel(abs) ?? this.#qualified(abs, [""], null);
     }
     for (const scope of scopes) {
-      const key = scope ? `${scope}::${path}` : path;
-      if (ns.has(key)) return key;
+      const key = scope ? `${scope}::${path}` : this.#topLevel(path);
+      if (key && ns.has(key)) return key;
     }
     if (ancestorsOf) {
       // A prepended module comes before the class itself.
@@ -1379,8 +1400,17 @@ export class Resolver implements ConstResolver {
         if (ns.has(key)) return key;
       }
     }
-    if (ns.has(path)) return path;
-    return this.#qualified(path, scopes, ancestorsOf);
+    return this.#topLevel(path) ?? this.#qualified(path, scopes, ancestorsOf);
+  }
+
+  /** A top-level constant. One written in `class Object` is the same. */
+  #topLevel(path: string): string | null {
+    const ns = this.namespaceIndex();
+    return ns.has(path)
+      ? path
+      : ns.has(`Object::${path}`)
+      ? `Object::${path}`
+      : null;
   }
 
   /** Guards `#member` while it walks ancestors: building those can resolve a
@@ -1448,7 +1478,7 @@ export class Resolver implements ConstResolver {
    * `extend`s, then up the superclass chain. Instance: `ancestors`. */
   nearestMethods(qualified: string, name: string, singleton = false): Def[] {
     // methodsOf is nearest class first, and within a class index order.
-    let nearest: string | undefined;
+    let nearest: Def | undefined;
     const out: Def[] = [];
     for (
       const method of this.methodsOf(
@@ -1457,9 +1487,12 @@ export class Resolver implements ConstResolver {
       )
     ) {
       if (method.name !== name) continue;
-      const container = method.container ?? "";
-      if (nearest === undefined) nearest = container;
-      if (container !== nearest) break;
+      nearest ??= method;
+      // `extend self` puts a module's `def m` behind its own `def self.m`.
+      if (
+        method.container !== nearest.container ||
+        !method.singleton !== !nearest.singleton
+      ) break;
       out.push(method);
     }
     return out;
@@ -1725,21 +1758,57 @@ export class Resolver implements ConstResolver {
         const q = this.#lookupConst(mod.name, mod.scopes, null);
         return q ? this.#ancestors(q, memo, open) : [];
       });
+    const included = modules(mixins.includes);
+    // A module the superclass took after this class did is on both: Ruby does
+    // not take this class's copy away.
+    const late = new Set(
+      above.length > 0
+        ? mixins.includes.flatMap(({ at }, i) =>
+          included[i].filter((m) =>
+            above.includes(m) && this.#after(at, m, ns, memo, open)
+          )
+        )
+        : [],
+    );
     const out = linearize(
       ns,
       modules(mixins.prepends),
-      modules(mixins.includes),
-      above,
+      included,
+      above.filter((m) => !late.has(m)),
     );
     open.delete(ns);
     memo.set(ns, out);
     return out;
   }
 
+  /** Whether every class above `ns` that mixes in `module` does so in an
+   * opening below `opening`, in the same file. Between files the order is not
+   * known. */
+  #after(
+    opening: Def,
+    module: string,
+    ns: string,
+    memo: Map<string, string[]>,
+    open: Set<string>,
+  ): boolean {
+    const sites = this.#classChain(ns).slice(1).flatMap((cls) => {
+      const { includes, prepends } = this.#mixins(cls);
+      return [...includes, ...prepends].filter((mod) => {
+        const q = this.#lookupConst(mod.name, mod.scopes, null);
+        return q &&
+          (q === module || this.#ancestors(q, memo, open).includes(module));
+      });
+    });
+    return sites.length > 0 && sites.every(({ at }) =>
+      at.uri === opening.uri &&
+      at.range.start.line > opening.range.start.line
+    );
+  }
+
   /** The singleton class's ancestors of `qualified`, nearest first: for each
-   * class in the superclass chain, its own singleton methods (`singleton`)
-   * after the modules it `extend`s, whose instance methods are class methods
-   * here. A module `extend`ed lower in the chain is not repeated higher. */
+   * class in the superclass chain, the modules `class << self` `prepend`s, its
+   * own singleton methods (`singleton`), then the modules it `extend`s, whose
+   * instance methods are class methods here. A module `extend`ed lower in the chain is not repeated higher. */
   #singletonAncestors(
     qualified: string,
   ): { ns: string; singleton: boolean }[] {
@@ -1751,11 +1820,18 @@ export class Resolver implements ConstResolver {
     const classes = this.#classChain(qualified);
     for (let i = classes.length - 1; i >= 0; i--) {
       const ns = classes[i]!;
-      const extended = this.#mixins(ns).extends.map((mod) => {
-        const q = this.#lookupConst(mod.name, mod.scopes, null);
-        return q ? this.#ancestors(q, memo, open) : [];
-      });
-      chain = linearize(meta(ns), [], extended, chain);
+      const modules = (list: Mixin[]) =>
+        list.map((mod) => {
+          const q = this.#lookupConst(mod.name, mod.scopes, null);
+          return q ? this.#ancestors(q, memo, open) : [];
+        });
+      const mixins = this.#mixins(ns);
+      chain = linearize(
+        meta(ns),
+        modules(mixins.singletonPrepends),
+        modules(mixins.extends),
+        chain,
+      );
     }
     return chain.map((key) =>
       key.startsWith("#<")
@@ -1773,7 +1849,10 @@ export class Resolver implements ConstResolver {
       for (const [name, locs] of this.#ws.defs) {
         for (const loc of locs) {
           // A constant too: `Point = Struct.new do include M end`.
-          if (!loc.includes && !loc.extends && !loc.prepends) continue;
+          if (
+            !loc.includes && !loc.extends && !loc.prepends &&
+            !loc.singletonPrepends
+          ) continue;
           const q = loc.container ? `${loc.container}::${name}` : name;
           // The body that wrote the mixin is the innermost scope, then the
           // bodies around that opening: `module A::B; class C` is `A::B::C`,
@@ -1782,24 +1861,18 @@ export class Resolver implements ConstResolver {
             q,
             ...(loc.cref ?? nestedScopes(loc.container ?? "")),
           ];
-          const bag = this.#mixinIndex.get(q) ??
-            { includes: [], extends: [], prepends: [] };
-          for (const mod of loc.includes ?? []) {
-            bag.includes.push({ name: mod, scopes });
-          }
-          for (const mod of loc.extends ?? []) {
-            bag.extends.push({ name: mod, scopes });
-          }
-          for (const mod of loc.prepends ?? []) {
-            bag.prepends.push({ name: mod, scopes });
+          const bag = this.#mixinIndex.get(q) ?? structuredClone(NO_MIXINS);
+          for (const kind of Object.keys(bag) as (keyof Mixins)[]) {
+            for (const name of loc[kind] ?? []) {
+              bag[kind].push({ name, scopes, at: loc });
+            }
           }
           this.#mixinIndex.set(q, bag);
         }
       }
       this.#mixinGeneration = this.#ws.generation;
     }
-    return this.#mixinIndex.get(qualified) ??
-      { includes: [], extends: [], prepends: [] };
+    return this.#mixinIndex.get(qualified) ?? NO_MIXINS;
   }
 
   /** What the constant at `node` names, by Ruby's lookup from there. Aliases

@@ -189,8 +189,8 @@ Show every method the engine or the project can actually reach.
       none of those has it. `shipped`
 - [x] Mixins follow Ruby's `ancestors`: `include A, B` and `extend A, B` put `A`
       first, a later `include` is nearer, a repeated one does nothing, and
-      `prepend P` answers before the class's own method. Hover, definition,
-      completion and signature help share it. `shipped`
+      `prepend P` answers before the class's own method, in `class << self` too.
+      Hover, definition, completion and signature help share it. `shipped`
 - [x] A module's `def self.helper` stays on the module: `Kid.helper` through
       `extend Walk` and `Kid.new.helper` through `include Walk` hover, jump,
       complete and sign nothing. A superclass's `Kid.create` still does.

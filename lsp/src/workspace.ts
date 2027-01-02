@@ -596,8 +596,8 @@ export class Workspace {
       // namespace's Def. `self.include` / `self.extend` at class scope are the
       // same call. An instance-method body is not the class. `def self` runs
       // as the class, so its include stays. `include` inside `class << self`
-      // is the singleton's include, stored as `extends`. `extend` there is
-      // not. `extend self` publishes this module's instance methods as
+      // is the singleton's include, stored as `extends`, and `prepend` there
+      // goes before the class's own methods. `extend` there is neither. `extend self` publishes this module's instance methods as
       // singletons. Ruby mixes in `include A, B` as `include B; include A`,
       // so each call's names are stored last argument first.
       if (
@@ -612,6 +612,8 @@ export class Workspace {
             ? kind
             : mode === "singleton" && kind === "include"
             ? "extend"
+            : mode === "singleton" && kind === "prepend"
+            ? "singletonPrepend"
             : null;
           const argsNode = node.childForFieldName("arguments");
           const args: Node[] = [];
@@ -651,6 +653,8 @@ export class Workspace {
               ? (owner.includes ??= [])
               : record === "prepend"
               ? (owner.prepends ??= [])
+              : record === "singletonPrepend"
+              ? (owner.singletonPrepends ??= [])
               : (owner.extends ??= []);
             bag.push(...names.toReversed());
           }

@@ -94,6 +94,7 @@ export type Def = Loc & {
   //                       `include A, B` is stored `B`, `A` (`include B; include A`)
   extends?: string[]; // `extend X`, ordered like `includes`
   prepends?: string[]; // `prepend X`, ordered like `includes`
+  singletonPrepends?: string[]; // `prepend X` inside `class << self`
   made?: "Struct" | "Data" | "Class" | "Module"; // by `X = Struct.new(:a)` etc.
 };
 export type Param = {
@@ -425,7 +426,8 @@ export class Resolver implements ConstResolver {
    * in `module A::B; class C` searches `A::B::C`, `A::B`, then `::X`, never
    * `A::X`. A path `A::B` the index does not hold as written is `A` from
    * here, then `B` in `A` or its ancestors, stopping at `Object` (Ruby does
-   * not find a top-level constant through `Foo::`). */
+   * not find a top-level constant through `Foo::`). Top level is also what
+   * `class Object` holds. In `class << self` it comes before the ancestors. */
   resolveConstName(
     path: string,
     container: string | readonly string[],
@@ -436,15 +438,16 @@ export class Resolver implements ConstResolver {
    * modules it `include`s, then its superclass's ancestors. Each call inserts
    * the module's own ancestors next to the class, so a later call is nearer and
    * `include A, B` is `include B; include A`; a module already in the chain
-   * (or, for `include`, in the superclass's) is not added again. Reopened
+   * (or, for `include`, in the superclass's) is not added again, unless the
+   * superclass took it further down the same file. Reopened
    * classes contribute their calls in index order. Cycle-guarded. `extend`
    * adds singleton methods, so it's excluded here (see methodsOf's singleton
    * branch). */
   ancestors(qualified: string): string[];
   /** Instance (default) or singleton methods reachable on a class. Instance:
    * walks `ancestors`. Singleton: the singleton class's ancestors, built the
-   * same way: each class in the superclass chain contributes its own
-   * `def self.x` methods, then the instance methods of the modules it
+   * same way: each class in the superclass chain contributes the modules its
+   * `class << self` `prepend`s, its own `def self.x` methods, then the instance methods of the modules it
    * `extend`s. */
   methodsOf(qualified: string, opts?: { singleton?: boolean }): Def[];
   /** Every copy of `name` in the nearest owner of `methodsOf`'s order (a
@@ -621,8 +624,9 @@ perf hints are all version-independent and keep firing with an empty engine.
   write. A bare `word` and `self.word` go the same way from the class around
   them, on the side `self` is on, then to its subclasses. `[]` also needs the
   call to be outside every block, and in a class or at top level, not in a
-  module. `reachable(ctx, cls, singleton, word?)` lists the same methods by
-  class, for completion and for a call on `self` in signature help.
+  module. `reachedByOperator(ctx, uri, node)` does the same for the operator
+  token `node`. `reachable(ctx, cls, singleton, word?)` lists the same methods
+  by class, for completion and for a call on `self` in signature help.
 - `additions.ts`: `additions(ctx, places, word)` — what gives a class `word`
   from a place the index does not file under it: `K.include M`, `obj.extend(M)`,
   `def K.x`, `class << K`, `K.class_eval do def x`, `define_method`, `alias`,
