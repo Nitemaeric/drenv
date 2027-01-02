@@ -52,11 +52,15 @@ export type Fix = { lines: string[]; repairs: Repair[] };
 /** Parses or returns null when the budget is spent. The caller frees. */
 export type BudgetParse = (text: string) => Tree | null;
 
-/** Each `end` with nothing left to close. */
+/** Each `end` with nothing left to close, with what tree-sitter takes for its
+ * arguments (`end of it`). */
 const looseEnds = (root: Node): Node[] =>
-  root.namedChildren.filter((child) =>
-    child?.type === "identifier" && child.text === "end"
-  ) as Node[];
+  (root.namedChildren as Node[]).filter((child) => {
+    const name = child.type === "call" && !child.childForFieldName("receiver")
+      ? child.childForFieldName("method")
+      : child;
+    return name?.type === "identifier" && name.text === "end";
+  });
 
 /** Characters under ERROR nodes, plus one per ERROR and per missing node. An
  * `end` with nothing left to close is not an ERROR: tree-sitter reads it as
