@@ -224,6 +224,28 @@ describe("diagnostics — syntax errors", () => {
     );
   });
 
+  it("reports an unclosed bracket in a file that still parses, once, at the bracket", () => {
+    const cases: [string, string, number, number, number][] = [
+      ["def tick args\n  x = (1 + 2\n  y = 3\nend\n", ")", 1, 6, 1],
+      ["def f(a, b\n  a\nend\n", ")", 0, 5, 1],
+      // The grammar takes the inner one for unclosed, not the call's.
+      ["a = foo((1, 2)\nb = 1\n", ")", 0, 8, 1],
+      ["x = %w(a b\ny\n", ")", 0, 4, 3],
+    ];
+    for (const [text, closer, line, character, width] of cases) {
+      const errors = (run(engine, text) as (Diag & { range: unknown })[])
+        .filter((d) => d.severity === 1);
+      assertEquals(
+        errors.map((d) => [d.message, d.range]),
+        [[`syntax error: missing \`${closer}\``, {
+          start: { line, character },
+          end: { line, character: character + width },
+        }]],
+        text,
+      );
+    }
+  });
+
   it("shows a parse failure on the first line", () => {
     // The parser throws on a heredoc identifier this long.
     const id = "A".repeat(300);

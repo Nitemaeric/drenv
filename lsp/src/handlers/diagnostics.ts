@@ -152,6 +152,36 @@ const literalSplatHash = (node: Node): Node | null => {
 const isSplat = (node: Node): boolean =>
   node.type === "splat_argument" || node.type === "forward_argument";
 
+/** The opening brackets each closer ends. `%w(` and `#{` end with theirs. */
+const OPENERS = new Map([[")", "("], ["]", "["], ["}", "{"]]);
+
+/** The bracket never closed, for each closer the parser had to assume among
+ * `node`'s own tokens. The tokens are anonymous: the walk below, over named
+ * children, does not reach them. */
+const unclosedBrackets = (node: Node, out: unknown[]) => {
+  if (!node.hasError) return;
+  for (let i = 0; i < node.childCount; i++) {
+    const closer = node.child(i)!;
+    if (closer.isNamed || !closer.isMissing) continue;
+    const opener = OPENERS.get(closer.type);
+    if (!opener) continue;
+    let open = closer;
+    for (let j = i - 1; j >= 0; j--) {
+      const child = node.child(j)!;
+      if (!child.isNamed && child.type.endsWith(opener)) {
+        open = child;
+        break;
+      }
+    }
+    out.push({
+      range: nodeRange(open),
+      severity: 1,
+      source: "drenv",
+      message: `syntax error: missing \`${closer.type}\``,
+    });
+  }
+};
+
 export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return [];
@@ -210,6 +240,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
           : "syntax error",
       });
     }
+    unclosedBrackets(node, out);
 
     // Method validity — only asserted for receivers whose complete surface
     // we own (engine modules). `Array` etc. have core class methods beyond
