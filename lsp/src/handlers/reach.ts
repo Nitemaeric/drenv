@@ -1,4 +1,4 @@
-import { CORE_CLASSES, coreOwners } from "../resolve.ts";
+import { CORE_CLASSES, coreOwners, isDeclared } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Def } from "../types.ts";
 import {
@@ -119,10 +119,31 @@ const onEveryObject = (ctx: Ctx, word: string, singleton: boolean): Def[] => {
   return (ctx.ws.defs.get(word) ?? []).filter((d) => isTopLevel(ctx, d));
 };
 
+/** The defs of `word` on the project's classes below `cls`. */
+const inSubclasses = (ctx: Ctx, cls: string, word: string): Def[] => {
+  const { resolver, ws } = ctx;
+  if (!ws.defs.has(word)) return [];
+  const index = resolver.namespaceIndex();
+  const below = (ns: string) =>
+    cls === "Exception"
+      ? resolver.isException(ns)
+      : resolver.ancestors(ns).some((up) =>
+        up === cls || index.get(up)?.superclass?.replace(/^::/, "") === cls
+      );
+  const found = [...index].flatMap(([ns, def]) =>
+    def.kind === "class" && ns !== cls && below(ns)
+      ? resolver.nearestMethods(ns, word)
+      : []
+  );
+  return [...new Set(found)];
+};
+
 /** The project's defs the call `recv.word` dispatches to, for hover and
  * definition. Empty when it is known to reach none: `recv` is a core value or
  * of a workspace class whose whole chain the index sees (`reachOf`), and
- * nothing in the project can give it `word` (`additions`). Null when that is
+ * nothing in the project can give it `word` (`additions`). A class that a tag
+ * declares may be the base of the value's own: then the subclasses' methods
+ * count, as they do for a rescued error. Null when that is
  * not known, so the match by name may stand in: the receiver does not type,
  * is `nil` (where a variable starts) or one of several classes, or something
  * may add methods whose names are not written. */
@@ -135,7 +156,8 @@ export const reached = (
   const { resolver } = ctx;
   const at = resolver.receiverClass(uri, recv);
   if (!at) return null;
-  const union = (resolver.receiverType(uri, recv)?.classes?.length ?? 1) > 1;
+  const guess = resolver.receiverType(uri, recv);
+  const union = (guess?.classes?.length ?? 1) > 1;
   const core = CORE_CLASSES.has(at.cls) && !at.singleton;
   if (core && (union || at.cls === "NilClass")) return null;
 
@@ -156,6 +178,10 @@ export const reached = (
 
   const added = additions(ctx, places, word);
   if (added.defs.length > 0) return added.defs;
+  if (!at.singleton && (isDeclared(guess) || at.cls === "Exception")) {
+    const below = inSubclasses(ctx, at.cls, word);
+    if (below.length > 0) return below;
+  }
   if (open) return null;
   const common = [...onEveryObject(ctx, word, at.singleton), ...added.common];
   if (common.length > 0) return common;

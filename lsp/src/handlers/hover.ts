@@ -327,6 +327,7 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
     ? nodeAt.parent
     : null;
   const recv = call?.childForFieldName("receiver") ?? null;
+  let defs: Def[] | null = null;
   /** The method these copies are, when they are one, with its comment. */
   const one = (defs: Def[]) => {
     const names = [
@@ -353,7 +354,7 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
     }
     // The same dispatch as definition. None means no same-named method
     // elsewhere stands in.
-    const defs = reached(ctx, uri, recv, word);
+    defs = reached(ctx, uri, recv, word);
     if (defs?.length === 0) {
       const ruby = builtin(ctx, uri, nodeAt, word, cls);
       return ruby && md(ruby);
@@ -365,10 +366,11 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
   // Workspace definition? Not one the call cannot reach (`Kid.helper` is not
   // the `def self.helper` of a module `Kid` extends).
   const found = uniquePlaces(
-    (ws.defs.get(word) ?? []).filter((f) =>
-      !resolver.outOfReach(uri, nodeAt, f) &&
-      (role !== "type" || f.kind !== "method")
-    ),
+    defs ??
+      (ws.defs.get(word) ?? []).filter((f) =>
+        !resolver.outOfReach(uri, nodeAt, f) &&
+        (role !== "type" || f.kind !== "method")
+      ),
   );
   if (found.length) {
     const qualified = (f: Def) => qualifiedName(f, word);
@@ -440,7 +442,7 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
     // A bare call inside a class resolves like Ruby would: own class first,
     // then up the superclass chain, then same-file.
     let candidates = found;
-    if (new Set(found.map(qualified)).size > 1) {
+    if (!defs && new Set(found.map(qualified)).size > 1) {
       candidates = resolver.contextCandidates(uri, pos, found) ?? found;
     }
 

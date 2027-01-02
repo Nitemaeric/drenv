@@ -191,6 +191,9 @@ Show every method the engine or the project can actually reach.
       does not type or its chain has an engine or core class, an unresolved
       superclass or mixin, `method_missing`, or a method name or module that is
       computed (`define_method(name)`, `include MODS[0]`). `shipped`
+- [x] A tag may name a base class: `e.roar` after `@param e [Entity]` reaches
+      the subclass that has `roar`. After `e = Entity.new` it does not.
+      `shipped`
 - [x] Methods a class gets from elsewhere are found: a top-level `def` or
       `include`, patches of `Object`, `Module` and `Class`, `K.include M`,
       `obj.extend(M)`, `K.class_eval`, `def K.x`, `class << K`. Hover and

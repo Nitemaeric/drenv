@@ -569,9 +569,11 @@ perf hints are all version-independent and keep firing with an empty engine.
   that class counts. On a workspace class it is `callTargets`, then what
   `additions` finds, then the project's methods on every object (`Object`,
   `Kernel`, `Class` / `Module` for a call on a class, a top-level `def`, a
-  top-level `include`). `[]` needs the whole chain to resolve to workspace
-  namespaces (or `Comparable` and the like), no core or `Struct.new` superclass,
-  and no code that adds a method under a name it does not write.
+  top-level `include`). Where a tag declares the class (`@param e [Entity]`, a
+  variable holding it included) or it is a rescued error, its subclasses'
+  methods count before those last. `[]` needs the whole chain to resolve to
+  workspace namespaces (or `Comparable` and the like), no core or `Struct.new`
+  superclass, and no code that adds a method under a name it does not write.
 - `additions.ts`: `additions(ctx, places, word)` — what gives a class `word`
   from a place the index does not file under it: `K.include M`, `obj.extend(M)`,
   `def K.x`, `class << K`, `K.class_eval do def x`, `define_method`, `alias`,

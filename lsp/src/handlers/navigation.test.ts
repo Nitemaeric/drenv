@@ -971,6 +971,78 @@ describe("a receiver of a core class", () => {
   });
 });
 
+describe("a receiver whose class a tag declares", () => {
+  const HEAD = [
+    "class Entity; def update; end; end", // 0
+    "class Boss < Entity; def roar; end; end", // 1
+    "class Imp < Entity; def hiss; end; end", // 2
+    "class Bat < Entity; def hiss; end; end", // 3
+    "class Other; def roar; end; def hiss; end; def code; end; end", // 4
+    "class GameError < StandardError; def code; end; end", // 5
+    "class Grid < Array; def cell; end; end", // 6
+    "# @return [Entity]", // 7
+    "def spawn; end", // 8
+  ];
+  const ask = (code: string, word: string) => {
+    const src = [...HEAD, ...code.split("\n")].join("\n");
+    const ctx = ctxOf({ "w.rb": src });
+    const before = src.slice(0, src.lastIndexOf(`.${word}`) + 1).split("\n");
+    const pos = {
+      line: before.length - 1,
+      character: before.at(-1)!.length,
+    };
+    const shown = hover(ctx, uri("w.rb"), pos) as {
+      contents?: { value?: string };
+    };
+    return {
+      rows: definition(ctx, uri("w.rb"), pos).map((l) => l.range.start.line),
+      hover: shown?.contents?.value?.split(" — ")[0] ?? null,
+    };
+  };
+
+  it("has the methods of its subclasses too", () => {
+    for (
+      const code of [
+        "e = spawn\ne.roar",
+        "# @param e [Entity]\ndef poke(e)\n  e.roar\nend",
+        "class W\n  # @param e [Entity]\n  def initialize(e)\n    @e = e\n" +
+        "  end\n  def t\n    @e.roar\n  end\nend",
+        "args.state.e = spawn\nargs.state.e.roar",
+      ]
+    ) {
+      assertEquals(ask(code, "roar"), { rows: [1], hover: "**Boss#roar**" });
+    }
+    assertEquals(ask("e = spawn\ne.hiss", "hiss"), {
+      rows: [2, 3],
+      hover: "**hiss**",
+    });
+    assertEquals(ask("# @param g [Array]\ndef f(g)\n  g.cell\nend", "cell"), {
+      rows: [6],
+      hover: "**Grid#cell**",
+    });
+  });
+
+  it("is a base class for a rescued error", () => {
+    assertEquals(ask("begin\n  x\nrescue => e\n  e.code\nend", "code"), {
+      rows: [5],
+      hover: "**GameError#code**",
+    });
+  });
+
+  it("is exact when the value is built in sight", () => {
+    for (
+      const code of [
+        "e = Entity.new\ne.roar",
+        "@e = Entity.new\n@e.roar",
+        "e = spawn\ne.code",
+      ]
+    ) {
+      const word = code.slice(code.lastIndexOf(".") + 1);
+      assertEquals(ask(code, word), { rows: [], hover: null }, code);
+    }
+  });
+});
+
 describe("value constants", () => {
   const src = [
     "LIMIT = 9", // 0
