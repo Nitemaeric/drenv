@@ -2,6 +2,7 @@ import {
   constantPath,
   CORE_CLASSES,
   enclosingMethod,
+  HASH_METHODS,
   hashLiteralKeys,
   literalCoreClass,
   selfKind,
@@ -118,7 +119,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   const recv = rawRecv && ownStatement(expressionOf(rawRecv));
   const chain = recv ? engineChain(ctx, uri, recv) : null;
   // `args.state.`: the fields the project assigns there.
-  const state = recv && resolver.statePath(uri, recv);
+  const state = recv && resolver.fieldPath(uri, recv);
   const fields = state
     ? resolver.fieldsOf(state, { uri, pos }).map((label) => ({
       label,
@@ -208,7 +209,9 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
           kind: 5, // Field
           detail: "hash key",
         })),
-      ];
+      ].filter(({ label }) =>
+        guess.class !== "Hash" || !HASH_METHODS.has(label)
+      );
       // A comma union completes every arm. One label per name. Core arms
       // (`Array<T>`, `Hash{K => V}`) use the core table, not the parameter.
       if ("classes" in guess && guess.classes && guess.classes.length > 1) {
@@ -596,7 +599,7 @@ const keyCompletions = (
     ? { class: "Hash", keys: hashLiteralKeys(recv) }
     : resolver.receiverType(uri, recv);
   if (guess?.class !== "Hash") return [];
-  const state = resolver.statePath(uri, recv);
+  const state = resolver.fieldPath(uri, recv);
   const keys = new Set([
     ...(state ? resolver.fieldsOf(state, { uri, pos }) : []),
     ...(guess.keys ?? []),

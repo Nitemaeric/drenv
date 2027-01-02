@@ -2,6 +2,7 @@ import {
   ADDS_ELEMENTS,
   ADDS_LISTS,
   ARRAY_CLASS_YIELDS,
+  CORE_BASELINE,
   CORE_CONSTANTS,
   coreReturn,
   ELEMENT_AT,
@@ -14,6 +15,7 @@ import {
   NUMBER_YIELDS,
   NUMBER_YIELDS_INDEXED,
   NUMERIC_CONSTANTS,
+  OBJECT_METHODS,
   ONE_ELEMENT,
   REPLACES_ELEMENTS,
   SAME_OBJECT,
@@ -133,6 +135,13 @@ const EXTRA_LITERAL: Record<string, string> = {
   subshell: "String",
   heredoc_beginning: "String",
 };
+
+/** What `h.x` calls even when the hash `h` has a key `x`: DragonRuby reads the
+ * key only where there is no such method. */
+export const HASH_METHODS: ReadonlySet<string> = new Set([
+  ...CORE_BASELINE.Hash!,
+  ...OBJECT_METHODS,
+]);
 
 const nodeClass = (n: Node): string | null =>
   LITERAL_CLASS[n.type] ?? EXTRA_LITERAL[n.type] ?? null;
@@ -1859,6 +1868,21 @@ export class Resolver implements ConstResolver {
       : null;
   }
 
+  /** `statePath`, where that reads what is stored: `args.state.h.size` of a
+   * hash is its size, whatever its key `:size` holds. */
+  fieldPath(uri: string, node: Node): string | null {
+    const path = this.statePath(uri, node);
+    return path && this.#isHashMethod(path) ? null : path;
+  }
+
+  /** The last name of `path` is a method of the hash stored before it. An
+   * entity of `args.state` gives the field instead. */
+  #isHashMethod(path: string): boolean {
+    const at = path.lastIndexOf(".");
+    return HASH_METHODS.has(path.slice(at + 1)) &&
+      this.#typeField(path.slice(0, at))?.class === "Hash";
+  }
+
   /** `node` as a path from `args` or `Kernel`: `Grid.w` is `args.grid.w`. */
   #enginePath(uri: string, node: Node): string | null {
     const path = chainPath(
@@ -2415,6 +2439,7 @@ export class Resolver implements ConstResolver {
     if (parent === "args.state") return { guess: field };
     const on = this.#typeField(parent);
     if (on && !CORE_CLASSES.has(on.class)) return null;
+    if (this.#isHashMethod(path)) return null;
     const written = this.#fields().get(parent)?.has(
       path.slice(parent.length + 1),
     );

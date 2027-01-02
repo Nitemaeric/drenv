@@ -559,3 +559,50 @@ describe("`args.outputs.debug`", () => {
     assertEquals([menu.has("watch"), menu.has("each_slice")], [false, true]);
   });
 });
+
+describe("a hash key named like a method of Hash", () => {
+  const tick = (body: string) =>
+    given({ "app/main.rb": `def tick args\n  ${body}\nend\n` });
+  const H = "{ size: 'big', count: 2, hp: 's' }";
+
+  it("the method answers `h.size`", async () => {
+    for (
+      const [body, cls] of [
+        [`args.state.h ||= ${H}\n  args.state.h.size.‸`, "times"],
+        [`args.state.h = ${H}\n  n = args.state.h.size\n  n.‸`, "times"],
+        [`h = ${H}\n  h.size.‸`, "times"],
+        [`args.state.h = ${H}\n  args.state.h.hp.‸`, "upcase"],
+        // An entity reads the field.
+        ["args.state.e.size = 'big'\n  args.state.e.size.‸", "upcase"],
+      ]
+    ) {
+      const menu = (await tick(body)).complete();
+      assertEquals(
+        ["times", "upcase"].filter((l) => menu.has(l)),
+        [cls],
+        body,
+      );
+    }
+  });
+
+  it("is listed once after a dot, as the method, and as a key after `[:`", async () => {
+    for (
+      const [set, on] of [["h =", "h"], ["args.state.h =", "args.state.h"]]
+    ) {
+      const dot = (await tick(`${set} ${H}\n  ${on}.‸`)).complete();
+      for (const name of ["size", "count", "hp"]) {
+        assertEquals(dot.all(name).length, 1, name);
+      }
+      assertEquals([dot.item("size")?.kind, dot.item("hp")?.kind], [2, 5]);
+      const keys = (await tick(`${set} ${H}\n  ${on}[:‸]`)).complete();
+      assertEquals(keys.labels.toSorted(), ["count", "hp", "size"]);
+    }
+  });
+
+  it("what its key holds is not offered on what the method returns", async () => {
+    const menu = (await tick(
+      "args.state.h = { values: { deep: 1 } }\n  args.state.h.values.‸",
+    )).complete();
+    assertEquals([menu.has("deep"), menu.has("each_slice")], [false, true]);
+  });
+});
