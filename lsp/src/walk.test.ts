@@ -74,7 +74,8 @@ describe("a tree deeper than the JS stack", () => {
 ${body}
   end
   def after_it
-    Geometry.no_such_thing(1)
+    list = [1]
+    list.each { |x| list.delete(x) }
   end
 end
 `;
@@ -92,7 +93,11 @@ end
           assertEquals(ctx.ws.defs.get(def)?.[0]?.container, "Credits");
         }
         assertEquals(messages(ctx).length, 1);
-        assertEquals(/no_such_thing/.test(messages(ctx)[0]), true);
+        // A warning that needs no engine on this machine.
+        assertEquals(
+          /`list` is .* while it's being iterated/.test(messages(ctx)[0]),
+          true,
+        );
         // What is in scope below the chain.
         const row = ctx.ws.fileText(uri)!.split("\n").length - 7;
         assertEquals(
