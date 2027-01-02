@@ -928,6 +928,10 @@ Rules 5 to 9 can go round in a circle (`@a = @b`, `@b = @a`). `#once` works each
 answer out once per edit, takes an open question for null, and reuses an answer
 that rested on such an assumption only where it still holds.
 
+A chain of calls (`list.push(1).push(2)…`) is walked with a loop, and
+`#alongChain` types each of its links once per edit, the first one first. Typed
+from its end, every link would type all the ones before it again.
+
 **Where inference may act (BINDING gate):**
 
 | consumer                                                 | may use                                                                                     |

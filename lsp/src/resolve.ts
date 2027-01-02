@@ -95,6 +95,16 @@ type Local = {
   isParam: boolean;
 };
 
+/** A number for each tree: a request may ask about one of its own, of a text
+ * the workspace does not hold. */
+const treeNumbers = new WeakMap<Tree, number>();
+let trees = 0;
+const placeIn = (uri: string, node: Node): string => {
+  let tree = treeNumbers.get(node.tree);
+  if (tree === undefined) treeNumbers.set(node.tree, tree = ++trees);
+  return `${uri}:${tree}:${node.startIndex}:${node.endIndex}:${node.type}`;
+};
+
 const placeOf = ({ uri, scope, name }: Local): string =>
   `${uri}:${scope.startIndex}:${name.text}`;
 
@@ -1855,6 +1865,17 @@ export class Resolver implements ConstResolver {
       : null;
   }
 
+  /** What `chainPath` said of each node, until the next edit. */
+  #pathsOf(): Map<string, string | null> {
+    if (this.#pathsGeneration !== this.#ws.generation) {
+      this.#paths.clear();
+      this.#pathsGeneration = this.#ws.generation;
+    }
+    return this.#paths;
+  }
+  #paths = new Map<string, string | null>();
+  #pathsGeneration = -1;
+
   /** `node` as a path from `args` or `Kernel`: `Grid.w` is `args.grid.w`. */
   #enginePath(uri: string, node: Node): string | null {
     const path = chainPath(
@@ -1862,7 +1883,9 @@ export class Resolver implements ConstResolver {
       uri,
       node,
       (name) => name in ENGINE_CONSTANTS,
+      (link, at) => this.#pathsOf().get(placeIn(at, link)),
     );
+    this.#pathsOf().set(placeIn(uri, unwrapParens(node) ?? node), path);
     const root = path?.match(/^[A-Z]\w*/)?.[0];
     return root && root in ENGINE_CONSTANTS
       ? ENGINE_CONSTANTS[root] + path!.slice(root.length)
@@ -2066,8 +2089,13 @@ export class Resolver implements ConstResolver {
   /** `type()`, worked out once per edit. Asked again while it is being worked
    * out, it is what `#assumed` says, null at first, so values that name each
    * other end. An answer that rests on such an assumption is used again only
-   * where that still holds. */
-  #once(key: string, type: () => TypeGuess | null): TypeGuess | null {
+   * where that still holds. With `assume` false nothing is assumed of `key`:
+   * asked again meanwhile, it is worked out again. */
+  #once(
+    key: string,
+    type: () => TypeGuess | null,
+    assume = true,
+  ): TypeGuess | null {
     const open = this.#assumed.get(key);
     if (open !== undefined) {
       this.#leans.set(key, open);
@@ -2083,20 +2111,46 @@ export class Resolver implements ConstResolver {
       !known || [...known.leans].some(([k, v]) => this.#assumed.get(k) !== v)
     ) {
       const leans = this.#leans = new Map();
-      this.#assumed.set(key, null);
+      if (assume) this.#assumed.set(key, null);
       try {
         // A longer chain than anyone writes: do not run out of stack.
         const guess = this.#assumed.size > MAX_OPEN ? null : type();
-        leans.delete(key);
+        if (assume) leans.delete(key);
         known = { guess, leans };
         this.#known.set(key, known);
       } finally {
-        this.#assumed.delete(key);
+        if (assume) this.#assumed.delete(key);
         this.#leans = outer;
       }
     }
     for (const [k, v] of known.leans) outer.set(k, v);
     return known.guess;
+  }
+
+  /** `type(node)`. In a chain of calls each link is typed once per edit, the
+   * first one first: typed from the last one, a chain of `n` links is `n`
+   * function calls deep, and each asks for the ones before it again. */
+  #alongChain(
+    what: string,
+    uri: string,
+    node: Node,
+    type: (link: Node) => TypeGuess | null,
+  ): TypeGuess | null {
+    if (node.type !== "call") return type(node);
+    const keyOf = (link: Node) => `${what}:${placeIn(uri, link)}`;
+    const current = this.#knownGeneration === this.#ws.generation;
+    const links = [node];
+    for (
+      let on = node.childForFieldName("receiver");
+      on?.type === "call" && !(current && this.#known.has(keyOf(on)));
+      on = on.childForFieldName("receiver")
+    ) links.push(on);
+    let guess: TypeGuess | null = null;
+    for (const link of links.reverse()) {
+      // An expression in a circle of variables is not null for that.
+      guess = this.#once(keyOf(link), () => type(link), false);
+    }
+    return guess;
   }
 
   /** The class every one of the values gives the variable `key`, or null when
@@ -2226,7 +2280,11 @@ export class Resolver implements ConstResolver {
    * (`@return`). A method without `@return` is not read. */
   #typeValue(uri: string, value: Node): TypeGuess | null {
     const node = soleValue(value);
-    if (!node) return null;
+    return node &&
+      this.#alongChain("value", uri, node, (n) => this.#typeNode(uri, n));
+  }
+
+  #typeNode(uri: string, node: Node): TypeGuess | null {
     if (node.type === "array") {
       const element = this.#typeAdded(
         node.namedChildren.filter((n) => n && n.type !== "comment").map((n) =>
@@ -2316,7 +2374,7 @@ export class Resolver implements ConstResolver {
       }
       case "binary": {
         const left = node.childForFieldName("left");
-        const operator = node.childForFieldName("operator")?.type;
+        const operator = node.childForFieldName("operator")?.text;
         if (!left || !operator) return null;
         return EITHER_SIDE.has(operator)
           ? agree(left, node.childForFieldName("right"))
@@ -2359,7 +2417,12 @@ export class Resolver implements ConstResolver {
         }
         const method = node.childForFieldName("method")?.text;
         // `break` in a block ends the call with a value of its own.
-        if (!method || node.descendantsOfType("break").length > 0) return null;
+        if (
+          !method ||
+          ["arguments", "block"].some((part) =>
+            node.childForFieldName(part)?.descendantsOfType("break").length
+          )
+        ) return null;
         const field = this.#typePath(uri, node);
         if (field) return field.guess;
         const recv = node.childForFieldName("receiver");
@@ -2701,8 +2764,10 @@ export class Resolver implements ConstResolver {
    * certain. The `return`-dispatch rule may type the immediately-prior receiver,
    * but that result is never re-fed to type a further one — the chain stops. */
   receiverType(uri: string, receiver: Node): TypeGuess | null {
-    const guess = this.#receiverType(uri, receiver);
-    return answersKnown(guess) ? guess : null;
+    return this.#alongChain("on", uri, receiver, (node) => {
+      const guess = this.#receiverType(uri, node);
+      return answersKnown(guess) ? guess : null;
+    });
   }
 
   #receiverType(uri: string, receiver: Node): TypeGuess | null {

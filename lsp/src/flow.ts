@@ -224,18 +224,30 @@ const stepOf = (n: Node): Step => {
         ensure: null,
         retries: false,
       };
-    case "call": {
-      const name = n.childForFieldName("method")?.text ?? "";
-      const recv = n.childForFieldName("receiver");
-      const block = n.childForFieldName("block");
-      return seq([
-        recv ? stepOf(recv) : NOTHING,
-        field(n, "arguments"),
-        block ? blockOf(block, keepsBlock(n, name)) : NOTHING,
-        ...(name === "raise" && !recv
-          ? [{ kind: "exit", leaves: false } as Step]
-          : []),
-      ]);
+    case "call":
+    case "element_reference": {
+      // A loop, not a call per link: a chain is as long as the text makes it.
+      const links: Step[] = [];
+      let on: Node | null = n;
+      for (;;) {
+        if (on?.type === "call") {
+          const name = on.childForFieldName("method")?.text ?? "";
+          const block = on.childForFieldName("block");
+          const recv: Node | null = on.childForFieldName("receiver");
+          if (name === "raise" && !recv) {
+            links.push({ kind: "exit", leaves: false });
+          }
+          if (block) links.push(blockOf(block, keepsBlock(on, name)));
+          links.push(field(on, "arguments"));
+          on = recv;
+        } else if (on?.type === "element_reference") {
+          const [list, ...at] = named(on);
+          links.push(seq(at.map(stepOf)));
+          on = list ?? null;
+        } else break;
+      }
+      if (on) links.push(stepOf(on));
+      return seq(links.reverse());
     }
     case "ERROR": {
       const steps: Step[] = [];
