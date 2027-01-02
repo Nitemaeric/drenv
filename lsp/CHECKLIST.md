@@ -189,8 +189,12 @@ Show every method the engine or the project can actually reach.
       method (`A::B::C.new.ax`, `Kid.new.only_other`) hovers and jumps nowhere,
       as completion offers nothing. The match by name stays when the receiver
       does not type or its chain has an engine or core class, an unresolved
-      superclass or mixin, `method_missing`, `define_method` and the like, or
-      the project defines the method on `Object`. `shipped`
+      superclass or mixin, `method_missing`, or a method name or module that is
+      computed (`define_method(name)`, `include MODS[0]`). `shipped`
+- [x] Methods a class gets from elsewhere are found: a top-level `def` or
+      `include`, patches of `Object`, `Module` and `Class`, `K.include M`,
+      `obj.extend(M)`, `K.class_eval`, `def K.x`, `class << K`. Hover and
+      definition only. `shipped`
 - [x] References. Locals and parameters stay inside the method. `name`, `name?`,
       `name!`, and `name=` stay apart. An operator method lists its definitions
       and the syntax that calls it, started from any of them, `+=` and `&:+`

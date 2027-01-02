@@ -56,6 +56,7 @@ lsp/
       navigation.ts    → workspace, resolve, analyze
       signature.ts     → workspace, engine
       diagnostics.ts   → workspace, engine, analyze, resolve, perf
+      additions.ts     methods a class gets outside its body → resolve, analyze
       engine-receiver.ts  "is this receiver the engine chain X" → resolve
       reach.ts         the project's defs `recv.word` reaches → resolve
       manifest.ts      drenv.toml diagnostics + completion (P3) → utils/manifest (repo)
@@ -565,12 +566,20 @@ perf hints are all version-independent and keep firing with an empty engine.
   reaches: a list, `[]` when it is known to reach none, `null` when that is not
   known and the match by name may stand in (a receiver that does not type, is
   `nil` or has several classes). On a core value only what the project adds to
-  that class counts. On a workspace class it is `callTargets`, and `[]` when the
-  index sees the whole chain (every superclass, `include` and `extend` on every
-  opening resolves to a workspace namespace; none is a core class or
-  `Object`/`Kernel`; no body uses `method_missing`, `define_method`, `alias`,
-  `attr_gtk`, `*_eval`, `prepend`, hooks and the like; no `Struct.new`
-  superclass) and the project does not define `word` on `Object`/`Kernel`.
+  that class counts. On a workspace class it is `callTargets`, then what
+  `additions` finds, then the project's methods on every object (`Object`,
+  `Kernel`, `Class` / `Module` for a call on a class, a top-level `def`, a
+  top-level `include`). `[]` needs the whole chain to resolve to workspace
+  namespaces (or `Comparable` and the like), no core or `Struct.new` superclass,
+  and no code that adds a method under a name it does not write.
+- `additions.ts`: `additions(ctx, places, word)` — what gives a class `word`
+  from a place the index does not file under it: `K.include M`, `obj.extend(M)`,
+  `def K.x`, `class << K`, `K.class_eval do def x`, `define_method`, `alias`,
+  `attr_*` with a string. It finds the words in the text, reads them in the
+  tree, and works out what `self` or the receiver is there. `open` is set by a
+  computed name or module, `method_missing`, `attr_gtk`, `delegate` and code in
+  a string. It runs only when `callTargets` found nothing: about 15 ms for
+  12,500 lines.
 - `signature.ts`: `signatureHelp(ctx, uri, pos)` — tree-based active param for
   engine methods and for user methods. The call is the innermost one whose
   argument list holds the cursor (`go(1, pl.foo|)` is `go`), else the one the

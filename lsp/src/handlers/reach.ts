@@ -1,15 +1,15 @@
 import { CORE_CLASSES, coreOwners } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Def } from "../types.ts";
+import {
+  additions,
+  CORE_MODULES,
+  isTopLevel,
+  place,
+  ROOTS,
+  type Side,
+} from "./additions.ts";
 import type { Ctx } from "./ctx.ts";
-
-// Ruby's implicit roots. A method the project defines on one of these is on
-// every object, so it is never "missing".
-const ROOTS = new Set(["Object", "Kernel", "BasicObject"]);
-
-// Body text that can add methods the index does not see.
-const DYNAMIC =
-  /\b(?:method_missing|respond_to_missing|define_method|define_singleton_method|alias_method|alias|attr_gtk|attr_dr|class_eval|module_eval|instance_eval|class_exec|module_exec|def_delegators?|delegate|included|extended|inherited|prepended|prepend)\b/;
 
 /** `A::B::C` read as nested block scopes: `A::B::C`, `A::B`, `A`, top. */
 const nested = (container: string): string[] => {
@@ -41,90 +41,125 @@ const openingNode = (ctx: Ctx, def: Def): Node | null => {
   return node;
 };
 
-/** True when every class and module `cls` can reach — superclasses, `include`
- * and `extend`, on every opening — is a workspace namespace the index fully
- * sees: none is an engine or core class, every name resolves, and no body
- * uses `method_missing`, `define_method`, `attr_gtk`, `prepend` and the like.
- */
-const closedChain = (ctx: Ctx, cls: string): boolean => {
+/** Where a call on `cls` finds its methods (`place`): the class or its
+ * instances, up the superclasses, with what every opening mixes in, and the
+ * roots every object has. `open` when the index does not see all of it: an
+ * engine or core superclass, or a name that does not resolve. */
+const reachOf = (
+  ctx: Ctx,
+  cls: string,
+  singleton: boolean,
+): { places: Set<string>; open: boolean } => {
   const { resolver } = ctx;
-  const seen = new Set<string>();
-  const work = [cls];
+  const places = new Set<string>();
+  for (const root of ROOTS) {
+    places.add(place("instance", root)).add(place("macro", root));
+    if (singleton) places.add(place("class", root));
+  }
+  for (const root of ["Module", "Class"]) {
+    places.add(place("macro", root));
+    if (singleton) places.add(place("instance", root));
+  }
+  let open = false;
+  const work: [Side, string][] = [[singleton ? "class" : "instance", cls]];
+  const follow = (
+    side: Side,
+    path: string,
+    scopes: string | readonly string[],
+  ) => {
+    const q = resolver.resolveConstName(path, scopes);
+    if (q) work.push([side, q]);
+    else {
+      const name = path.replace(/^::/, "");
+      if (!ROOTS.has(name) && !CORE_MODULES.has(name)) open = true;
+    }
+  };
   while (work.length > 0) {
-    const ns = work.pop()!;
-    if (seen.has(ns)) continue;
-    seen.add(ns);
-    if (CORE_CLASSES.has(ns) || ROOTS.has(ns)) return false;
+    const [side, ns] = work.pop()!;
+    const key = place(side, ns);
+    if (places.has(key)) continue;
+    places.add(key);
     const openings = openingsOf(ctx, ns);
-    if (openings.length === 0) return false;
+    if (CORE_CLASSES.has(ns) || openings.length === 0) open = true;
     for (const def of openings) {
-      const node = openingNode(ctx, def);
-      if (!node || DYNAMIC.test(node.text)) return false;
       const scopes = [ns, ...(def.cref ?? nested(def.container ?? ""))];
-      for (const mod of [...def.includes ?? [], ...def.extends ?? []]) {
-        const q = resolver.resolveConstName(mod, scopes);
-        if (!q) return false;
-        work.push(q);
+      for (const mod of def.extends ?? []) {
+        // `define_method` in a method of `mod` runs on this class.
+        if (side === "class") follow("instance", mod, scopes);
+        if (side === "instance") follow("macro", mod, scopes);
       }
-      // `class K < Struct.new(:a)` has a superclass that is not a name.
-      const superNode = node.childForFieldName("superclass");
-      if (superNode && !def.superclass) return false;
+      if (side !== "class") {
+        for (const mod of [...def.includes ?? [], ...def.prepends ?? []]) {
+          follow(side, mod, scopes);
+        }
+      }
       if (def.superclass) {
-        const q = resolver.resolveConstName(
+        follow(
+          side,
           def.superclass,
           def.superclassCref ?? nested(def.container ?? ""),
         );
-        if (!q) return false;
-        work.push(q);
+        // `class K < Struct.new(:a)` has a superclass that is not a name.
+      } else if (openingNode(ctx, def)?.childForFieldName("superclass")) {
+        open = true;
       }
     }
   }
-  return true;
+  return { places, open };
 };
 
-/** The project's defs of `word` on a core class: reopened (`class Hash`), on
- * a module it mixes in, or on every object. */
-const onCoreClass = (ctx: Ctx, cls: string, word: string): Def[] => {
-  for (const owner of [...coreOwners(cls), "Object", "Kernel"]) {
-    const own = ctx.resolver.nearestMethods(owner, word);
+/** The project's defs of `word` on every object: on `Object` or `Kernel`, on
+ * `Class` or `Module` for a call on a class, or at top level. */
+const onEveryObject = (ctx: Ctx, word: string, singleton: boolean): Def[] => {
+  const roots = [...(singleton ? ["Class", "Module"] : []), ...ROOTS];
+  for (const root of roots) {
+    const own = ctx.resolver.nearestMethods(root, word);
     if (own.length > 0) return own;
   }
-  return (ctx.ws.defs.get(word) ?? []).filter((d) =>
-    d.kind === "method" && !d.singleton && !d.container
-  );
+  return (ctx.ws.defs.get(word) ?? []).filter((d) => isTopLevel(ctx, d));
 };
 
 /** The project's defs the call `recv.word` dispatches to, for hover and
- * definition. Empty when it is known to reach none: `recv` is a core value
- * and the project does not add `word` to its class, or a workspace class
- * whose whole chain the index sees (`closedChain`), without `word` on either
- * side or on `Object` / `Kernel`. Null when that is not known, so the match by
- * name may stand in: the receiver does not type, is `nil` (where a variable
- * starts) or one of several classes, or its chain is open. */
+ * definition. Empty when it is known to reach none: `recv` is a core value or
+ * of a workspace class whose whole chain the index sees (`reachOf`), and
+ * nothing in the project can give it `word` (`additions`). Null when that is
+ * not known, so the match by name may stand in: the receiver does not type,
+ * is `nil` (where a variable starts) or one of several classes, or something
+ * may add methods whose names are not written. */
 export const reached = (
   ctx: Ctx,
   uri: string,
   recv: Node,
   word: string,
 ): Def[] | null => {
-  const { resolver, ws } = ctx;
+  const { resolver } = ctx;
   const at = resolver.receiverClass(uri, recv);
   if (!at) return null;
   const union = (resolver.receiverType(uri, recv)?.classes?.length ?? 1) > 1;
-  if (CORE_CLASSES.has(at.cls) && !at.singleton) {
-    return union || at.cls === "NilClass"
-      ? null
-      : onCoreClass(ctx, at.cls, word);
-  }
-  const targets = resolver.callTargets(uri, recv, word);
+  const core = CORE_CLASSES.has(at.cls) && !at.singleton;
+  if (core && (union || at.cls === "NilClass")) return null;
+
+  const { places, open } = core
+    ? {
+      places: new Set(
+        [...coreOwners(at.cls), ...ROOTS].map((c) => place("instance", c)),
+      ),
+      open: false,
+    }
+    : reachOf(ctx, at.cls, at.singleton);
+  const targets = core
+    ? coreOwners(at.cls).map((cls) => resolver.nearestMethods(cls, word))
+      .find((defs) => defs.length > 0) ?? []
+    : resolver.callTargets(uri, recv, word);
   if (targets.length > 0) return targets;
-  if (union || CORE_CLASSES.has(at.cls)) return null;
-  if (
-    (ws.defs.get(word) ?? []).some((d) =>
-      d.kind === "method" && ROOTS.has(d.container ?? "")
-    )
-  ) {
-    return null;
-  }
-  return closedChain(ctx, at.cls) ? [] : null;
+  if (union) return null;
+
+  const added = additions(ctx, places, word);
+  if (added.defs.length > 0) return added.defs;
+  if (open) return null;
+  const common = [...onEveryObject(ctx, word, at.singleton), ...added.common];
+  if (common.length > 0) return common;
+  // What a core class has of its own is known, whatever else is added.
+  const builtin = core && ctx.engine.coreMethods(at.cls)?.includes(word);
+  return added.open && !builtin ? null : [];
 };

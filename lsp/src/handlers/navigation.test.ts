@@ -754,7 +754,7 @@ describe("a receiver whose whole chain lacks the method", () => {
     "class K1 < GTK::Thing; end", // 19
     "class K2; include Missing; end", // 20
     "class K3; def method_missing(*a); end; end", // 21
-    "class K4; define_method(:x) { }; end", // 22
+    "class K4; NAMES.each { |n| define_method(n) { } }; end", // 22
     "class K5 < Hash; end", // 23
     "class K6 < Struct.new(:a); end", // 24
     "class Object; def everywhere; end; end", // 25
@@ -803,8 +803,8 @@ describe("a receiver whose whole chain lacks the method", () => {
 
   it("keeps the match by name when the chain has something the index cannot see", () => {
     const ctx = ctxOf({ "w.rb": src });
-    // Engine superclass, unresolved include, method_missing, define_method,
-    // a core superclass, a Struct superclass, an untyped receiver.
+    // Engine superclass, unresolved include, method_missing, define_method
+    // with a computed name, a core superclass, a Struct superclass, an untyped receiver.
     for (const line of [29, 30, 31, 32, 33, 34, 35]) {
       assertEquals(jump(ctx, line, "only_other"), [16], `line ${line}`);
       assertStringIncludes(
@@ -815,6 +815,100 @@ describe("a receiver whose whole chain lacks the method", () => {
     }
     // A method the project puts on Object is on every object.
     assertEquals(jump(ctx, 36, "everywhere"), [25]);
+  });
+});
+
+describe("methods a class gets from outside its body", () => {
+  const HEAD = [
+    "module Tools; def tool; end; end", // 0
+    "class Other; def tool; end; def self.tool; end; def zap; end; end", // 1
+    "class K; def own; end; end", // 2
+    "k = K.new", // 3
+  ];
+  /** The rows `code`'s last line jumps to, and the title it hovers. */
+  const ask = (code: string) => {
+    const lines = [...HEAD, ...code.split("\n")];
+    const ctx = ctxOf({ "w.rb": lines.join("\n") });
+    const line = lines.length - 1;
+    const pos = { line, character: lines[line].lastIndexOf(".") + 1 };
+    const shown = hover(ctx, uri("w.rb"), pos) as {
+      contents?: { value?: string };
+    };
+    return {
+      rows: definition(ctx, uri("w.rb"), pos).map((l) => l.range.start.line),
+      title: shown?.contents?.value?.match(/^\*\*(.*?)\*\*/)?.[1] ?? null,
+    };
+  };
+  // Each row is where `method(:tool)` is in Ruby 3.4.
+  const cases: [string, number, string][] = [
+    ["include Tools\nk.tool", 0, "Tools#tool"],
+    ["class Object; include Tools; end\nk.tool", 0, "Tools#tool"],
+    ["class Module; def tool; end; end\nK.tool", 4, "Module#tool"],
+    ["class Class; def tool; end; end\nK.tool", 4, "Class#tool"],
+    ["def tool; end\nk.tool", 4, "tool"],
+    ["K.include Tools\nk.tool", 0, "Tools#tool"],
+    ["K.send(:include, Tools)\nk.tool", 0, "Tools#tool"],
+    ["K.extend Tools\nK.tool", 0, "Tools#tool"],
+    ["k.extend(Tools)\nk.tool", 0, "Tools#tool"],
+    ["def wire(x) = x.extend(Tools)\nwire(k)\nk.tool", 0, "Tools#tool"],
+    ["K.class_eval do\ndef tool; end\nend\nk.tool", 5, "K#tool"],
+    ["K.instance_eval do\ndef tool; end\nend\nK.tool", 5, "K.tool"],
+    ["Object.class_eval do\ndef tool; end\nend\nk.tool", 5, "Object#tool"],
+    ["def K.tool; end\nK.tool", 4, "K.tool"],
+    ["class << K\ndef tool; end\nend\nK.tool", 5, "K.tool"],
+    ["def k.tool; end\nk.tool", 4, "tool"],
+    ["K.send(:define_method, :tool) { }\nk.tool", 4, "K#tool"],
+    ["K.attr_accessor :tool\nk.tool", 4, "K#tool"],
+    ['class K; attr_reader "tool"; end\nk.tool', 4, "K#tool"],
+    ["class K; self.attr_reader :tool; end\nk.tool", 4, "K#tool"],
+    ["class K; alias tool own; end\nk.tool", 4, "K#tool"],
+    [
+      "class Base; module Help; def tool; end; end; end\n" +
+      "class Kid < Base; include Help; end\nKid.new.tool",
+      4,
+      "Base::Help#tool",
+    ],
+    ["include Tools\n[1].tool", 0, "Tools#tool"],
+    ["Array.include Tools\n[1].tool", 0, "Tools#tool"],
+  ];
+  for (const [code, row, title] of cases) {
+    it(`are found: ${code.replaceAll("\n", "; ")}`, () => {
+      assertEquals(ask(code), { rows: [row], title });
+    });
+  }
+
+  it("match by name when a name or a module is not written out", () => {
+    for (
+      const code of [
+        "class K; include MODS[0]; end",
+        "T = Tools\nK.include T",
+        "class K; attr_reader(*FIELDS); end",
+        "K.define_method(name) { }",
+        "K.class_eval(source)",
+        "def make(x, n) = x.define_method(n) { }",
+        "module Macro; def prop(n) = define_method(n) { }; end\n" +
+        "class K; extend Macro; end",
+      ]
+    ) {
+      assert(ask(`${code}\nk.tool`).rows.includes(1), code);
+    }
+  });
+
+  it("are not taken from code about another class, or from no code", () => {
+    for (
+      const code of [
+        "Other.include Tools",
+        "class Other; define_method(name) { }; end",
+        "Other.class_eval(source)",
+        "class K; class << self; include Tools; end; end",
+        "class K; class << self; attr_accessor :tool; end; end",
+        "class K; # every alias is included here\nend",
+        'class K; def label = "delegate"; end',
+      ]
+    ) {
+      const { rows } = ask(`${code}\nk.zap`);
+      assertEquals(rows, [], code);
+    }
   });
 });
 
