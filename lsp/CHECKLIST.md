@@ -172,7 +172,8 @@ Show every method the engine or the project can actually reach.
 - [x] Mixin and superclass names follow the same cref: `include X` in
       `module A::B; class C` is `A::B::C::X`, `A::B::X`, then `::X`, never
       `A::X`. `shipped`
-- [x] `Factory.build` jumps to `def self.build`. `shipped`
+- [x] `Factory.build` jumps to `def self.build`, `Factory.new` to the
+      `initialize` it runs. `shipped`
 - [x] A call on a typed or constant receiver jumps to the one override Ruby
       calls, the same def hover names: `include`s before the superclass, and
       `extend` for `Kid.walk`. On a core value (`[].clear`, `{ x: 1 }.x`) only a

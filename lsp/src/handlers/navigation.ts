@@ -2,6 +2,7 @@ import { nodeRange } from "../analyze.ts";
 import { constantPath } from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Def, Loc, Pos, Range } from "../types.ts";
+import { constructors } from "./constructor.ts";
 import type { Ctx } from "./ctx.ts";
 import { reached } from "./reach.ts";
 
@@ -67,6 +68,9 @@ export const definition = (ctx: Ctx, uri: string, at: Pos): Loc[] => {
   const recv = call?.childForFieldName("receiver");
   const places = (defs: Def[]) =>
     uniquePlaces(defs).map(({ uri, range }) => ({ uri, range }));
+  // `Player.new` runs `Player#initialize`, as hover and signature help say.
+  const made = call && constructors(ctx, uri, call);
+  if (made?.length) return places(made);
   const typed = recv ? reached(ctx, uri, recv, word) : null;
   if (typed) return places(typed);
 

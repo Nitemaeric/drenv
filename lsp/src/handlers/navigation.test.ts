@@ -971,6 +971,43 @@ describe("a receiver of a core class", () => {
   });
 });
 
+describe("definition on new", () => {
+  const src = [
+    "class Base; def initialize(a = 1); end; end", // 0
+    "class Kid < Base; def self.make; new(2); end; end", // 1
+    "class Own; def self.new(b); end; def initialize; end; end", // 2
+    "class Bare; end", // 3
+    "class Other; def new; end; def initialize; end; end", // 4
+    "Base.new(1)", // 5
+    "Kid.new", // 6
+    "Own.new(1)", // 7
+    "Bare.new", // 8
+    "Kid.new.new", // 9
+  ].join("\n");
+
+  it("jumps to the initialize it runs, or the class's own new", () => {
+    const ctx = ctxOf({ "n.rb": src });
+    for (
+      const [line, want] of [
+        [1, [0]],
+        [5, [0]],
+        [6, [0]],
+        [7, [2]],
+        [8, []],
+        [9, []],
+      ] as const
+    ) {
+      const pos = {
+        line,
+        character: src.split("\n")[line].lastIndexOf("new") + 1,
+      };
+      const rows = definition(ctx, uri("n.rb"), pos)
+        .map((l) => l.range.start.line);
+      assertEquals(rows, [...want], `line ${line}`);
+    }
+  });
+});
+
 describe("a receiver whose class a tag declares", () => {
   const HEAD = [
     "class Entity; def update; end; end", // 0
