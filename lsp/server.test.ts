@@ -742,3 +742,21 @@ Deno.test("a burst of edits publishes diagnostics once", async () => {
     assertEquals(count() - before, 1);
   });
 });
+
+Deno.test("a watch event for a file that is already gone does not stall", async () => {
+  await withProject({ "mygame/app/a.rb": SPIN }, async (editor, uri) => {
+    const a = uri("mygame/app/a.rb");
+    await editor.open(a, SPIN);
+    const started = performance.now();
+    await editor.notify("workspace/didChangeWatchedFiles", {
+      changes: [1, 2, 3, 4, 5].map((n) => ({
+        uri: uri(`mygame/app/gone${n}.rb`),
+        type: n % 2 + 1,
+      })),
+    });
+    await editor.at("hover", a, { line: 0, character: 5 });
+    // Five full back-offs take 8 s; five short retries take 0.1 s.
+    const took = performance.now() - started;
+    assert(took < 3000, `the next reply took ${took.toFixed(0)} ms`);
+  });
+});

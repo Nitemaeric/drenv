@@ -83,17 +83,19 @@ const applyTextChanges = (text: string, changes: any[]): string => {
 };
 
 // A watch event can fire before the writer's bytes are flushed to a state a
-// separate process reads, and heavy fd pressure makes an open transiently fail;
-// a genuine deletion arrives as its own Deleted event, so a Created/Changed read
-// is worth a few short retries before we treat the file as gone.
+// separate process reads, and heavy fd pressure makes an open transiently fail.
 // Freshly created files can be transiently locked (Windows antivirus scans
 // hold them for hundreds of ms) — back off up to ~1.5s before giving up.
+// A file that is not there is not locked: it gets one short retry, since every
+// request waits behind this read, and its deletion arrives as its own event.
 const readWatchedFile = async (path: string): Promise<string> => {
   for (let attempt = 0;; attempt++) {
     try {
       return await Deno.readTextFile(path);
     } catch (error) {
-      if (attempt >= 6) throw error;
+      const gone = error instanceof Deno.errors.NotFound ||
+        error instanceof Deno.errors.IsADirectory;
+      if (attempt >= (gone ? 1 : 6)) throw error;
       await new Promise((r) => setTimeout(r, 25 * 2 ** attempt));
     }
   }
