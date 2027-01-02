@@ -23,6 +23,21 @@ export const nodeRange = (node: Node): Range => ({
   end: { line: node.endPosition.row, character: node.endPosition.column },
 });
 
+/** The comment block that ends on the line above `row`, without its `#`s.
+ * Read from the text: a comment is not reliably a sibling of what it is on. */
+export const commentAbove = (
+  lines: readonly string[],
+  row: number,
+): string | undefined => {
+  const out: string[] = [];
+  for (let r = row - 1; r >= 0; r--) {
+    const trimmed = lines[r].trim();
+    if (!trimmed.startsWith("#")) break;
+    out.unshift(trimmed.replace(/^#[ ]?/, ""));
+  }
+  return out.length > 0 ? out.join("\n") : undefined;
+};
+
 export const extractParams = (method: Node): Param[] => {
   const parameters = method.childForFieldName("parameters");
   if (!parameters) return [];
@@ -79,6 +94,33 @@ export const literalName = (node: Node | null | undefined): string | null => {
   return ["identifier", "constant", "operator", "setter"].includes(node.type)
     ? node.text
     : null;
+};
+
+/** The names in a list written out: `[:a, "b"]`, `%i[a b]`, also frozen. Null
+ * for any other value. */
+export const literalNames = (
+  node: Node | null | undefined,
+): string[] | null => {
+  let list = node;
+  while (
+    list?.type === "parenthesized_statements" ||
+    (list?.type === "call" &&
+      list.childForFieldName("method")?.text === "freeze")
+  ) {
+    list = list.type === "call"
+      ? list.childForFieldName("receiver")
+      : list.namedChild(0);
+  }
+  if (!list || !/^((symbol|string)_)?array$/.test(list.type)) return null;
+  const names = list.namedChildren.filter((n) => n?.type !== "comment").map(
+    (n) =>
+      n!.type.startsWith("bare_")
+        ? n!.text
+        : n!.type === "identifier"
+        ? null
+        : literalName(n),
+  );
+  return names.every((n) => n !== null) ? names as string[] : null;
 };
 
 /** Every parameter of a def as written, on one line. Unlike `extractParams`,

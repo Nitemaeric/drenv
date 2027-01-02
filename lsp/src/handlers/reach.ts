@@ -1,4 +1,13 @@
-import { CORE_CLASSES, coreOwners, isDeclared } from "../resolve.ts";
+import {
+  classCall,
+  CORE_CLASSES,
+  coreOwners,
+  isBlockNode,
+  isDeclared,
+  NAMES_METHOD,
+  sideAt,
+  unwrapParens,
+} from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Def } from "../types.ts";
 import {
@@ -19,11 +28,12 @@ const nested = (container: string): string[] => {
   return out;
 };
 
-/** Every `class` / `module` opening of the qualified namespace `ns`. */
+/** Every opening of the qualified namespace `ns`: `class`, `module`, and
+ * `ns = Struct.new(…)`. */
 const openingsOf = (ctx: Ctx, ns: string): Def[] => {
   const short = ns.split("::").pop()!;
   return (ctx.ws.defs.get(short) ?? []).filter((d) =>
-    (d.kind === "class" || d.kind === "module") &&
+    (d.kind === "class" || d.kind === "module" || d.made) &&
     (d.container ? `${d.container}::${short}` : short) === ns
   );
 };
@@ -79,18 +89,24 @@ const reachOf = (
     const key = place(side, ns);
     if (places.has(key)) continue;
     places.add(key);
+    if (side === "hooked") continue;
     const openings = openingsOf(ctx, ns);
     if (CORE_CLASSES.has(ns) || openings.length === 0) open = true;
     for (const def of openings) {
       const scopes = [ns, ...(def.cref ?? nested(def.container ?? ""))];
-      for (const mod of def.extends ?? []) {
+      for (
+        const mod of [...def.extends ?? [], ...def.singletonPrepends ?? []]
+      ) {
         // `define_method` in a method of `mod` runs on this class.
         if (side === "class") follow("instance", mod, scopes);
         if (side === "instance") follow("macro", mod, scopes);
       }
-      if (side !== "class") {
-        for (const mod of [...def.includes ?? [], ...def.prepends ?? []]) {
-          follow(side, mod, scopes);
+      for (const mod of [...def.includes ?? [], ...def.prepends ?? []]) {
+        if (side !== "class") follow(side, mod, scopes);
+        else {
+          // `def self.included(base)` of `mod` runs on this class.
+          const q = resolver.resolveConstName(mod, scopes);
+          if (q) work.push(["hooked", q]);
         }
       }
       if (def.superclass) {
@@ -99,8 +115,10 @@ const reachOf = (
           def.superclass,
           def.superclassCref ?? nested(def.container ?? ""),
         );
-        // `class K < Struct.new(:a)` has a superclass that is not a name.
-      } else if (openingNode(ctx, def)?.childForFieldName("superclass")) {
+        // `class K < make(:a)` has a superclass that is not a name.
+      } else if (
+        !def.made && openingNode(ctx, def)?.childForFieldName("superclass")
+      ) {
         open = true;
       }
     }
@@ -116,7 +134,7 @@ const onEveryObject = (ctx: Ctx, word: string, singleton: boolean): Def[] => {
     const own = ctx.resolver.nearestMethods(root, word);
     if (own.length > 0) return own;
   }
-  return (ctx.ws.defs.get(word) ?? []).filter((d) => isTopLevel(ctx, d));
+  return (ctx.ws.defs.get(word) ?? []).filter(isTopLevel);
 };
 
 /** The defs of `word` on the project's classes below `cls`. */
@@ -131,11 +149,41 @@ const inSubclasses = (ctx: Ctx, cls: string, word: string): Def[] => {
         up === cls || index.get(up)?.superclass?.replace(/^::/, "") === cls
       );
   const found = [...index].flatMap(([ns, def]) =>
-    def.kind === "class" && ns !== cls && below(ns)
+    (def.kind === "class" || def.made === "Class") && ns !== cls && below(ns)
       ? resolver.nearestMethods(ns, word)
       : []
   );
   return [...new Set(found)];
+};
+
+/** `reachOf` for a value of a core class. */
+const corePlaces = (cls: string): Set<string> =>
+  new Set([...coreOwners(cls), ...ROOTS].map((c) => place("instance", c)));
+
+/** The project's methods on `cls` (or, not `singleton`, on its instances) that
+ * `reachedOn` finds, nearest first: its own and inherited ones, what code outside
+ * its body adds (`additions`), and what is on every object. Left out is what
+ * only may be there: an addition to a receiver that does not type, and a
+ * top-level `def`, which is not written after a dot. `word` picks one name. */
+export const reachable = (
+  ctx: Ctx,
+  cls: string,
+  singleton: boolean,
+  word: string | null = null,
+): Def[] => {
+  const { resolver } = ctx;
+  const core = CORE_CLASSES.has(cls) && !singleton;
+  const places = core ? corePlaces(cls) : reachOf(ctx, cls, singleton).places;
+  const own = core
+    ? coreOwners(cls).flatMap((c) => resolver.methodsOf(c))
+    : resolver.methodsOf(cls, { singleton });
+  const { defs, common } = additions(ctx, places, word);
+  const roots = [...(singleton ? ["Class", "Module"] : []), ...ROOTS]
+    .flatMap((root) => resolver.methodsOf(root));
+  return [...new Set([...own, ...defs, ...roots, ...common])].filter((d) =>
+    (word === null || d.name === word) &&
+    (core || own.includes(d) || !resolver.undefines(cls, d.name!, singleton))
+  );
 };
 
 /** The project's defs the call `recv.word` dispatches to, for hover and
@@ -147,7 +195,7 @@ const inSubclasses = (ctx: Ctx, cls: string, word: string): Def[] => {
  * not known, so the match by name may stand in: the receiver does not type,
  * is `nil` (where a variable starts) or one of several classes, or something
  * may add methods whose names are not written. */
-export const reached = (
+const reachedOn = (
   ctx: Ctx,
   uri: string,
   recv: Node,
@@ -162,12 +210,7 @@ export const reached = (
   if (core && (union || at.cls === "NilClass")) return null;
 
   const { places, open } = core
-    ? {
-      places: new Set(
-        [...coreOwners(at.cls), ...ROOTS].map((c) => place("instance", c)),
-      ),
-      open: false,
-    }
+    ? { places: corePlaces(at.cls), open: false }
     : reachOf(ctx, at.cls, at.singleton);
   const targets = core
     ? coreOwners(at.cls).map((cls) => resolver.nearestMethods(cls, word))
@@ -175,6 +218,7 @@ export const reached = (
     : resolver.callTargets(uri, recv, word);
   if (targets.length > 0) return targets;
   if (union) return null;
+  if (!core && resolver.undefines(at.cls, word, at.singleton)) return [];
 
   const added = additions(ctx, places, word);
   if (added.defs.length > 0) return added.defs;
@@ -182,10 +226,153 @@ export const reached = (
     const below = inSubclasses(ctx, at.cls, word);
     if (below.length > 0) return below;
   }
-  if (open) return null;
-  const common = [...onEveryObject(ctx, word, at.singleton), ...added.common];
+  // The class of `x.class` may be a subclass.
+  if (open || classCall(unwrapParens(recv) ?? recv)) return null;
+  const common = [
+    ...onEveryObject(ctx, word, at.singleton),
+    ...added.common,
+    ...added.loose,
+  ];
   if (common.length > 0) return common;
   // What a core class has of its own is known, whatever else is added.
   const builtin = core && ctx.engine.coreMethods(at.cls)?.includes(word);
   return added.open && !builtin ? null : [];
+};
+
+/** Whether the block `node` is in, if any, may run with another `self`. */
+const inBlock = (node: Node): boolean => {
+  for (let p = node.parent; p; p = p.parent) {
+    if (isBlockNode(p)) return true;
+    if (/^((singleton_)?(method|class)|module)$/.test(p.type)) return false;
+  }
+  return false;
+};
+
+/** The project's defs a bare `word` or `self.word` at `node` reaches, in
+ * Ruby's order: the class around it on the side `self` is on, what code outside
+ * its body adds to that, then what every object has, a top-level `def` too.
+ * After those, what its subclasses have: a base class may call what they
+ * define. Empty and null as for `reachedOn`; in a module, whose includers are not
+ * all known, and in a block a miss is never certain. */
+const reachedFromSelf = (
+  ctx: Ctx,
+  node: Node,
+  word: string,
+): Def[] | null => {
+  const { resolver } = ctx;
+  const side = sideAt(node);
+  if (side === "skip") return null;
+  const ns = resolver.enclosingNamespace(node);
+  const cls = ns || "Object";
+  const singleton = side === "singleton";
+  // Outside every class `self` is the main object: `def self.x` is there too.
+  const own = ns
+    ? resolver.nearestMethods(ns, word, singleton)
+    : (ctx.ws.defs.get(word) ?? []).filter((d) =>
+      d.kind === "method" && d.singleton && !d.container
+    );
+  if (own.length > 0) return own;
+  if (ns && resolver.undefines(ns, word, singleton)) return [];
+  const { places, open } = reachOf(ctx, cls, singleton);
+  const added = additions(ctx, places, word);
+  if (added.defs.length > 0) return added.defs;
+  const common = [...onEveryObject(ctx, word, singleton), ...added.common];
+  if (common.length > 0) return common;
+  const below = ns && !singleton ? inSubclasses(ctx, ns, word) : [];
+  if (below.length > 0) return below;
+  const certain = !inBlock(node) && !added.open && added.loose.length === 0 &&
+    (!ns ||
+      (!open && resolver.namespaceIndex().get(ns)?.kind === "class"));
+  return certain ? [] : null;
+};
+
+/** The methods unary operators call. */
+export const UNARY: Record<string, string> = {
+  "-": "-@",
+  "+": "+@",
+  "!": "!",
+  "not": "!",
+  "~": "~",
+};
+
+/** Control flow, not methods. */
+export const NOT_METHODS = new Set(["&&", "||", "and", "or"]);
+
+/** The call the operator token `node` makes: `v + w` calls `+` on `v`, `-v`
+ * calls `-@`, `v[0]` calls `[]` and `v[0] = 1` calls `[]=`. `names` is what Ruby
+ * tries in turn: `!=` is `==` where a class has none of its own. `tight`: the
+ * token is hard to tell from the word before it, or reads as an assignment, so
+ * only a method that is found counts. */
+const operatorCall = (
+  node: Node,
+): { recv: Node | null; names: string[]; tight: boolean } | null => {
+  const parent = node.parent;
+  if (!parent || node.isNamed) return null;
+  const op = node.text;
+  const field = (name: string) => parent.childForFieldName(name);
+  if (parent.type === "binary") {
+    if (field("operator")?.id !== node.id || NOT_METHODS.has(op)) return null;
+    const names = op === "!=" ? [op, "=="] : op === "!~" ? [op, "=~"] : [op];
+    return { recv: field("left"), names, tight: false };
+  }
+  if (parent.type === "unary") {
+    const recv = field("operand");
+    const name = Object.hasOwn(UNARY, op) ? UNARY[op] : null;
+    return name ? { recv, names: [name], tight: false } : null;
+  }
+  if (parent.type === "operator_assignment") {
+    const name = op.slice(0, -1);
+    return field("operator")?.id === node.id && !NOT_METHODS.has(name)
+      ? { recv: field("left"), names: [name], tight: true }
+      : null;
+  }
+  if (parent.type !== "element_reference" || !/^[[\]]$/.test(op)) return null;
+  const up = parent.parent;
+  const set = up?.type === "left_assignment_list" ||
+    (up?.type === "assignment" &&
+      up.childForFieldName("left")?.id === parent.id);
+  return { recv: field("object"), names: [set ? "[]=" : "[]"], tight: true };
+};
+
+/** The method the operator `node` names, and the defs it reaches as `reached`
+ * has them. Null when `node` is no operator, or `tight` and nothing is found. */
+export const reachedByOperator = (
+  ctx: Ctx,
+  uri: string,
+  node: Node | null | undefined,
+): { name: string; defs: Def[] | null } | null => {
+  const call = node && operatorCall(node);
+  if (!call?.recv) return null;
+  const on = unwrapParens(call.recv) ?? call.recv;
+  let defs: Def[] | null = null;
+  for (const name of call.names) {
+    defs = on.type === "self"
+      ? reachedFromSelf(ctx, on, name)
+      : reachedOn(ctx, uri, call.recv, name);
+    if (defs?.length) return { name, defs };
+  }
+  return call.tight ? null : { name: call.names[0], defs };
+};
+
+/** The defs the call of `word` whose method name is `node` reaches, on its
+ * receiver (`reachedOn`) or on `self`. Null for a node that is no call. */
+export const reached = (
+  ctx: Ctx,
+  uri: string,
+  node: Node | null | undefined,
+  word: string,
+): Def[] | null => {
+  const parent = node?.parent;
+  if (!node || !parent) return null;
+  const call = parent.type === "call" &&
+      parent.childForFieldName("method")?.id === node.id
+    ? parent
+    : null;
+  const recv = call?.childForFieldName("receiver") ?? null;
+  if (recv && unwrapParens(recv)?.type !== "self") {
+    return reachedOn(ctx, uri, recv, word);
+  }
+  return node.type === "identifier" && !NAMES_METHOD.has(parent.type)
+    ? reachedFromSelf(ctx, node, word)
+    : null;
 };

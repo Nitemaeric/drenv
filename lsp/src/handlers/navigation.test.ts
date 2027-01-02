@@ -231,7 +231,7 @@ describe("definition", () => {
     const src = [
       "module Foo",
       "  class Bar",
-      "    def baz",
+      "    def self.baz",
       "    end",
       "  end",
       "  def baz",
@@ -381,7 +381,7 @@ describe("definition", () => {
     const src = [
       "module Foo",
       "  class Bar",
-      "    def baz",
+      "    def self.baz",
       "    end",
       "  end",
       "  def baz",
@@ -756,7 +756,7 @@ describe("a receiver whose whole chain lacks the method", () => {
     "class K3; def method_missing(*a); end; end", // 21
     "class K4; NAMES.each { |n| define_method(n) { } }; end", // 22
     "class K5 < Hash; end", // 23
-    "class K6 < Struct.new(:a); end", // 24
+    "class K6 < Struct.new(*FIELDS); end", // 24
     "class Object; def everywhere; end; end", // 25
     "A::B::C.new.ax", // 26
     "Kid.new.only_other", // 27
@@ -804,7 +804,7 @@ describe("a receiver whose whole chain lacks the method", () => {
   it("keeps the match by name when the chain has something the index cannot see", () => {
     const ctx = ctxOf({ "w.rb": src });
     // Engine superclass, unresolved include, method_missing, define_method
-    // with a computed name, a core superclass, a Struct superclass, an untyped receiver.
+    // with a computed name, a core superclass, a Struct of computed members, an untyped receiver.
     for (const line of [29, 30, 31, 32, 33, 34, 35]) {
       assertEquals(jump(ctx, line, "only_other"), [16], `line ${line}`);
       assertStringIncludes(

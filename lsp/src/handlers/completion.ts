@@ -4,18 +4,21 @@ import {
   enclosingMethod,
   hashLiteralKeys,
   literalCoreClass,
+  madeIn,
   selfKind,
   unwrapParens,
 } from "../resolve.ts";
 import { attrGtkMethods } from "../chain.ts";
 import type { Node, Tree } from "../ruby.ts";
 import type { Def, Pos } from "../types.ts";
+import { isTopLevel } from "./additions.ts";
 import type { Ctx } from "./ctx.ts";
 import {
   engineChain,
   engineConstant,
   ownStatement,
 } from "./engine-receiver.ts";
+import { reachable } from "./reach.ts";
 import { formatType, settled } from "./signature.ts";
 import {
   BODY_METHODS,
@@ -51,6 +54,20 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         column: pos.character - 1,
       })?.type === "comment"
   ) return [];
+
+  /** What the project adds to a core class, then what the class has. */
+  const coreGroups = (cls: string): Group[] => {
+    const added = instanceCompletions(ctx, uri, cls);
+    const own = new Set((added as { label: string }[]).map((i) => i.label));
+    return [
+      { origin: "user", items: added },
+      {
+        origin: "provided",
+        items: (completeCore(cls) as { label: string }[])
+          .filter((i) => !own.has(i.label)),
+      },
+    ];
+  };
 
   const completeCore = (cls: string): unknown[] => {
     const docs = engine.methodDocs(cls);
@@ -175,7 +192,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     : engine.literalClass(prefix);
   if (cls) {
     return ranked([
-      { origin: "provided", items: completeCore(cls) },
+      ...coreGroups(cls),
       objectGroup(),
     ], typed);
   }
@@ -226,7 +243,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       if (CORE_CLASSES.has(guess.class)) {
         return ranked([
           { origin: "user", items: keyItems },
-          { origin: "provided", items: completeCore(guess.class) },
+          ...coreGroups(guess.class),
           objectGroup(),
         ], typed);
       }
@@ -290,6 +307,15 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         objectGroup(),
       ], typed);
     }
+    // `self.class.`, `player.class.`
+    const made = resolver.receiverClass(uri, recv);
+    if (made?.singleton) {
+      return ranked([
+        { origin: "user", items: methodCompletions(ctx, uri, made.cls, true) },
+        constantGroup(ctx, made.cls) ?? moduleGroup("class"),
+        objectGroup(),
+      ], typed);
+    }
     // A receiver we can't type is still an object, and answers what every
     // object does. Never the bare-identifier list below (every class/method
     // name), which is meaningless after a dot.
@@ -307,10 +333,12 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
   // Class methods, the eigenclass, and the class body call singleton methods.
   // Instance methods keep the instance list. `class << other` reaches neither.
   const kind = node ? selfKind(node) : "instance";
-  const selfAncestors = node && kind === "instance"
-    ? resolver.ancestors(resolver.enclosingNamespace(node))
-    : [];
-  const selfChain = new Set(selfAncestors);
+  // Each method of `self`, with its place in Ruby's lookup order.
+  const ownOrder = new Map<Def, number>(
+    (node && kind === "instance"
+      ? resolver.methodsOf(resolver.enclosingNamespace(node))
+      : []).map((def, i) => [def, i]),
+  );
 
   const items: { label: string; [k: string]: unknown }[] = resolver
     .localsInScope(uri, pos).map((
@@ -327,10 +355,7 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
     const isConst = locs.some((l) => l.kind === "class" || l.kind === "module");
     const isValue = locs.some((l) => l.kind === "constant");
     const reachableMethod = kind === "instance" &&
-      locs.some((l) =>
-        l.kind === "method" && !l.singleton &&
-        (!l.container || selfChain.has(l.container))
-      );
+      locs.some((l) => isTopLevel(l) || ownOrder.has(l));
     if (!isConst && !isValue && !reachableMethod) continue;
 
     // Only what the name means here: another class's `hp`, or a `Door` in
@@ -345,13 +370,24 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       });
       continue;
     }
-    const meant = reachableMethods(locs, selfAncestors);
+    const meant = reachableMethods(locs, ownOrder);
     items.push({
       label: name,
       kind: 3, // Function
       ...methodDetail(ctx, uri, name, meant),
       ...methodDoc(ctx, meant),
     });
+  }
+  if (kind === "instance") {
+    // `K.include M`, a top-level `include Tools`: in no class body, so not in
+    // the loop above.
+    const known = new Set(items.map((i) => i.label));
+    const ns = node && resolver.enclosingNamespace(node);
+    items.push(
+      ...(methodCompletions(ctx, uri, ns || "Object", false) as {
+        label: string;
+      }[]).filter((i) => !known.has(i.label)).map((i) => ({ ...i, kind: 3 })),
+    );
   }
   if (node && kind === "singleton") {
     const ns = resolver.enclosingNamespace(node);
@@ -459,14 +495,12 @@ const keywordsAt = (prefix: string, typed: string): unknown[] => {
 const byLabel = (a: { label: string }, b: { label: string }): number =>
   a.label < b.label ? -1 : a.label > b.label ? 1 : 0;
 
-/** The defs of a method called bare, nearest class in `ancestors` first, else
- * the top-level ones. */
-const reachableMethods = (locs: Def[], ancestors: string[]): Def[] => {
-  const methods = locs.filter((l) => l.kind === "method" && !l.singleton);
-  const owned = ancestors.flatMap((ns) =>
-    methods.filter((l) => l.container === ns)
-  );
-  return owned.length > 0 ? owned : methods.filter((l) => !l.container);
+/** The defs of a method called bare: those in `order`, nearest class first,
+ * else the top-level ones. */
+const reachableMethods = (locs: Def[], order: Map<Def, number>): Def[] => {
+  const owned = locs.filter((l) => order.has(l))
+    .sort((a, b) => order.get(a)! - order.get(b)!);
+  return owned.length > 0 ? owned : locs.filter(isTopLevel);
 };
 
 /** The defs of a constant written bare at `node`: those Ruby's lookup finds,
@@ -503,6 +537,10 @@ const constantKind = (locs: { kind?: string }[]): number =>
  * of a class or module body the cursor is past the body, on the `class` node
  * itself, whose parents are the scopes outside it: its `end` stands in. */
 const bodyNode = (here: Node, pos: Pos): Node => {
+  // `Point = Struct.new(:x) do … end` is a class body as well.
+  if (madeIn(here) !== null) {
+    return pos.line > here.startPosition.row ? here.lastChild ?? here : here;
+  }
   if (here.type !== "class" && here.type !== "module") return here;
   const header = here.childForFieldName("superclass") ??
     here.childForFieldName("name");
@@ -944,9 +982,9 @@ const instanceCompletions = (
     (i as { label: string }).label !== "initialize"
   );
 
-/** Instance (`singleton` false) or class methods of a workspace class, nearest
- * ancestor first, including `include` / `extend`: its own, then each parent's,
- * as `methodsOf` walks them. */
+/** Instance (`singleton` false) or class methods the project gives a class,
+ * nearest ancestor first, including `include` / `extend`: its own, then each
+ * parent's, then those from outside its body (`reachable`). */
 const methodCompletions = (
   ctx: Ctx,
   uri: string,
@@ -954,12 +992,7 @@ const methodCompletions = (
   singleton: boolean,
 ): unknown[] => {
   const byName = new Map<string, Def[]>();
-  for (
-    const def of ctx.resolver.methodsOf(
-      qualified,
-      singleton ? { singleton: true } : {},
-    )
-  ) {
+  for (const def of reachable(ctx, qualified, singleton)) {
     const copies = byName.get(def.name!);
     if (copies) copies.push(def);
     else byName.set(def.name!, [def]);
@@ -982,7 +1015,9 @@ const methodDetail = (
   defs: Def[],
 ): { detail?: string } => {
   const target = settled(
-    defs.filter((d) => d.container === defs[0]?.container),
+    defs.filter((d) =>
+      d.container === defs[0].container && !d.singleton === !defs[0].singleton
+    ),
     uri,
   );
   if (!target || !/^[\p{L}_][\p{L}\p{N}_]*[?!]?$/u.test(name)) return {};

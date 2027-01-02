@@ -94,6 +94,10 @@ export type Def = Loc & {
   //                       `include A, B` is stored `B`, `A` (`include B; include A`)
   extends?: string[]; // `extend X`, ordered like `includes`
   prepends?: string[]; // `prepend X`, ordered like `includes`
+  removed?: {…}[]; // `undef_method` / `remove_method` names in this body
+  elsewhere?: boolean; // in a block that runs in a class that is not certain
+  singletonPrepends?: string[]; // `prepend X` inside `class << self`
+  made?: "Struct" | "Data" | "Class" | "Module"; // by `X = Struct.new(:a)` etc.
 };
 export type Param = {
   label: string;
@@ -333,12 +337,14 @@ export class Workspace {
    * at top level; kind `constant`, resolved like a class by `resolveConst`),
    * attr_reader/writer/accessor defs, `alias`, `alias_method` and
    * `define_method` with a literal name, `def K.x` and `class << K` in the
-   * body of `K` or at top level, superclass capture, `include`/
+   * body of `K` or at top level (`K.class_eval do` too; where the class is not
+   * certain the method is `elsewhere`, neither its nor top-level), superclass
+   * capture, `include`/
    * `extend`/`prepend` module-name capture on the enclosing namespace,
    * `X = Struct.new(:a) do … end` / `X = Class.new(Base) do … end` as class
-   * bodies of the constant `X` (Struct members become readers and writers,
-   * those of `class X < Struct.new(:a)` too,
-   * `Base` its superclass), line-walk docAbove
+   * bodies of the constant `X`, as for `Data.define` and `Module.new` (Struct
+   * members become readers and writers, those of `class X < Struct.new(:a)`
+   * too, `Base` its superclass; constants in the block stay outside `X`), line-walk docAbove
    * (comments are NOT reliable tree siblings). If the parser throws, the text
    * is still stored, the tree is that of a blank text of the same lines, the
    * file has no defs, and `parseError(uri)` is set until a parse succeeds;
@@ -424,7 +430,8 @@ export class Resolver implements ConstResolver {
    * in `module A::B; class C` searches `A::B::C`, `A::B`, then `::X`, never
    * `A::X`. A path `A::B` the index does not hold as written is `A` from
    * here, then `B` in `A` or its ancestors, stopping at `Object` (Ruby does
-   * not find a top-level constant through `Foo::`). */
+   * not find a top-level constant through `Foo::`). Top level is also what
+   * `class Object` holds. In `class << self` it comes before the ancestors. */
   resolveConstName(
     path: string,
     container: string | readonly string[],
@@ -435,15 +442,16 @@ export class Resolver implements ConstResolver {
    * modules it `include`s, then its superclass's ancestors. Each call inserts
    * the module's own ancestors next to the class, so a later call is nearer and
    * `include A, B` is `include B; include A`; a module already in the chain
-   * (or, for `include`, in the superclass's) is not added again. Reopened
+   * (or, for `include`, in the superclass's) is not added again, unless the
+   * superclass took it further down the same file. Reopened
    * classes contribute their calls in index order. Cycle-guarded. `extend`
    * adds singleton methods, so it's excluded here (see methodsOf's singleton
    * branch). */
   ancestors(qualified: string): string[];
   /** Instance (default) or singleton methods reachable on a class. Instance:
    * walks `ancestors`. Singleton: the singleton class's ancestors, built the
-   * same way: each class in the superclass chain contributes its own
-   * `def self.x` methods, then the instance methods of the modules it
+   * same way: each class in the superclass chain contributes the modules its
+   * `class << self` `prepend`s, its own `def self.x` methods, then the instance methods of the modules it
    * `extend`s. */
   methodsOf(qualified: string, opts?: { singleton?: boolean }): Def[];
   /** Every copy of `name` in the nearest owner of `methodsOf`'s order (a
@@ -459,7 +467,7 @@ export class Resolver implements ConstResolver {
     recv: Node,
   ): { cls: string; singleton: boolean } | null;
   /** The defs `recv.name` dispatches to: `nearestMethods` on the receiver's
-   * class and side, the other side when that is empty. Hover and definition
+   * class and side, never the other side. Hover and definition
    * both read this, so they name the same override (`extend` before the
    * superclass for `Kid.walk`). */
   callTargets(uri: string, recv: Node, name: string): Def[];
@@ -605,7 +613,7 @@ perf hints are all version-independent and keep firing with an empty engine.
   `{uri, range}` payloads (strip Def extras). References match the word as text,
   with `name`, `name?`, `name!`, and `name=` distinct; setters (`name=`) and
   operator methods are read from the tree (definitions and calling syntax).
-- `reach.ts`: `reached(ctx, uri, recv, word)` — the project's defs the call
+- `reach.ts`: `reached(ctx, uri, node, word)` — the project's defs the call
   reaches: a list, `[]` when it is known to reach none, `null` when that is not
   known and the match by name may stand in (a receiver that does not type, is
   `nil` or has several classes). On a core value only what the project adds to
@@ -615,16 +623,23 @@ perf hints are all version-independent and keep firing with an empty engine.
   top-level `include`). Where a tag declares the class (`@param e [Entity]`, a
   variable holding it included) or it is a rescued error, its subclasses'
   methods count before those last. `[]` needs the whole chain to resolve to
-  workspace namespaces (or `Comparable` and the like), no core or `Struct.new`
-  superclass, and no code that adds a method under a name it does not write.
+  workspace namespaces (or `Comparable` and the like), no core superclass or
+  `Struct.new(*FIELDS)`, and no code that adds a method under a name it does not
+  write. A bare `word` and `self.word` go the same way from the class around
+  them, on the side `self` is on, then to its subclasses. `[]` also needs the
+  call to be outside every block, and in a class or at top level, not in a
+  module. `reachedByOperator(ctx, uri, node)` does the same for the operator
+  token `node`. `reachable(ctx, cls, singleton, word?)` lists the same methods
+  by class, for completion and for a call on `self` in signature help.
 - `additions.ts`: `additions(ctx, places, word)` — what gives a class `word`
   from a place the index does not file under it: `K.include M`, `obj.extend(M)`,
   `def K.x`, `class << K`, `K.class_eval do def x`, `define_method`, `alias`,
   `attr_*` with a string. It finds the words in the text, reads them in the
   tree, and works out what `self` or the receiver is there. `open` is set by a
   computed name or module, `method_missing`, `attr_gtk`, `delegate` and code in
-  a string. It runs only when `callTargets` found nothing: about 15 ms for
-  12,500 lines.
+  a string. Hover, definition and signature help run it only when `callTargets`
+  found nothing; completion, through `reachable`, with `word` null for every
+  name: about 15 ms for 12,500 lines.
 - `signature.ts`: `signatureHelp(ctx, uri, pos)` — tree-based active param for
   engine methods and for user methods. The call is the innermost one whose
   argument list holds the cursor (`go(1, pl.foo|)` is `go`), else the one the

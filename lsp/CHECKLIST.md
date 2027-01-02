@@ -163,7 +163,7 @@ Show every method the engine or the project can actually reach.
       parameters. Constants include values (`MAX = 3`, `Point = Struct.new(…)`),
       bare or as `Kid::MAX`, with hover. `Kid::MAX` also finds a `MAX` from
       `Kid`'s superclass or mixins, but never a top-level one.
-      `Point = Struct.new(:x, :y) do … end` and
+      `Point = Struct.new(:x, :y) do … end`, `Data.define(:x)`, `Module.new` and
       `Klass = Class.new(Base) do …
       end` are classes: the block's methods,
       the members `x`, `x=`, and `Base`'s methods are on their instances.
@@ -178,14 +178,19 @@ Show every method the engine or the project can actually reach.
       `initialize` it runs. `shipped`
 - [x] A call on a typed or constant receiver jumps to the one override Ruby
       calls, the same def hover names: `include`s before the superclass, and
-      `extend` for `Kid.walk`. On a core value (`[].clear`, `{ x: 1 }.x`) only a
-      method the project adds to that class counts. `shipped`
+      `extend` for `Kid.walk`. An instance method called on the class, or a
+      class method on an instance, answers nothing. On a core value (`[].clear`,
+      `{ x: 1 }.x`) only a method the project adds to that class counts.
+      `shipped`
 - [x] A bare `x` and `self.x` reach only the side `self` is on: instance methods
-      in `def y`, class methods in `def self.y` and the class body. `shipped`
+      in `def y`, class methods in `def self.y` and the class body. After the
+      class chain comes a top-level `def x`, then a subclass's `x`, never an
+      unrelated class's; in a module or a block the match by name stays when
+      none of those has it. `shipped`
 - [x] Mixins follow Ruby's `ancestors`: `include A, B` and `extend A, B` put `A`
       first, a later `include` is nearer, a repeated one does nothing, and
-      `prepend P` answers before the class's own method. Hover, definition,
-      completion and signature help share it. `shipped`
+      `prepend P` answers before the class's own method, in `class << self` too.
+      Hover, definition, completion and signature help share it. `shipped`
 - [x] A module's `def self.helper` stays on the module: `Kid.helper` through
       `extend Walk` and `Kid.new.helper` through `include Walk` hover, jump,
       complete and sign nothing. A superclass's `Kid.create` still does.
@@ -201,8 +206,18 @@ Show every method the engine or the project can actually reach.
       `shipped`
 - [x] Methods a class gets from elsewhere are found: a top-level `def` or
       `include`, patches of `Object`, `Module` and `Class`, `K.include M`,
-      `obj.extend(M)`, `K.class_eval`, `def K.x`, `class << K`. Hover and
-      definition only. `shipped`
+      `obj.extend(M)`, `K.class_eval`, `def K.x`, `class << K`, a `base.extend`
+      in `def self.included(base)`. Hover, definition, completion and signature
+      help agree. Two are not in the menu after a dot: a top-level `def`, and an
+      addition to a receiver that does not type. `shipped`
+- [x] `attr_reader(*FIELDS)` adds the names where `FIELDS` is a list written
+      out. `undef_method :x` and `undef x` end the lookup, `remove_method :x`
+      uncovers the inherited one. `self.class.x` is a call on the class.
+      `shipped`
+- [x] Operators are calls on their receiver: `v + w`, `v += w`, `-v`, `v[0]`,
+      `v[0] = 1` and `v != w` (`==`) hover and jump to the def in `v`'s class,
+      or to nothing. On a receiver that does not type, a binary or unary
+      operator lists every class's. `shipped`
 - [x] References. Locals and parameters stay inside the method. `name`, `name?`,
       `name!`, and `name=` stay apart. An operator method lists its definitions
       and the syntax that calls it, started from any of them, `+=` and `&:+`

@@ -360,14 +360,36 @@ const symbolPairs = (
   return out;
 };
 
-/** `Struct.new(…)`, `Class.new(…)` and `Module.new` make a class or module. */
-const madeNamespace = (value: Node | null): "class" | "module" | null => {
+/** What makes the class or module in `Struct.new(…)`, `Data.define(…)`,
+ * `Class.new(…)` and `Module.new`. Null for any other value. */
+export const factoryOf = (
+  value: Node | null,
+): "Struct" | "Data" | "Class" | "Module" | null => {
   if (value?.type !== "call") return null;
-  if (value.childForFieldName("method")?.text !== "new") return null;
   const made = constantPath(value.childForFieldName("receiver"))
     ?.replace(/^::/, "");
-  if (made === "Module") return "module";
-  return made === "Struct" || made === "Class" ? "class" : null;
+  const method = value.childForFieldName("method")?.text;
+  if (made === "Data") return method === "define" ? made : null;
+  return method === "new" &&
+      (made === "Struct" || made === "Class" || made === "Module")
+    ? made
+    : null;
+};
+
+/** The constant a `do … end` is the class body of: `Point` for the block of
+ * `Point = Struct.new(:x) do`. Null for any other node. */
+export const madeIn = (block: Node): string | null => {
+  const call = isBlockNode(block) ? block.parent : null;
+  if (!factoryOf(call)) return null;
+  let value = call!;
+  while (value.parent?.type === "parenthesized_statements") {
+    value = value.parent;
+  }
+  const assignment = value.parent;
+  return assignment?.type === "assignment" &&
+      assignment.childForFieldName("right")?.id === value.id
+    ? constantPath(assignment.childForFieldName("left"))
+    : null;
 };
 
 /** A literal receiver node names its core class outright. */
@@ -405,8 +427,8 @@ export const selfKind = (selfNode: Node): SelfKind => {
   let kind: SelfKind = "instance";
   for (const n of chain) {
     if (
-      (n.type === "class" || n.type === "module") &&
-      n.childForFieldName("name")
+      ((n.type === "class" || n.type === "module") &&
+        n.childForFieldName("name")) || madeIn(n) !== null
     ) {
       mode = "instance";
       kind = "singleton";
@@ -441,15 +463,21 @@ export const selfKind = (selfNode: Node): SelfKind => {
 };
 
 /** Nodes whose identifier names a method and does not call it. */
-const NAMES_METHOD = new Set(["method", "singleton_method", "alias", "undef"]);
+export const NAMES_METHOD = new Set([
+  "method",
+  "singleton_method",
+  "alias",
+  "undef",
+]);
 
 /** `selfKind`, and what a block changes: `define_method(:x) { … }` runs on an
  * instance. `skip` in a block whose `self` is not known. */
-const sideAt = (node: Node): SelfKind => {
+export const sideAt = (node: Node): SelfKind => {
   for (let p: Node | null = node; p; p = p.parent) {
     if (
       p.type === "method" || p.type === "singleton_method" ||
-      p.type === "singleton_class" || p.type === "class" || p.type === "module"
+      p.type === "singleton_class" || p.type === "class" ||
+      p.type === "module" || madeIn(p) !== null
     ) break;
     const call = isBlockNode(p) && p.parent?.type === "call" ? p.parent : null;
     const name = call?.childForFieldName("method")?.text ?? "";
@@ -508,7 +536,7 @@ const enclosingClass = (node: Node): Node | null => {
   return null;
 };
 
-const isAssignNode = (n: Node): boolean =>
+export const isAssignNode = (n: Node): boolean =>
   n.type === "assignment" || n.type === "operator_assignment";
 
 /** The statements `additionTo` reads. */
@@ -796,6 +824,13 @@ export const unwrapParens = (node: Node | null | undefined): Node | null => {
   return cur;
 };
 
+/** The `x` of `x.class`, out of its parentheses. */
+export const classCall = (node: Node): Node | null =>
+  node.type === "call" && node.childForFieldName("method")?.text === "class" &&
+    !node.childForFieldName("arguments")
+    ? unwrapParens(node.childForFieldName("receiver"))
+    : null;
+
 /** Constant path text, or null when a segment is a call.
  * `(Game)::Host` is `Game::Host`. `Game::(Host)` is a call, not that path.
  * `(((Foo::Bar)) ::Baz)` keeps the `::Baz` that shares those parentheses.
@@ -890,10 +925,23 @@ export const superclassPath = (classNode: Node): string | null => {
   return joinSpaced(left, right) ?? direct;
 };
 
-/** An `include` / `extend` name and the cref of the body that wrote it. */
-type Mixin = { name: string; scopes: string[] };
+/** An `include` / `extend` name, the cref of the body that wrote it, and that
+ * body's opening. */
+type Mixin = { name: string; scopes: string[]; at: Def };
 
-type Mixins = { includes: Mixin[]; extends: Mixin[]; prepends: Mixin[] };
+type Mixins = {
+  includes: Mixin[];
+  extends: Mixin[];
+  prepends: Mixin[];
+  singletonPrepends: Mixin[];
+};
+
+const NO_MIXINS: Mixins = {
+  includes: [],
+  extends: [],
+  prepends: [],
+  singletonPrepends: [],
+};
 
 /** Ruby's ancestor chain for `head`, given the ancestors of each module it
  * `prepend`s and `include`s (in call order, `include A, B` already split into
@@ -951,6 +999,10 @@ export class Resolver implements ConstResolver {
   #nsIndex = new Map<string, Def>();
   #nsGeneration = -1;
   #methodsByContainer = new Map<string, Def[]>();
+  #removals = new Map<
+    string,
+    (NonNullable<Def["removed"]>[number] & { uri: string })[]
+  >();
   #methodsGeneration = -1;
   #mixinIndex = new Map<string, Mixins>();
   #mixinGeneration = -1;
@@ -1044,12 +1096,12 @@ export class Resolver implements ConstResolver {
   enclosingNamespace(n: Node): string {
     const parts: string[] = [];
     for (let p = n.parent; p; p = p.parent) {
-      if (p.type !== "class" && p.type !== "module") continue;
-      const name = p.childForFieldName("name");
-      if (!name) continue;
       // `class ((Bar))::Baz` and `class ((Bar)) ::Baz` are Bar::Baz.
       // `class :: Foo` is top-level Foo. A leading `::` stops the walk.
-      const raw = openedPath(p) ?? name.text;
+      const raw = p.type === "class" || p.type === "module"
+        ? openedPath(p) ?? p.childForFieldName("name")?.text
+        : madeIn(p);
+      if (!raw) continue;
       const absolute = raw.startsWith("::");
       const written = absolute ? raw.replace(/^::+/, "") : raw;
       if (!written) continue;
@@ -1276,10 +1328,17 @@ export class Resolver implements ConstResolver {
   /** Ruby's cref at `n`: the qualified name of each enclosing `class` /
    * `module` body, innermost first. `class Game::Enemy` opens one scope
    * (`Game::Enemy`), not two; `module Game; class Enemy` opens two. The name
-   * and superclass of a `class` are evaluated outside its body. */
+   * and superclass of a `class` are evaluated outside its body. In `class <<
+   * self` top level (`""`) is the last scope: it comes before what the class
+   * inherits. (Ruby does not look there at all; DragonRuby 7.25 does.) */
   lexicalScopes(n: Node): string[] {
     const openings: { written: string; absolute: boolean }[] = [];
+    let eigen = false;
     for (let c = n, p = n.parent; p; c = p, p = p.parent) {
+      if (
+        p.type === "singleton_class" && openings.length === 0 &&
+        p.childForFieldName("value")?.id !== c.id
+      ) eigen = true;
       if (p.type !== "class" && p.type !== "module") continue;
       const name = p.childForFieldName("name");
       if (!name) continue;
@@ -1300,6 +1359,7 @@ export class Resolver implements ConstResolver {
       q = absolute || !q ? written : `${q}::${written}`;
       out.unshift(q);
     }
+    if (eigen) out.push("");
     return out;
   }
 
@@ -1337,11 +1397,11 @@ export class Resolver implements ConstResolver {
     if (path.startsWith("::")) {
       const abs = path.replace(/^::+/, "");
       if (!abs) return null;
-      return ns.has(abs) ? abs : this.#qualified(abs, [""], null);
+      return this.#topLevel(abs) ?? this.#qualified(abs, [""], null);
     }
     for (const scope of scopes) {
-      const key = scope ? `${scope}::${path}` : path;
-      if (ns.has(key)) return key;
+      const key = scope ? `${scope}::${path}` : this.#topLevel(path);
+      if (key && ns.has(key)) return key;
     }
     if (ancestorsOf) {
       // A prepended module comes before the class itself.
@@ -1351,8 +1411,17 @@ export class Resolver implements ConstResolver {
         if (ns.has(key)) return key;
       }
     }
-    if (ns.has(path)) return path;
-    return this.#qualified(path, scopes, ancestorsOf);
+    return this.#topLevel(path) ?? this.#qualified(path, scopes, ancestorsOf);
+  }
+
+  /** A top-level constant. One written in `class Object` is the same. */
+  #topLevel(path: string): string | null {
+    const ns = this.namespaceIndex();
+    return ns.has(path)
+      ? path
+      : ns.has(`Object::${path}`)
+      ? `Object::${path}`
+      : null;
   }
 
   /** Guards `#member` while it walks ancestors: building those can resolve a
@@ -1420,7 +1489,7 @@ export class Resolver implements ConstResolver {
    * `extend`s, then up the superclass chain. Instance: `ancestors`. */
   nearestMethods(qualified: string, name: string, singleton = false): Def[] {
     // methodsOf is nearest class first, and within a class index order.
-    let nearest: string | undefined;
+    let nearest: Def | undefined;
     const out: Def[] = [];
     for (
       const method of this.methodsOf(
@@ -1429,9 +1498,12 @@ export class Resolver implements ConstResolver {
       )
     ) {
       if (method.name !== name) continue;
-      const container = method.container ?? "";
-      if (nearest === undefined) nearest = container;
-      if (container !== nearest) break;
+      nearest ??= method;
+      // `extend self` puts a module's `def m` behind its own `def self.m`.
+      if (
+        method.container !== nearest.container ||
+        !method.singleton !== !nearest.singleton
+      ) break;
       out.push(method);
     }
     return out;
@@ -1439,7 +1511,8 @@ export class Resolver implements ConstResolver {
 
   /** The class a call's receiver is, and whether the call is on the class
    * itself. A literal is its core class; a typed receiver is an instance, a
-   * constant holding a value included; any other constant is the class. */
+   * constant holding a value included; any other constant is the class, and so
+   * is `x.class`. */
   receiverClass(
     uri: string,
     recv: Node,
@@ -1449,29 +1522,39 @@ export class Resolver implements ConstResolver {
       bare.type === "scope_resolution";
     const typed = literalCoreClass(recv) ?? this.receiverType(uri, recv)?.class;
     if (typed) return { cls: typed, singleton: false };
+    const of = classCall(bare);
+    if (of?.type === "self") {
+      const cls = sideAt(of) === "instance" ? this.enclosingNamespace(of) : "";
+      return cls ? { cls, singleton: true } : null;
+    }
+    if (of) {
+      const at = this.receiverClass(uri, of);
+      return at && !at.singleton && !CORE_CLASSES.has(at.cls)
+        ? { cls: at.cls, singleton: true }
+        : null;
+    }
     const cls = constant ? this.#classNamed(bare) : null;
     return cls ? { cls, singleton: true } : null;
   }
 
   /** The defs a call of `name` on `recv` dispatches to — hover and definition
    * share this. The nearest owner by Ruby's method resolution order
-   * (`nearestMethods`). When that side has none, the other side stands in so a
-   * lone method stays visible. Empty when the receiver does not type. */
+   * (`nearestMethods`), on the side the receiver is: an instance method is not
+   * there on the class, nor a class method on an instance. Empty when the
+   * receiver does not type. */
   callTargets(uri: string, recv: Node, name: string): Def[] {
     const at = this.receiverClass(uri, recv);
     if (!at) return [];
-    const own = this.nearestMethods(at.cls, name, at.singleton);
-    return own.length > 0
-      ? own
-      : this.nearestMethods(at.cls, name, !at.singleton);
+    return this.nearestMethods(at.cls, name, at.singleton);
   }
 
   /** A module's `def self.x` is answered only by that module: `extend` and
    * `include` hand on its instance methods, never these. And a bare `x` or
    * `self.x` reaches only the side of its class that `self` is on. True when
    * the call of `def` at `node` (`recv.x`, `self.x` or a bare `x`) cannot
-   * reach it, so a word match must not stand in for dispatch. A receiver that
-   * does not type keeps it. */
+   * reach it, so a word match must not stand in for dispatch. The same goes for
+   * the other side of a receiver's class. A receiver that does not type keeps
+   * it. */
   outOfReach(uri: string, node: Node | null | undefined, def: Def): boolean {
     if (node?.type !== "identifier" || !def.container) return false;
     const call = node.parent?.type === "call" &&
@@ -1483,6 +1566,12 @@ export class Resolver implements ConstResolver {
       (!recv || recv.type === "self") && !NAMES_METHOD.has(node.parent!.type) &&
       this.#onOtherSide(node, def)
     ) return true;
+    if (recv && recv.type !== "self") {
+      const at = this.receiverClass(uri, recv);
+      const on = (singleton: boolean) =>
+        this.methodsOf(at!.cls, { singleton }).includes(def);
+      if (at && on(!at.singleton) && !on(at.singleton)) return true;
+    }
     if (!def.singleton) return false;
     if (this.namespaceIndex().get(def.container)?.kind !== "module") {
       return false;
@@ -1641,6 +1730,21 @@ export class Resolver implements ConstResolver {
   methodsOf(qualifiedClass: string, opts: { singleton?: boolean } = {}): Def[] {
     this.#ensureMethodIndex();
     const out: Def[] = [];
+    const gone = new Set<string>();
+    const take = (ns: string, singleton: boolean) => {
+      const removed = (this.#removals.get(ns) ?? []).filter((r) =>
+        r.singleton === singleton
+      );
+      for (const m of this.#methodsByContainer.get(ns) ?? []) {
+        if (!!m.singleton !== singleton || gone.has(m.name!)) continue;
+        // Between files the order is not known: the method stays.
+        const taken = removed.some((r) =>
+          r.name === m.name && r.uri === m.uri && r.line >= m.range.start.line
+        );
+        if (!taken) out.push(m);
+      }
+      for (const r of removed) if (r.chain) gone.add(r.name);
+    };
     if (opts.singleton === true) {
       // `Class.x`: the singleton class's ancestors. Each class in the
       // superclass chain contributes its own singleton methods, preceded by
@@ -1649,19 +1753,25 @@ export class Resolver implements ConstResolver {
       // methods).
       for (
         const { ns, singleton } of this.#singletonAncestors(qualifiedClass)
-      ) {
-        for (const m of this.#methodsByContainer.get(ns) ?? []) {
-          if (!!m.singleton === singleton) out.push(m);
-        }
-      }
+      ) take(ns, singleton);
     } else {
-      for (const ns of this.ancestors(qualifiedClass)) {
-        for (const m of this.#methodsByContainer.get(ns) ?? []) {
-          if (!m.singleton) out.push(m);
-        }
-      }
+      for (const ns of this.ancestors(qualifiedClass)) take(ns, false);
     }
     return out;
+  }
+
+  /** Whether `undef_method :name` in `qualified` or above it ends the lookup:
+   * then no object of it has the method, whoever else defines it. */
+  undefines(qualified: string, name: string, singleton = false): boolean {
+    this.#ensureMethodIndex();
+    const owners = singleton
+      ? this.#singletonAncestors(qualified)
+      : this.ancestors(qualified).map((ns) => ({ ns, singleton: false }));
+    return owners.some((o) =>
+      this.#removals.get(o.ns)?.some((r) =>
+        r.chain && r.name === name && r.singleton === o.singleton
+      )
+    ) && this.nearestMethods(qualified, name, singleton).length === 0;
   }
 
   /** Qualified names whose instance methods are reachable on an instance of
@@ -1692,21 +1802,57 @@ export class Resolver implements ConstResolver {
         const q = this.#lookupConst(mod.name, mod.scopes, null);
         return q ? this.#ancestors(q, memo, open) : [];
       });
+    const included = modules(mixins.includes);
+    // A module the superclass took after this class did is on both: Ruby does
+    // not take this class's copy away.
+    const late = new Set(
+      above.length > 0
+        ? mixins.includes.flatMap(({ at }, i) =>
+          included[i].filter((m) =>
+            above.includes(m) && this.#after(at, m, ns, memo, open)
+          )
+        )
+        : [],
+    );
     const out = linearize(
       ns,
       modules(mixins.prepends),
-      modules(mixins.includes),
-      above,
+      included,
+      above.filter((m) => !late.has(m)),
     );
     open.delete(ns);
     memo.set(ns, out);
     return out;
   }
 
+  /** Whether every class above `ns` that mixes in `module` does so in an
+   * opening below `opening`, in the same file. Between files the order is not
+   * known. */
+  #after(
+    opening: Def,
+    module: string,
+    ns: string,
+    memo: Map<string, string[]>,
+    open: Set<string>,
+  ): boolean {
+    const sites = this.#classChain(ns).slice(1).flatMap((cls) => {
+      const { includes, prepends } = this.#mixins(cls);
+      return [...includes, ...prepends].filter((mod) => {
+        const q = this.#lookupConst(mod.name, mod.scopes, null);
+        return q &&
+          (q === module || this.#ancestors(q, memo, open).includes(module));
+      });
+    });
+    return sites.length > 0 && sites.every(({ at }) =>
+      at.uri === opening.uri &&
+      at.range.start.line > opening.range.start.line
+    );
+  }
+
   /** The singleton class's ancestors of `qualified`, nearest first: for each
-   * class in the superclass chain, its own singleton methods (`singleton`)
-   * after the modules it `extend`s, whose instance methods are class methods
-   * here. A module `extend`ed lower in the chain is not repeated higher. */
+   * class in the superclass chain, the modules `class << self` `prepend`s, its
+   * own singleton methods (`singleton`), then the modules it `extend`s, whose
+   * instance methods are class methods here. A module `extend`ed lower in the chain is not repeated higher. */
   #singletonAncestors(
     qualified: string,
   ): { ns: string; singleton: boolean }[] {
@@ -1718,11 +1864,18 @@ export class Resolver implements ConstResolver {
     const classes = this.#classChain(qualified);
     for (let i = classes.length - 1; i >= 0; i--) {
       const ns = classes[i]!;
-      const extended = this.#mixins(ns).extends.map((mod) => {
-        const q = this.#lookupConst(mod.name, mod.scopes, null);
-        return q ? this.#ancestors(q, memo, open) : [];
-      });
-      chain = linearize(meta(ns), [], extended, chain);
+      const modules = (list: Mixin[]) =>
+        list.map((mod) => {
+          const q = this.#lookupConst(mod.name, mod.scopes, null);
+          return q ? this.#ancestors(q, memo, open) : [];
+        });
+      const mixins = this.#mixins(ns);
+      chain = linearize(
+        meta(ns),
+        modules(mixins.singletonPrepends),
+        modules(mixins.extends),
+        chain,
+      );
     }
     return chain.map((key) =>
       key.startsWith("#<")
@@ -1740,7 +1893,10 @@ export class Resolver implements ConstResolver {
       for (const [name, locs] of this.#ws.defs) {
         for (const loc of locs) {
           // A constant too: `Point = Struct.new do include M end`.
-          if (!loc.includes && !loc.extends && !loc.prepends) continue;
+          if (
+            !loc.includes && !loc.extends && !loc.prepends &&
+            !loc.singletonPrepends
+          ) continue;
           const q = loc.container ? `${loc.container}::${name}` : name;
           // The body that wrote the mixin is the innermost scope, then the
           // bodies around that opening: `module A::B; class C` is `A::B::C`,
@@ -1749,24 +1905,18 @@ export class Resolver implements ConstResolver {
             q,
             ...(loc.cref ?? nestedScopes(loc.container ?? "")),
           ];
-          const bag = this.#mixinIndex.get(q) ??
-            { includes: [], extends: [], prepends: [] };
-          for (const mod of loc.includes ?? []) {
-            bag.includes.push({ name: mod, scopes });
-          }
-          for (const mod of loc.extends ?? []) {
-            bag.extends.push({ name: mod, scopes });
-          }
-          for (const mod of loc.prepends ?? []) {
-            bag.prepends.push({ name: mod, scopes });
+          const bag = this.#mixinIndex.get(q) ?? structuredClone(NO_MIXINS);
+          for (const kind of Object.keys(bag) as (keyof Mixins)[]) {
+            for (const name of loc[kind] ?? []) {
+              bag[kind].push({ name, scopes, at: loc });
+            }
           }
           this.#mixinIndex.set(q, bag);
         }
       }
       this.#mixinGeneration = this.#ws.generation;
     }
-    return this.#mixinIndex.get(qualified) ??
-      { includes: [], extends: [], prepends: [] };
+    return this.#mixinIndex.get(qualified) ?? NO_MIXINS;
   }
 
   /** What the constant at `node` names, by Ruby's lookup from there. Aliases
@@ -1784,8 +1934,8 @@ export class Resolver implements ConstResolver {
       seen.add(q);
       const writes = this.#constantWrites(q);
       if (!writes) return { name: q, defined: true };
-      const made = writes.map((w) => madeNamespace(w.value)).find(Boolean);
-      if (made) return { name: q, defined: true, module: made === "module" };
+      const made = writes.map((w) => factoryOf(w.value)).find(Boolean);
+      if (made) return { name: q, defined: true, module: made === "Module" };
       const value = writes.length === 1 ? writes[0]!.value : null;
       if (!value || !constantPath(value)) return { writes };
       cur = value;
@@ -3288,8 +3438,15 @@ export class Resolver implements ConstResolver {
   #ensureMethodIndex(): void {
     if (this.#methodsGeneration === this.#ws.generation) return;
     this.#methodsByContainer = new Map();
-    for (const locs of this.#ws.defs.values()) {
+    this.#removals = new Map();
+    for (const [name, locs] of this.#ws.defs) {
       for (const loc of locs) {
+        if (loc.removed) {
+          const ns = loc.container ? `${loc.container}::${name}` : name;
+          const list = this.#removals.get(ns) ?? [];
+          list.push(...loc.removed.map((r) => ({ ...r, uri: loc.uri })));
+          this.#removals.set(ns, list);
+        }
         if (loc.kind !== "method" || !loc.container) continue;
         const list = this.#methodsByContainer.get(loc.container) ?? [];
         list.push(loc);

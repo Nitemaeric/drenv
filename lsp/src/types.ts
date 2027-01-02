@@ -46,6 +46,23 @@ export type Def = Loc & {
   includes?: string[];
   extends?: string[]; // `extend X`, ordered like `includes`
   prepends?: string[]; // `prepend X`, ordered like `includes`
+  /** Names that `undef_method` (`chain`: inherited ones go as well) or
+   * `remove_method` in this body takes away, with the 0-based line. */
+  removed?: {
+    name: string;
+    line: number;
+    singleton: boolean;
+    chain: boolean;
+  }[];
+  /** A method in a block that runs in a class the index cannot name for
+   * certain (`thing.class_eval do def x`): it has no `container`, and is no
+   * top-level method either. */
+  elsewhere?: boolean;
+  /** `prepend X` inside `class << self`: before the class's own methods. */
+  singletonPrepends?: string[];
+  /** A constant that `Struct.new` and the like made a class or module, when all
+   * it takes from there is written out: not for `Struct.new(*FIELDS)`. */
+  made?: "Struct" | "Data" | "Class" | "Module";
 };
 
 export type Param = {

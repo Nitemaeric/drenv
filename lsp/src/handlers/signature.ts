@@ -12,9 +12,11 @@ import { parseWith } from "../grammar-gaps.ts";
 import type { Node } from "../ruby.ts";
 import type { ApiEntry, Def, Pos, YardSig } from "../types.ts";
 import { typeArms } from "../yard.ts";
+import { isTopLevel } from "./additions.ts";
 import { constructors } from "./constructor.ts";
 import type { Ctx } from "./ctx.ts";
 import { engineChain } from "./engine-receiver.ts";
+import { reachable, reached } from "./reach.ts";
 
 const entryFor = (
   ctx: Ctx,
@@ -581,9 +583,7 @@ const paramKind = (label: string): ParamKind => {
 const reads = (ctx: Ctx, uri: string, pos: Pos) => (word: Node): boolean =>
   ctx.resolver.localsInScope(uri, pos).includes(word.text) ||
   ownMethods(ctx, word, word.text).length > 0 ||
-  !!ctx.ws.defs.get(word.text)?.some((d) =>
-    d.kind === "method" && !d.container && !d.singleton
-  ) ||
+  !!ctx.ws.defs.get(word.text)?.some(isTopLevel) ||
   !!engineChain(ctx, uri, word);
 
 /** The parameters positional arguments fill, and the one the `n`th (from 0)
@@ -693,6 +693,12 @@ export const settled = (defs: Def[], uri: string): Def | undefined => {
     : undefined;
 };
 
+/** `settled`, when the copies are all of one class. */
+const onlyOwner = (defs: Def[], uri: string): Def | undefined =>
+  new Set(defs.map((d) => d.container)).size === 1
+    ? settled(defs, uri)
+    : undefined;
+
 /** The enclosing class chain's copies of a method called on `self` at this
  * node, on the instance or singleton side, as `self` is here. */
 const ownMethods = (ctx: Ctx, call: Node, method: string): Def[] => {
@@ -713,14 +719,27 @@ const selfMethod = (
   method: string,
 ): Def | undefined => {
   if (selfKind(call) === "skip") return undefined;
+  const ns = ctx.resolver.enclosingNamespace(call);
+  const singleton = selfKind(call) === "singleton";
+  if (ns && ctx.resolver.undefines(ns, method, singleton)) return undefined;
   // A class answers `new` itself, before any top-level def of that name.
   const made = constructors(ctx, uri, call);
   if (made) return settled(made, uri);
   const own = ownMethods(ctx, call, method);
   if (own.length > 0) return settled(own, uri);
-  const top = (ctx.ws.defs.get(method) ?? []).filter((d) =>
-    d.kind === "method" && !d.container && !d.singleton
+  const added = reachable(
+    ctx,
+    ns || "Object",
+    singleton,
+    method,
   );
+  if (added.length > 0) {
+    return onlyOwner(
+      added.filter((d) => d.container === added[0]!.container),
+      uri,
+    );
+  }
+  const top = (ctx.ws.defs.get(method) ?? []).filter(isTopLevel);
   const here = top.filter((d) => d.uri === uri);
   // A later def in the same file replaces an earlier one.
   if (here.length > 0) return here.at(-1);
@@ -999,6 +1018,14 @@ const userSignature = (
       found.push(hit);
     }
     if (new Set(found).size === 1) def = found[0];
+  }
+  // What hover finds past the class itself: `K.include M`, `obj.extend(M)`.
+  const one = (resolver.receiverType(uri, recv)?.classes?.length ?? 1) === 1;
+  if (!def && one && bare.type !== "self" && method !== "new") {
+    def = onlyOwner(
+      reached(ctx, uri, call.childForFieldName("method"), method) ?? [],
+      uri,
+    );
   }
   if (!def) return null;
   return renderUser(ctx, uri, def, call, pos, `${receiver}.${method}`);
