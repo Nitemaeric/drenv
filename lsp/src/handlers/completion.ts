@@ -23,6 +23,7 @@ import {
   CLASS_METHODS,
   CORE_BASELINE,
   CORE_CONSTANTS,
+  ENGINE_VALUE_CLASS,
   KERNEL_FUNCTIONS,
   KEYWORDS,
   MATH_FUNCTIONS,
@@ -145,11 +146,19 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
       }
     }
     const own = new Set(fields.map((f) => f.label));
+    // `args.outputs.debug` is an Array with a few more methods.
+    const core = ENGINE_VALUE_CLASS.get(chain);
+    const listed = new Set(entries.map((e) => e.label));
     return ranked([
       { origin: "user", items: fields },
       {
         origin: "provided",
         items: items.filter((i) => !own.has((i as { label: string }).label)),
+      },
+      {
+        origin: "provided",
+        items: (core ? completeCore(core) as { label: string }[] : [])
+          .filter((i) => !listed.has(i.label)),
       },
       { origin: "user", items: reopened },
       ...(chain === "Kernel"

@@ -179,6 +179,19 @@ end
   end
 end
 `,
+  "docs/oss/dragon/outputs.rb": `module GTK
+  module WatchLabels
+    def watch o, label_style: nil
+    end
+
+    def watch_fps
+    end
+
+    def self.push sender
+    end
+  end
+end
+`,
   "docs/api/outputs.md": `# Outputs (\`args.outputs\`)
 
 ## \`solids\`

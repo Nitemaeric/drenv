@@ -26,7 +26,7 @@ const DEFAULT_CACHE_DIR = join(homePath, "cache", "lsp");
 // to the api/methodDocs payload shape: #loadCache keys only on drenv/engine
 // version, so a dev machine (unchanged drenvVersion) would otherwise serve stale
 // derived data after an args-tree or CORE_BASELINE edit. Shape 1 was the spike.
-const CACHE_SCHEMA_VERSION = 10;
+const CACHE_SCHEMA_VERSION = 11;
 
 // The built index serialized as plain data (no tree-sitter objects). Keyed by
 // {schemaVersion, drenvVersion, engineVersion} so a schema bump, a drenv
@@ -323,12 +323,17 @@ export class EngineIndex {
     }
     for (const [chain, names] of surfaces.chains) {
       const entries = this.api.get(chain) ?? [];
+      // `args.outputs.watch` passes on to `args.outputs.debug.watch`.
+      const same = chain === "args.outputs.debug"
+        ? this.api.get("args.outputs")
+        : undefined;
       const documented = new Set(entries.map((e) => e.label));
       this.api.set(chain, [
         ...entries,
         ...names.filter((name) => !documented.has(name)).map((label) => ({
           label,
-          doc: `DragonRuby \`${chain}.${label}\``,
+          doc: same?.find((e) => e.label === label)?.doc ??
+            `DragonRuby \`${chain}.${label}\``,
         })),
       ]);
     }

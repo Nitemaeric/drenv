@@ -523,3 +523,39 @@ describe("an instance variable belongs to one object", () => {
     });
   });
 });
+
+describe("`args.outputs.debug`", () => {
+  const tick = (body: string) =>
+    given({ "app/main.rb": `def tick args\n  ${body}\nend\n` });
+
+  it("is an Array that also has `watch`", async () => {
+    for (
+      const body of ["args.outputs.debug.‸", "o = args.outputs.debug\n  o.‸"]
+    ) {
+      const menu = (await tick(body)).complete();
+      assertEquals(
+        ["watch", "watch_fps", "each_slice", "nil?", "push"].filter((l) =>
+          menu.all(l).length !== 1
+        ),
+        [],
+        body,
+      );
+      assertEquals(menu.top(2), ["watch", "watch_fps"]);
+    }
+  });
+
+  it("has hover on its own methods and on Array's", async () => {
+    const title = async (body: string) =>
+      (await tick(body)).hover()?.split("**")[1];
+    assertEquals(
+      await title("args.outputs.debug.‸watch 1"),
+      "args.outputs.debug.watch",
+    );
+    assertEquals(await title("args.outputs.debug.‸reverse"), "Array#reverse");
+  });
+
+  it("`sprites` and the like have no `watch`", async () => {
+    const menu = (await tick("args.outputs.sprites.‸")).complete();
+    assertEquals([menu.has("watch"), menu.has("each_slice")], [false, true]);
+  });
+});
