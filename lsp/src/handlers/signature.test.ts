@@ -1076,7 +1076,7 @@ describe("signature help for a half-typed keyword", () => {
     inside(2, "go(1, spe«)");
     assertEquals(
       sig("end\nShip.new.many(1, la«)"),
-      "Ship.new.many(more: Integer, last: 1) @1",
+      "Ship.new.many(*more: Integer, last: 1) @1",
     );
   });
 
@@ -1731,5 +1731,25 @@ describe("signature help on a project's own `Geometry`", () => {
         def,
       );
     }
+  });
+});
+
+describe("typed signature labels", () => {
+  it("keeps the `*`, `**` and `&` of each parameter", () => {
+    const src = `# @param a [Integer]
+# @param b [Integer]
+# @param rest [String]
+# @param speed [Float]
+# @param mode [Symbol]
+# @param opts [Hash]
+# @param blk [Proc]
+def go(a, b = 2, *rest, speed:, mode: :x, **opts, &blk); end
+go(‸)
+`;
+    assertEquals(
+      helpIn({ "main.rb": src }).sig,
+      "go(a: Integer, b: Integer, *rest: String, speed: Float, " +
+        "mode: Symbol, **opts: Hash, &blk: Proc) @0",
+    );
   });
 });

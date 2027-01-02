@@ -1108,11 +1108,18 @@ const pickOverload = (
   return fit.length === 1 ? fit[0]!.sig : null;
 };
 
+/** A parameter with its type, keeping the `*`, `**` or `&` it is written
+ * with. */
 const pieceOf = (
   name: string,
   label: string,
   type: string | undefined,
-): string => type ? `${name}: ${formatType(type)}` : label;
+): string =>
+  type
+    ? `${/^[*&]*/.exec(label)![0]}${name.replace(/^[*&]+/, "")}: ${
+      formatType(type)
+    }`
+    : label;
 
 const renderUser = (
   ctx: Ctx,
