@@ -154,6 +154,13 @@ Handlers are synchronous and ask `fileTree` afresh on every request; nothing
 keeps a node across requests (`Def` holds ranges, not nodes). No `Query` or
 `TreeCursor` is used.
 
+A tree is as deep as the text makes it: a level per term of `a + b + …`, one per
+statement below an unclosed `(`. The index, the diagnostics, the repair and the
+scope scans therefore use `walk` (`walk.ts`, an explicit stack), not a visitor
+that calls itself. A statement the indexer or a node the diagnostics fail on is
+logged and skipped; the rest of the file still counts. If the repair throws, the
+unrepaired tree is used.
+
 **A parse that fails.** `parse` throws when the parser throws or returns no
 tree. Before rethrowing it restores the C stack pointer (a throw skips the wasm
 frames that would pop it; 75 such parses used to overrun the stack for good),
@@ -212,6 +219,14 @@ of its line by the added closer; LSP clients clamp that.
 on the text it stands for (`syntax error: missing \`)\`` on the code of that
 line) instead of one error across the file.
 
+Two other gaps of the grammar are closed before any parse (`grammar-gaps.ts`).
+It takes `list<<item` for a heredoc, where Ruby has the operator: always when
+the `<<` touches a value, and after a space when the word before it is a
+variable. And it takes `def !=(o)` for an endless method named `!`. `Ruby.parse`
+hands the parser `>>` and `!~` in those places, same length and same kind, and
+the tree answers `node.text` from the text as written. So an operator is read by
+its `text`, never by its `type`. Engine files go through the same `parse`.
+
 One valid form is rewritten before all this, and is not a repair: the grammar
 has no rule for `def id = raise "x"`. When the plain tree has an error,
 `parenthesizeEndless` parses the body of each endless method by itself and, when
@@ -228,14 +243,35 @@ as a name (`k.def`): steps 3 to 5 run when a header line was lost that way.
 plain parse and the parse of the patched text has a budget of twice the file's
 length plus 20,000 characters of parser input; a segment that would exceed it is
 left as it is. `Ruby` remembers, by text, what each segment and header line
-needed (`#fixes`, `#headers`, cleared past 4 MB of keys), so a keystroke parses
-again only the segment it changed: the plain text, that segment, the patched
-text. In a file with only local errors, dots are tried all together and then at
-most three alone. Measured at 1,500 lines: clean 22 ms, broken in one to nine
-places 31 to 45 ms per `indexFile`. The plain parse of broken text is itself
-slower than of clean text (tree-sitter's recovery), which this does not change:
-10,500 lines with an open bracket and eight dots take 366 ms against 161 ms
-clean.
+needed (`#fixes`, cleared past 4 million characters, and `#headers`, past 20,000
+lines; both hold copies, because a line cut from a text keeps the whole text in
+memory), so a keystroke parses again only the segment it changed: the plain
+text, that segment, the patched text. In a file with only local errors, dots are
+tried all together and then at most three alone. Measured at 1,500 lines: clean
+22 ms, broken in one to nine places 31 to 45 ms per `indexFile`. The plain parse
+of broken text is itself slower than of clean text (tree-sitter's recovery).
+
+**Long texts.** That recovery grows with the square of what follows an unclosed
+bracket: 12,000 rows of hashes with one left open took 10.8 s per edit. A text
+over 20,000 characters is therefore handled by `Ruby.#parseLong`:
+
+1. `unclosedByLayout` reads the brackets in one pass, without the parser: one is
+   open when a later line starts no deeper than the bracket's own line and does
+   not close it. The closers go after the last code before that line. If every
+   added closer is a bracket token in the tree of that text (not text of a
+   string) and no error there holds a closer left over, those brackets were
+   missing, and the text as written is not parsed at all.
+2. Otherwise the text is parsed as written too, and the tree with fewer errors
+   is repaired as above. Valid Ruby laid out differently (`foo(1,` above `2)`)
+   ends here with no repair; `#asWritten` remembers the line, so the next edit
+   is one parse again.
+3. Each stage has a limit of CPU time, 250 ms plus 5 ms per 1,000 characters,
+   about five times what whole code takes. When neither text parses within it,
+   `#cut` repairs pieces of at least 50 lines by themselves and blanks a piece
+   that cannot be repaired. If no piece has an error the text is whole and is
+   parsed with no limit.
+
+Measured: 30,000 rows with one left open 1.4 s, 1.2 s clean (before: 57.6 s).
 
 **Limits.** The cut is by indentation, so it follows the layout, not the
 grammar: an `end` typed at the indentation of an enclosing `class` closes that

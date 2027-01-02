@@ -1,6 +1,7 @@
 import type { Node, Tree } from "../ruby.ts";
 import type { Param, Pos } from "../types.ts";
 import { nodeRange } from "../analyze.ts";
+import { walk } from "../walk.ts";
 import { MODULE_ANSWERS, NATIVE_MODULE_METHODS } from "../engine/core.ts";
 import { enclosingMethod } from "../resolve.ts";
 import {
@@ -315,7 +316,8 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
       severity: 1,
       source: "drenv",
       message:
-        "the Ruby parser cannot read this file (an over-long heredoc name?); " +
+        "the Ruby parser cannot read this file (an over-long heredoc name, or " +
+        "an error it takes too long to recover from?); " +
         "it has no definitions, hover or completion until it parses",
     }];
   }
@@ -399,7 +401,7 @@ const findIn = (ctx: Ctx, tree: Tree): Found[] => {
     if (asked) onlyIf(from, { runsIn: asked });
   };
 
-  const visit = (node: Node) => {
+  const check = (node: Node) => {
     if (node.type === "ERROR" || node.isMissing) {
       out.push({
         range: nodeRange(node),
@@ -756,10 +758,17 @@ const findIn = (ctx: Ctx, tree: Tree): Found[] => {
     perf(bulkConcatRule, node);
     perf(recursionRule, node);
     perf(unusedMapRule, node);
-
-    for (let i = 0; i < node.namedChildCount; i++) visit(node.namedChild(i)!);
   };
-  visit(tree.rootNode);
+  let failed = false;
+  walk(tree.rootNode, (node) => {
+    try {
+      check(node);
+    } catch (error) {
+      // What the other nodes report is still published.
+      if (!failed) console.error("drenv-lsp: could not check a file:", error);
+      failed = true;
+    }
+  });
   return out.map((diagnostic) => ({
     diagnostic,
     ...conditions.get(diagnostic),

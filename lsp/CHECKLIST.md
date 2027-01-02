@@ -227,7 +227,10 @@ Warn only where the server owns the whole surface.
 - [x] A file the parser throws on gets one error, on its first line, and no
       defs, not a stale tree. `shipped`
 - [x] A file with a syntax error re-indexes in bounded time: about twice a clean
-      file at 1,500 lines, however many places are broken. `shipped`
+      file at 1,500 lines, however many places are broken, and about the time of
+      a clean file for one bracket left open above thousands of lines. `shipped`
+- [x] A file whose tree is thousands of levels deep (a generated `+` chain)
+      keeps its definitions and diagnostics. `shipped`
 - [x] Syntax trees are freed when a file is re-indexed or removed, so a long
       editing session does not exhaust the parser's memory. A parse that fails
       does not stop later ones. `shipped`

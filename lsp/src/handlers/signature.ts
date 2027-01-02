@@ -8,6 +8,7 @@ import {
   selfKind,
   unwrapParens,
 } from "../resolve.ts";
+import { parseWith } from "../grammar-gaps.ts";
 import type { Node } from "../ruby.ts";
 import type { ApiEntry, Def, Pos, YardSig } from "../types.ts";
 import { typeArms } from "../yard.ts";
@@ -242,7 +243,7 @@ const parseAside = (like: Tree, text: string): Tree | null => {
     parser.setLanguage(like.language);
     sideParsers.set(like.language, parser);
   }
-  return parser.parse(text);
+  return parseWith(parser, text);
 };
 
 /** The signature of this call, if it takes an argument. */

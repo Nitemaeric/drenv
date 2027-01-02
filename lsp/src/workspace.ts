@@ -19,6 +19,7 @@ import {
 } from "./resolve.ts";
 import { type Node, type Repair, Ruby, type Tree } from "./ruby.ts";
 import type { Def, Pos } from "./types.ts";
+import { childrenOf } from "./walk.ts";
 import { parseSignature, parseTypeTag, tagsOf } from "./yard.ts";
 
 /** A single `textDocument/didChange` edit. A ranged edit patches the stored
@@ -427,9 +428,7 @@ export class Workspace {
       if (!block) return;
       claimed.add(block.id);
       def.cref ??= cref;
-      for (const child of block.namedChildren) {
-        if (child) visit(child, qualified, def, "instance", cref);
-      }
+      visitUnder(block, qualified, def, "instance", cref);
     };
 
     // `module_function :a, :b` and `module_function def a` copy those methods
@@ -458,6 +457,23 @@ export class Workspace {
       }
     };
 
+    // Visits still to make, the next one last. Not a recursive visitor: the
+    // tree of a long chain or below an unclosed `(` is thousands deep.
+    const pending: (() => void)[] = [];
+    // What the visit under way adds, in source order.
+    let next: (() => void)[] = [];
+    const visitUnder = (
+      parent: Node,
+      container: string,
+      owner: Def | undefined,
+      mode: Mode,
+      cref: string[] = [],
+    ) => {
+      for (const child of childrenOf(parent)) {
+        next.push(() => visit(child, container, owner, mode, cref));
+      }
+    };
+
     // `cref`: the class/module bodies around `node`, innermost first.
     // `module A::B; class C` is two bodies, `A::B` and `A::B::C`.
     const visit = (
@@ -481,9 +497,7 @@ export class Workspace {
           openedPath(node) ?? name.text,
         );
         if (!written) {
-          for (let i = 0; i < node.namedChildCount; i++) {
-            visit(node.namedChild(i)!, container, owner, mode, cref);
-          }
+          visitUnder(node, container, owner, mode, cref);
           return;
         }
         const superclass = node.type === "class"
@@ -526,9 +540,7 @@ export class Workspace {
             inner,
           );
         }
-        for (let i = 0; i < node.namedChildCount; i++) {
-          visit(node.namedChild(i)!, inner, def, "instance", [inner, ...cref]);
-        }
+        visitUnder(node, inner, def, "instance", [inner, ...cref]);
         return;
       }
 
@@ -537,16 +549,14 @@ export class Workspace {
         const own = value?.type === "self" && mode === "instance"
           ? container
           : namedClass(value, container, mode);
-        const next: Mode = own === null ? "skip" : "singleton";
-        for (let i = 0; i < node.namedChildCount; i++) {
-          visit(
-            node.namedChild(i)!,
-            own ?? container,
-            own === container ? owner : undefined,
-            next,
-            cref,
-          );
-        }
+        const inside: Mode = own === null ? "skip" : "singleton";
+        visitUnder(
+          node,
+          own ?? container,
+          own === container ? owner : undefined,
+          inside,
+          cref,
+        );
         return;
       }
 
@@ -562,9 +572,7 @@ export class Workspace {
           : mode === "instance" || mode === "body"
           ? "body"
           : "skip";
-        for (let i = 0; i < node.namedChildCount; i++) {
-          visit(node.namedChild(i)!, container, owner, inner, cref);
-        }
+        visitUnder(node, container, owner, inner, cref);
         return;
       }
 
@@ -750,14 +758,23 @@ export class Workspace {
         }
       }
 
-      for (let i = 0; i < node.namedChildCount; i++) {
-        visit(node.namedChild(i)!, container, owner, mode, cref);
-      }
-      if (mode === "instance" && owner?.kind === "module") {
-        moduleFunctions(node, container);
+      visitUnder(node, container, owner, mode, cref);
+      if (
+        mode === "instance" && owner?.kind === "module" && node.type === "call"
+      ) {
+        next.push(() => moduleFunctions(node, container));
       }
     };
-    visit(tree.rootNode, "", undefined, "instance");
+    pending.push(() => visit(tree.rootNode, "", undefined, "instance"));
+    for (let run = pending.pop(); run; run = pending.pop()) {
+      try {
+        run();
+      } catch (error) {
+        // One statement that cannot be read must not cost the file the rest.
+        console.error(`drenv-lsp: could not index part of ${uri}:`, error);
+      }
+      while (next.length > 0) pending.push(next.pop()!);
+    }
     this.#indexDirectives(uri, lines, tree, addDef);
     this.#placePaths();
     return tree;
