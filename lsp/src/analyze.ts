@@ -108,6 +108,30 @@ const identReceiver = (receiver: Node | null): Node | null => {
   return cur?.type === "identifier" ? cur : null;
 };
 
+/** The read only asks whether the attribute is there: an operand of `||` or
+ * `&&`, a negation, or a condition. The method works without it. */
+const probes = (read: Node): boolean => {
+  // A message built from what is there says nothing about what the method
+  // needs. A heredoc body sits outside the `rescue` that holds its opening, so
+  // look for the interpolation too.
+  for (let up = read.parent; up; up = up.parent) {
+    if (up.type === "rescue" || up.type === "interpolation") return false;
+  }
+  let node = read;
+  let parent = node.parent;
+  while (parent?.type === "parenthesized_statements") {
+    node = parent;
+    parent = node.parent;
+  }
+  if (!parent) return false;
+  const operator = parent.childForFieldName("operator")?.text ?? "";
+  if (parent.type === "binary") {
+    return ["||", "&&", "or", "and"].includes(operator);
+  }
+  if (parent.type === "unary") return operator === "!" || operator === "not";
+  return parent.childForFieldName("condition")?.id === node.id;
+};
+
 /** Collects the geometric attrs the method body reads off each parameter.
  * `rect.x = 1` writes `.x`; it is not a read. A nested def and a block
  * parameter that shadows the method parameter bind their own names. */
@@ -117,6 +141,7 @@ const deriveShapes = (method: Node, params: Param[]) => {
 
   const byName = new Map(params.map((p) => [p.name, new Set<string>()]));
   const reassigned = new Set<string>();
+  const probed = new Map(params.map((p) => [p.name, new Set<string>()]));
 
   const shadowed = (paramsNode: Node, hidden: Set<string>): Set<string> => {
     const next = new Set(hidden);
@@ -225,6 +250,7 @@ const deriveShapes = (method: Node, params: Param[]) => {
         (!argsNode || argsNode.namedChildCount === 0)
       ) {
         byName.get(receiver.text)!.add(attr.text);
+        if (probes(n)) probed.get(receiver.text)!.add(attr.text);
       }
     }
     for (let i = 0; i < n.namedChildCount; i++) scan(n.namedChild(i)!, hidden);
@@ -232,9 +258,12 @@ const deriveShapes = (method: Node, params: Param[]) => {
   scan(body, new Set());
 
   for (const param of params) {
-    const attrs = byName.get(param.name);
-    if (attrs?.size && !reassigned.has(param.name)) {
-      param.shape = [...attrs].sort();
+    // One probe makes the attribute optional, however it is read elsewhere.
+    const attrs = [...byName.get(param.name) ?? []].filter((attr) =>
+      !probed.get(param.name)!.has(attr)
+    );
+    if (attrs.length && !reassigned.has(param.name)) {
+      param.shape = attrs.sort();
     }
   }
 };
