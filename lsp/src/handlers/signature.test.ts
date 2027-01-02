@@ -2,6 +2,9 @@ import { afterAll, beforeAll, describe, it } from "@std/testing/bdd";
 import { assert, assertEquals } from "@std/assert";
 import { ensureDir } from "@std/fs";
 import { join } from "@std/path";
+import { spy } from "@std/testing/mock";
+// deno-lint-ignore no-import-prefix
+import { Parser } from "npm:web-tree-sitter@0.25.3";
 
 import { Ruby } from "../ruby.ts";
 import { Workspace } from "../workspace.ts";
@@ -1448,5 +1451,58 @@ end
         assertEquals(sig(line, after), want, JSON.stringify(line + after));
       }
     }
+  });
+});
+
+describe("signature help parsing", () => {
+  const FILE = (line: string) =>
+    `class Player
+  def two(a, b); end
+  def kw(a, speed: 1); end
+end
+def tick args
+  pl = Player.new
+${line}
+  x = 1
+end
+`;
+  /** How many parses one request makes. */
+  const parses = (marked: string): [number, boolean] => {
+    const ws = new Workspace(ruby);
+    const resolver = new Resolver(ws);
+    const yard = new YardRenderer(resolver);
+    const uri = "file:///test/parses.rb";
+    const before = marked.slice(0, marked.indexOf("‸")).split("\n");
+    ws.indexFile(uri, marked.replace("‸", ""));
+    const parse = spy(Parser.prototype, "parse");
+    try {
+      const help = signatureHelp(
+        { ws, resolver, yard, engine: ctx.engine },
+        uri,
+        { line: before.length - 1, character: before.at(-1)!.length },
+      );
+      return [parse.calls.length, help !== null];
+    } finally {
+      parse.restore();
+    }
+  };
+
+  it("parses nothing when the workspace tree holds the text as typed", () => {
+    for (
+      const line of [
+        "  pl.two ‸",
+        "  pl.two 1 ‸",
+        "  pl.two 1, ‸",
+        "  pl.two(1, ‸)",
+        "  pl.kw 1, speed: ‸",
+      ]
+    ) assertEquals(parses(FILE(line)), [0, true], line);
+  });
+
+  it("parses once when what was typed is blanked", () => {
+    assertEquals(parses("def two(a, b); end\ndef f\n  two 1,‸\nend\n"), [
+      1,
+      true,
+    ]);
   });
 });

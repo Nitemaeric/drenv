@@ -168,8 +168,8 @@ const blankedAt = (
     offset < offsetOf(text, r.end)
   );
 
-/** The token just before the cursor, as far as a call waiting for an argument
- * goes. */
+/** The token before the cursor that leaves a call waiting for an argument,
+ * read from the text where the tree does not hold it. */
 type Waiting = {
   kind: "comma" | "keyword" | "name" | "(";
   start: number;
@@ -177,23 +177,6 @@ type Waiting = {
   row: number;
 };
 
-const waitingNode = (token: Node): Waiting | null => {
-  const kind = token.type === ","
-    ? "comma"
-    : token.type === ":" && token.parent?.type === "pair"
-    ? "keyword"
-    : ["identifier", "constant", "super"].includes(token.type)
-    ? "name"
-    : null;
-  return kind && {
-    kind,
-    start: token.startIndex,
-    end: token.endIndex,
-    row: token.endPosition.row,
-  };
-};
-
-/** The same, read from the text where the tree does not hold it. */
 const waitingText = (
   text: string,
   end: number,
@@ -237,10 +220,74 @@ const parseAside = (like: Tree, text: string): Tree | null => {
   return parser.parse(text);
 };
 
-/** The signature of the call that `token`, just before the cursor, leaves
- * waiting for an argument: a method name or `key:` and a space, or a comma. Ruby's grammar has no node for an argument not written yet (`s.go |`
- * is a call with none, `go 1, |` leaves the comma outside), so the buffer is
- * parsed again with a name at the cursor. */
+/** The signature of this call, if it takes an argument. */
+const signTaking = (ctx: Ctx, uri: string, call: Node, pos: Pos): unknown => {
+  const help = signCall(ctx, uri, call, pos) as {
+    signatures: { parameters: { label: string }[] }[];
+  } | null;
+  const takes = help?.signatures[0]?.parameters.some((p) =>
+    !p.label.startsWith("&")
+  );
+  return takes ? help : null;
+};
+
+/** Nodes whose identifier children name something rather than call it. */
+const NAMES_ONLY =
+  /^(method|singleton_method|class|module|superclass|alias|undef|left_assignment_list|exception_variable)$|_parameters?$/;
+
+/** The signature of the paren-less call that `token`, just before the cursor,
+ * leaves waiting for an argument: a method name or `key:` and a space, or a
+ * comma. Ruby's grammar has no node for an argument not written yet, so
+ * `s.go |` is a call with none and a bare `go |` is a plain name. */
+const waitingSignature = (
+  ctx: Ctx,
+  uri: string,
+  text: string,
+  token: Node,
+  pos: Pos,
+): unknown => {
+  const parent = token.parent;
+  if (!parent) return null;
+  const callOf = (list: Node | null): Node | null =>
+    list?.type === "argument_list" && list.firstChild?.type !== "(" &&
+      list.parent?.type === "call"
+      ? list.parent
+      : null;
+  if (token.type === ",") {
+    const call = callOf(parent);
+    return call && signTaking(ctx, uri, call, pos);
+  }
+  const offset = offsetOf(text, pos);
+  if (offset === token.endIndex || token.endPosition.row !== pos.line) {
+    return null;
+  }
+  if (token.type === ":") {
+    const call = parent.type === "pair" ? callOf(parent.parent) : null;
+    return call && signTaking(ctx, uri, call, pos);
+  }
+  if (!["identifier", "constant", "super"].includes(token.type)) return null;
+  if (
+    parent.type === "call" &&
+    parent.childForFieldName("method")?.id === token.id
+  ) {
+    if (parent.childForFieldName("arguments")) return null;
+    // `x = total ` reads a local. It is not waiting for an argument.
+    if (
+      !parent.childForFieldName("receiver") &&
+      ctx.resolver.localsInScope(uri, pos).includes(token.text)
+    ) return null;
+    return signTaking(ctx, uri, parent, pos);
+  }
+  if (
+    NAMES_ONLY.test(parent.type) ||
+    ctx.resolver.localsInScope(uri, pos).includes(token.text)
+  ) return null;
+  return signTaking(ctx, uri, token, pos);
+};
+
+/** The signature of the call that `token`, blanked in the workspace tree,
+ * leaves waiting for an argument: the buffer is parsed again as typed, with a
+ * name at the cursor. This is the one parse a request may cost. */
 const pendingSignature = (
   ctx: Ctx,
   uri: string,
@@ -248,9 +295,6 @@ const pendingSignature = (
   text: string,
   token: Waiting,
   pos: Pos,
-  /** The token is blanked in the workspace tree, so a call with written
-   * parentheses is not answered from there either. */
-  blanked: boolean,
 ): unknown => {
   const offset = offsetOf(text, pos);
   const name = token.kind === "name";
@@ -275,7 +319,6 @@ const pendingSignature = (
     if (list?.type === "pair") list = list.parent;
     const call = list?.type === "argument_list" ? list.parent : null;
     if (call?.type !== "call") return null;
-    if (!blanked && list!.firstChild?.type === "(") return null;
     const method = call.childForFieldName("method");
     if (name) {
       if (method?.startIndex !== token.start) return null;
@@ -287,13 +330,7 @@ const pendingSignature = (
         )
       ) return null;
     }
-    const help = signCall(ctx, uri, call, pos) as {
-      signatures: { parameters: { label: string }[] }[];
-    } | null;
-    const takes = help?.signatures[0]?.parameters.some((p) =>
-      !p.label.startsWith("&")
-    );
-    return takes ? help : null;
+    return signTaking(ctx, uri, call, pos);
   } finally {
     patched.delete();
   }
@@ -326,25 +363,26 @@ const commandSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   if (!ENDS_ARGUMENT.test(text.slice(offset))) return null;
   const end = typedEnd(tree, text, offset);
   if (end === null) return null;
-  // The workspace tree is of repaired text, where what was just typed, a
-  // trailing comma most of all, may be blanked.
-  if (blankedAt(ctx, uri, text, end - 1)) {
+  // The buffer as typed, for where the workspace tree cannot say. A request
+  // takes this path at most once.
+  const fromText = (): unknown => {
     const row = pos.line - (text.slice(end, offset).split("\n").length - 1);
     const typed = waitingText(text, end, row);
-    return typed
-      ? pendingSignature(ctx, uri, tree, text, typed, pos, true)
-      : null;
-  }
+    return typed ? pendingSignature(ctx, uri, tree, text, typed, pos) : null;
+  };
+  // The workspace tree is of repaired text, where what was just typed, a
+  // trailing comma most of all, may be blanked.
+  if (blankedAt(ctx, uri, text, end - 1)) return fromText();
   const leaf = tree.rootNode.descendantForIndex(end - 1, end);
   const token = leaf?.endIndex === end ? leaf : null;
   if (!token) return null;
   // On a later line the tree may put the cursor outside an unclosed call.
   const open = token.endPosition.row < pos.line ? openCall(token) : null;
   if (open) return signCall(ctx, uri, open, pos);
-  const waiting = waitingNode(token);
-  const pending = waiting &&
-    pendingSignature(ctx, uri, tree, text, waiting, pos, false);
-  if (pending) return pending;
+  const waiting = waitingSignature(ctx, uri, text, token, pos);
+  if (waiting) return waiting;
+  // An error left unrepaired holds the token apart from its call.
+  if (within(token, "ERROR")) return fromText();
   // Only blank space on this line separates the cursor from a written one.
   if (offset === token.endIndex || token.endPosition.row !== pos.line) {
     return null;
@@ -376,9 +414,12 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   return node ? signCall(ctx, uri, node, pos) : null;
 };
 
-/** The signature of this call, with the parameter being typed at `pos`. */
+/** The signature of this call, with the parameter being typed at `pos`. A
+ * bare `go` or `super` stands for the call it is about to become. */
 const signCall = (ctx: Ctx, uri: string, node: Node, pos: Pos): unknown => {
-  const methodNode = node.childForFieldName("method");
+  const methodNode = node.type === "call"
+    ? node.childForFieldName("method")
+    : node;
   if (methodNode?.type === "super") {
     return superSignature(ctx, uri, node, pos);
   }
