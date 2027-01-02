@@ -441,11 +441,16 @@ export const selfKind = (selfNode: Node): SelfKind => {
 };
 
 /** Nodes whose identifier names a method and does not call it. */
-const NAMES_METHOD = new Set(["method", "singleton_method", "alias", "undef"]);
+export const NAMES_METHOD = new Set([
+  "method",
+  "singleton_method",
+  "alias",
+  "undef",
+]);
 
 /** `selfKind`, and what a block changes: `define_method(:x) { … }` runs on an
  * instance. `skip` in a block whose `self` is not known. */
-const sideAt = (node: Node): SelfKind => {
+export const sideAt = (node: Node): SelfKind => {
   for (let p: Node | null = node; p; p = p.parent) {
     if (
       p.type === "method" || p.type === "singleton_method" ||

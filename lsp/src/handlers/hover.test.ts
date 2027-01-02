@@ -655,10 +655,10 @@ describe("hover — reopened-namespace collapse", () => {
       "r2.rb": def(""),
       "r3.rb": def(""),
       "r4.rb": def(""),
-      "call.rb": "refresh\n",
+      "call.rb": "widget.refresh\n",
     };
     const ctx = ctxOf(files);
-    const out = value(hover(ctx, uri("call.rb"), { line: 0, character: 0 }));
+    const out = value(hover(ctx, uri("call.rb"), { line: 0, character: 7 }));
     assertStringIncludes(out, "**Widget#refresh** — defined in");
     // Four files, capped at three with a "+1 more" suffix.
     assertStringIncludes(out, "(+1 more)");
@@ -673,9 +673,9 @@ describe("hover — ambiguous candidate list", () => {
     for (const cls of ["A", "B", "C", "D", "E", "F"]) {
       files[`${cls}.rb`] = `class ${cls}\n  def ping\n  end\nend\n`;
     }
-    files["call.rb"] = "ping\n";
+    files["call.rb"] = "thing.ping\n";
     const ctx = ctxOf(files);
-    const out = value(hover(ctx, uri("call.rb"), { line: 0, character: 0 }));
+    const out = value(hover(ctx, uri("call.rb"), { line: 0, character: 7 }));
     assertStringIncludes(out, "**ping** — 6 definitions");
     assertEquals((out.match(/^- `/gm) ?? []).length, 5);
     assertStringIncludes(out, "…and 1 more");

@@ -1,4 +1,12 @@
-import { CORE_CLASSES, coreOwners, isDeclared } from "../resolve.ts";
+import {
+  CORE_CLASSES,
+  coreOwners,
+  isBlockNode,
+  isDeclared,
+  NAMES_METHOD,
+  sideAt,
+  unwrapParens,
+} from "../resolve.ts";
 import type { Node } from "../ruby.ts";
 import type { Def } from "../types.ts";
 import {
@@ -147,7 +155,7 @@ const corePlaces = (cls: string): Set<string> =>
   new Set([...coreOwners(cls), ...ROOTS].map((c) => place("instance", c)));
 
 /** The project's methods on `cls` (or, not `singleton`, on its instances) that
- * `reached` finds, nearest first: its own and inherited ones, what code outside
+ * `reachedOn` finds, nearest first: its own and inherited ones, what code outside
  * its body adds (`additions`), and what is on every object. Left out is what
  * only may be there: an addition to a receiver that does not type, and a
  * top-level `def`, which is not written after a dot. `word` picks one name. */
@@ -179,7 +187,7 @@ export const reachable = (
  * not known, so the match by name may stand in: the receiver does not type,
  * is `nil` (where a variable starts) or one of several classes, or something
  * may add methods whose names are not written. */
-export const reached = (
+const reachedOn = (
   ctx: Ctx,
   uri: string,
   recv: Node,
@@ -219,4 +227,73 @@ export const reached = (
   // What a core class has of its own is known, whatever else is added.
   const builtin = core && ctx.engine.coreMethods(at.cls)?.includes(word);
   return added.open && !builtin ? null : [];
+};
+
+/** Whether the block `node` is in, if any, may run with another `self`. */
+const inBlock = (node: Node): boolean => {
+  for (let p = node.parent; p; p = p.parent) {
+    if (isBlockNode(p)) return true;
+    if (/^((singleton_)?(method|class)|module)$/.test(p.type)) return false;
+  }
+  return false;
+};
+
+/** The project's defs a bare `word` or `self.word` at `node` reaches, in
+ * Ruby's order: the class around it on the side `self` is on, what code outside
+ * its body adds to that, then what every object has, a top-level `def` too.
+ * After those, what its subclasses have: a base class may call what they
+ * define. Empty and null as for `reachedOn`; in a module, whose includers are not
+ * all known, and in a block a miss is never certain. */
+const reachedFromSelf = (
+  ctx: Ctx,
+  node: Node,
+  word: string,
+): Def[] | null => {
+  const { resolver } = ctx;
+  const side = sideAt(node);
+  if (side === "skip") return null;
+  const ns = resolver.enclosingNamespace(node);
+  const cls = ns || "Object";
+  const singleton = side === "singleton";
+  // Outside every class `self` is the main object: `def self.x` is there too.
+  const own = ns
+    ? resolver.nearestMethods(ns, word, singleton)
+    : (ctx.ws.defs.get(word) ?? []).filter((d) =>
+      d.kind === "method" && d.singleton && !d.container
+    );
+  if (own.length > 0) return own;
+  const { places, open } = reachOf(ctx, cls, singleton);
+  const added = additions(ctx, places, word);
+  if (added.defs.length > 0) return added.defs;
+  const common = [...onEveryObject(ctx, word, singleton), ...added.common];
+  if (common.length > 0) return common;
+  const below = ns && !singleton ? inSubclasses(ctx, ns, word) : [];
+  if (below.length > 0) return below;
+  const certain = !inBlock(node) && !added.open && added.loose.length === 0 &&
+    (!ns ||
+      (!open && resolver.namespaceIndex().get(ns)?.kind === "class"));
+  return certain ? [] : null;
+};
+
+/** The defs the call of `word` whose method name is `node` reaches, on its
+ * receiver (`reachedOn`) or on `self`. Null for a node that is no call. */
+export const reached = (
+  ctx: Ctx,
+  uri: string,
+  node: Node | null | undefined,
+  word: string,
+): Def[] | null => {
+  const parent = node?.parent;
+  if (!node || !parent) return null;
+  const call = parent.type === "call" &&
+      parent.childForFieldName("method")?.id === node.id
+    ? parent
+    : null;
+  const recv = call?.childForFieldName("receiver") ?? null;
+  if (recv && unwrapParens(recv)?.type !== "self") {
+    return reachedOn(ctx, uri, recv, word);
+  }
+  return node.type === "identifier" && !NAMES_METHOD.has(parent.type)
+    ? reachedFromSelf(ctx, node, word)
+    : null;
 };

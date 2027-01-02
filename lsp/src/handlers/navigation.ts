@@ -59,19 +59,19 @@ export const definition = (ctx: Ctx, uri: string, at: Pos): Loc[] => {
     }
   }
 
-  // `recv.word` on a receiver that types goes where Ruby dispatches it, or
-  // nowhere (hover agrees). Only an unknown receiver is matched by name.
+  // `recv.word` on a receiver that types, and a bare `word`, go where Ruby
+  // dispatches them, or nowhere (hover agrees). Only what is not known is
+  // matched by name.
   const call = node?.parent?.type === "call" &&
       node.parent.childForFieldName("method")?.id === node.id
     ? node.parent
     : null;
-  const recv = call?.childForFieldName("receiver");
   const places = (defs: Def[]) =>
     uniquePlaces(defs).map(({ uri, range }) => ({ uri, range }));
   // `Player.new` runs `Player#initialize`, as hover and signature help say.
   const made = call && constructors(ctx, uri, call);
   if (made?.length) return places(made);
-  const typed = recv ? reached(ctx, uri, recv, word) : null;
+  const typed = reached(ctx, uri, node, word);
   if (typed) return places(typed);
 
   const found = (ws.defs.get(word) ?? []).filter((d) =>

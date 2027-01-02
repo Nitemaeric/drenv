@@ -1022,7 +1022,10 @@ const userSignature = (
   // What hover finds past the class itself: `K.include M`, `obj.extend(M)`.
   const one = (resolver.receiverType(uri, recv)?.classes?.length ?? 1) === 1;
   if (!def && one && bare.type !== "self" && method !== "new") {
-    def = onlyOwner(reached(ctx, uri, recv, method) ?? [], uri);
+    def = onlyOwner(
+      reached(ctx, uri, call.childForFieldName("method"), method) ?? [],
+      uri,
+    );
   }
   if (!def) return null;
   return renderUser(ctx, uri, def, call, pos, `${receiver}.${method}`);

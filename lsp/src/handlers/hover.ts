@@ -354,14 +354,14 @@ export const hover = (ctx: Ctx, uri: string, at: Pos): unknown => {
     }
     // The same dispatch as definition. None means no same-named method
     // elsewhere stands in.
-    defs = reached(ctx, uri, recv, word);
+    defs = reached(ctx, uri, nodeAt, word);
     if (defs?.length === 0) {
       const ruby = builtin(ctx, uri, nodeAt, word, cls);
       return ruby && md(ruby);
     }
     const shown = defs && one(defs);
     if (shown) return shown;
-  }
+  } else defs = reached(ctx, uri, nodeAt, word);
 
   // Workspace definition? Not one the call cannot reach (`Kid.helper` is not
   // the `def self.helper` of a module `Kid` extends).

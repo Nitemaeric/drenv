@@ -605,7 +605,7 @@ perf hints are all version-independent and keep firing with an empty engine.
   `{uri, range}` payloads (strip Def extras). References match the word as text,
   with `name`, `name?`, `name!`, and `name=` distinct; setters (`name=`) and
   operator methods are read from the tree (definitions and calling syntax).
-- `reach.ts`: `reached(ctx, uri, recv, word)` — the project's defs the call
+- `reach.ts`: `reached(ctx, uri, node, word)` — the project's defs the call
   reaches: a list, `[]` when it is known to reach none, `null` when that is not
   known and the match by name may stand in (a receiver that does not type, is
   `nil` or has several classes). On a core value only what the project adds to
@@ -616,7 +616,10 @@ perf hints are all version-independent and keep firing with an empty engine.
   variable holding it included) or it is a rescued error, its subclasses'
   methods count before those last. `[]` needs the whole chain to resolve to
   workspace namespaces (or `Comparable` and the like), no core or `Struct.new`
-  superclass, and no code that adds a method under a name it does not write.
+  superclass, and no code that adds a method under a name it does not write. A
+  bare `word` and `self.word` go the same way from the class around them, on the
+  side `self` is on, then to its subclasses. `[]` also needs the call to be
+  outside every block, and in a class or at top level, not in a module.
   `reachable(ctx, cls, singleton, word?)` lists the same methods by class, for
   completion and for a call on `self` in signature help.
 - `additions.ts`: `additions(ctx, places, word)` — what gives a class `word`

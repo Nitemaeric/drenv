@@ -198,3 +198,70 @@ k = K.new
     assertEquals([hover, menu], ["Tools#tool", false]);
   });
 });
+
+describe("a bare call", () => {
+  const CAMERA = "class Camera; def clamp_to(a, b); end; end\n";
+
+  it("reaches the top-level def, not a class's of the same name", async () => {
+    const top = { hover: "clamp_to", menu: true, sign: "clamp_to(v)" };
+    for (
+      const [code, line] of [
+        ["def clamp_to(v); end\n‸clamp_to", "2"],
+        ["def clamp_to(v); end\nclass P; def t; ‸clamp_to; end; end", "2"],
+        ["class P; def t; ‸clamp_to; end; end\ndef clamp_to(v); end", "3"],
+        [
+          "module P; def t; [1].each { ‸clamp_to }; end; end\n" +
+          "def clamp_to(v); end",
+          "3",
+        ],
+      ]
+    ) {
+      assertEquals(await ask(CAMERA + code), { ...top, def: [line] }, code);
+    }
+    assertEquals(
+      await ask({
+        "app/camera.rb": CAMERA,
+        "app/helpers.rb": "def clamp_to(v); end\n",
+        [MAIN]: "class P; def t; ‸clamp_to; end; end\n",
+      }),
+      { ...top, def: ["app/helpers.rb:1"] },
+    );
+  });
+
+  it("does not reach an unrelated class's method", async () => {
+    for (const code of ["‸clamp_to", "class P; def t; ‸clamp_to; end; end"]) {
+      assertEquals(await ask(CAMERA + code), NOTHING, code);
+    }
+  });
+
+  it("reaches what a subclass or the includer defines", async () => {
+    for (const base of ["class Base", "module Base"]) {
+      const kid = base[0] === "c"
+        ? "class Kid < Base"
+        : "class Kid\ninclude Base";
+      const { hover, def } = await ask(
+        `${CAMERA}${base}; def t; ‸clamp_to; end; end\n` +
+          `${kid}\ndef clamp_to(k); end\nend`,
+      );
+      assertEquals(hover, "Kid#clamp_to", base);
+      assertEquals(def.length, 1, base);
+    }
+  });
+
+  it("reaches what is added from outside the class", async () => {
+    assertEquals(
+      await ask(
+        `${CAMERA}module M; def clamp_to(m); end; end\nP.include M\n` +
+          "class P; def t; ‸clamp_to; end; end",
+      ),
+      { hover: "M#clamp_to", def: ["2"], menu: true, sign: "clamp_to(m)" },
+    );
+  });
+
+  it("at top level reaches `def self.x` of the main object", async () => {
+    const { hover, def } = await ask(
+      `${CAMERA}def self.go; ‸clamp_to; end\ndef self.clamp_to(v); end`,
+    );
+    assertEquals([hover, def], ["clamp_to", ["3"]]);
+  });
+});

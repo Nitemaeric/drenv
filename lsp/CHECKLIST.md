@@ -183,7 +183,10 @@ Show every method the engine or the project can actually reach.
       `{ x: 1 }.x`) only a method the project adds to that class counts.
       `shipped`
 - [x] A bare `x` and `self.x` reach only the side `self` is on: instance methods
-      in `def y`, class methods in `def self.y` and the class body. `shipped`
+      in `def y`, class methods in `def self.y` and the class body. After the
+      class chain comes a top-level `def x`, then a subclass's `x`, never an
+      unrelated class's; in a module or a block the match by name stays when
+      none of those has it. `shipped`
 - [x] Mixins follow Ruby's `ancestors`: `include A, B` and `extend A, B` put `A`
       first, a later `include` is nearer, a repeated one does nothing, and
       `prepend P` answers before the class's own method. Hover, definition,
