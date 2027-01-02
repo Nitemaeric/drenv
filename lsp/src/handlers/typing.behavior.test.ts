@@ -287,3 +287,53 @@ describe("`args` and aliases of the engine's values", () => {
     ]),
   );
 });
+
+describe("the cost of locals that depend on each other", () => {
+  /** How often one completion after an edit asks the syntax tree for a field. */
+  const work = async (lines: string[], last: string) => {
+    const s = await given({
+      "app/main.rb": `def tick args\n  ${
+        lines.join("\n  ")
+      }\n  ${last}.‸\nend\n`,
+    });
+    s.insert("s");
+    const node = Object.getPrototypeOf(
+      s.ctx.ws.fileTree(s.uri)!.rootNode,
+    ) as { childForFieldName: (name: string) => unknown };
+    const real = node.childForFieldName;
+    let count = 0;
+    node.childForFieldName = function (name) {
+      count++;
+      return real.call(this, name);
+    };
+    try {
+      assertEquals(s.complete().has("select"), true, `${last} is a list`);
+    } finally {
+      node.childForFieldName = real;
+    }
+    return count;
+  };
+  const times = (n: number, line: (i: number) => string) =>
+    Array.from({ length: n }, (_, i) => line(i));
+
+  for (
+    const [name, program] of Object.entries({
+      "a chain of locals": (n: number) =>
+        [
+          ["v0 = [1]", ...times(n, (i) => `v${i + 1} = v${i}.map { |x| x }`)],
+          `v${n}`,
+        ] as const,
+      "one local written again and again": (n: number) =>
+        [["v = [1]", ...times(n, () => "v = v + [1]")], "v"] as const,
+    })
+  ) {
+    it(`grows with their number, not its square: ${name}`, async () => {
+      const [lines, last] = program(15);
+      const [more, end] = program(60);
+      const few = await work([...lines], last);
+      const many = await work([...more], end);
+      // Four times the lines: four times the work, and a little to spare.
+      assertEquals(many < few * 6, true, `${few} -> ${many}`);
+    });
+  }
+});

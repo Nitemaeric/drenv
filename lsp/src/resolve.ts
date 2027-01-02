@@ -154,6 +154,7 @@ const sameGuess = (a: TypeGuess, b: TypeGuess): boolean =>
 
 const NUMBER: TypeGuess = { class: "Numeric", source: "computed" };
 const STRING: TypeGuess = { class: "String", source: "computed" };
+const LIST: TypeGuess = { class: "Array", source: "computed" };
 const NIL: TypeGuess = { class: "NilClass", source: "computed" };
 
 /** A variable seen to hold only `nil` gets its object from a write that is not
@@ -316,6 +317,8 @@ const isEither = (write: Node): boolean =>
 
 /** Variables typed at once, each for the one before. */
 const MAX_OPEN = 150;
+/** With more writes of one local than this, each is typed before the next. */
+const MAX_CHAIN = 40;
 /** An Enumerator is only a link in a chain: what it answers is not in the core
  * tables. */
 const answersKnown = (guess: TypeGuess | null): boolean =>
@@ -657,12 +660,15 @@ const assignmentWrites = (n: Node, name: string): Node | null => {
   return null;
 };
 
+/** A list, where something is added to it, and what. */
+type AddedTo = { on: Node; added: Addition[] };
+
 /** What one file writes to and adds to, before any of it is resolved. */
 type Sites = {
   tree: Tree;
   /** Calls with arguments, by the method's name. */
   calls: Map<string, Node[]>;
-  additions: { on: Node; added: Addition[] }[];
+  additions: AddedTo[];
   stored: Map<string, FieldWrite[]>;
   fields: {
     target: Node;
@@ -2527,24 +2533,36 @@ export class Resolver implements ConstResolver {
     if (guess?.class !== "Array") return guess;
     const key = `added:${uri}:${scope.id}:${node.text}`;
     // `list << list.first` says nothing new.
-    if (this.#assumed.has(key)) return guess;
-    this.#assumed.set(key, null);
-    try {
-      const added = scope.descendantsOfType(ADDING).flatMap((n) => {
-        const found = n && additionTo(n, uri);
-        const on = found && unwrapParens(found.on);
-        return on?.type === "identifier" && on.text === node.text &&
-            localScope(on, on.text)?.id === scope.id
-          ? found!.added
-          : [];
-      });
-      return holding(
-        guess,
-        mergeElements(guess.element, this.#typeAdded(added)),
-      );
-    } finally {
-      this.#assumed.delete(key);
+    const open = this.#assumed.get(key);
+    if (open !== undefined) {
+      this.#leans.set(key, open);
+      return guess;
     }
+    const more = this.#once(key, () => {
+      const added = (this.#addedIn(uri, scope).get(node.text) ?? [])
+        .filter(({ on }) => localScope(on, on.text)?.id === scope.id)
+        .flatMap(({ added }) => added);
+      return holding(LIST, this.#typeAdded(added));
+    });
+    return holding(guess, mergeElements(guess.element, (more ?? LIST).element));
+  }
+
+  /** What is added to lists in `scope`, by the local that holds the list. */
+  #addedIn(uri: string, scope: Node): Map<string, AddedTo[]> {
+    const flow = this.#flowOf(uri, scope);
+    let found = this.#addedTo.get(flow);
+    if (!found) {
+      this.#addedTo.set(flow, found = new Map());
+      for (const n of scope.descendantsOfType(ADDING)) {
+        const to = n && additionTo(n, uri);
+        const on = to && unwrapParens(to.on);
+        if (on?.type !== "identifier") continue;
+        const known = found.get(on.text) ?? [];
+        found.set(on.text, known);
+        known.push({ on, added: to!.added });
+      }
+    }
+    return found;
   }
 
   /** The class of a block parameter, by what the method the block is given to
@@ -2820,9 +2838,25 @@ export class Resolver implements ConstResolver {
     );
   }
 
-  /** What is written to the locals of each scope asked about. */
+  /** What is written to the locals of each scope asked about, until the next
+   * edit. */
   #flows = new Map<string, ScopeFlow>();
   #flowGeneration = -1;
+  #addedTo = new WeakMap<ScopeFlow, Map<string, AddedTo[]>>();
+
+  /** How many writes of a long-written local are typed already. */
+  #typedTo = new WeakMap<LocalFlow, number>();
+
+  #flowOf(uri: string, scope: Node): ScopeFlow {
+    if (this.#flowGeneration !== this.#ws.generation) {
+      this.#flows.clear();
+      this.#flowGeneration = this.#ws.generation;
+    }
+    const key = `${uri}:${scope.id}`;
+    let scoped = this.#flows.get(key);
+    if (!scoped) this.#flows.set(key, scoped = new ScopeFlow(scope));
+    return scoped;
+  }
 
   /** The local `name` of `scope`, and the writes of it that can be the last
    * when `name` is read. */
@@ -2831,13 +2865,7 @@ export class Resolver implements ConstResolver {
     scope: Node,
     name: Node,
   ): { flow: LocalFlow; reach: Reach; isParam: boolean } {
-    if (this.#flowGeneration !== this.#ws.generation) {
-      this.#flows.clear();
-      this.#flowGeneration = this.#ws.generation;
-    }
-    const key = `${uri}:${scope.id}`;
-    let scoped = this.#flows.get(key);
-    if (!scoped) this.#flows.set(key, scoped = new ScopeFlow(scope));
+    const scoped = this.#flowOf(uri, scope);
     const isParam = isBlockNode(scope) || scope.type === "lambda" ||
       this.#isMethodParam(name);
     const flow = scoped.local(name.text, isParam);
@@ -2858,6 +2886,16 @@ export class Resolver implements ConstResolver {
     if (flow.writes.length === 0) return null;
     if (reach.writes.length === 0) return isParam ? null : { guess: null };
     const local = { uri, scope, name, flow, isParam };
+    if (flow.writes.length > MAX_CHAIN) {
+      // `x = x + 1` on line after line: each in turn, not one inside the next.
+      let next = this.#typedTo.get(flow) ?? 0;
+      while (next < flow.writes.length) {
+        const write = flow.writes[next]!;
+        if (write.startIndex >= name.startIndex) break;
+        this.#typedTo.set(flow, ++next);
+        this.#typeLocalWrite(local, write);
+      }
+    }
     const guess = this.#held(local, reach);
     return {
       guess: guess?.class === "Array"
