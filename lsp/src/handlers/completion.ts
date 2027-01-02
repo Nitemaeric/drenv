@@ -33,6 +33,7 @@ import {
   MODULE_METHODS,
   MODULE_ONLY_METHODS,
   NOT_ANSWERED,
+  NUMERIC_CONSTANTS,
   OBJECT_METHODS,
   VISIBILITY,
 } from "../engine/core.ts";
@@ -687,6 +688,15 @@ const scopeCompletions = (
     constants.sort(byLabel);
   }
   const name = engineConstant(scope);
+  // `Math::PI`, `Math::sin` and `Float::INFINITY`, unless it is the project's.
+  const core = name && !q ? name : null;
+  const values = [...NUMERIC_CONSTANTS].filter((c) =>
+    core && c.startsWith(`${core}::`)
+  ).map((c) => ({
+    label: c.slice(core!.length + 2),
+    kind: 21, // Constant
+    documentation: { kind: "markdown", value: `mruby \`${c}\`` },
+  }));
   const entries = name ? entriesOf(ctx, name) ?? [] : [];
   return ranked([
     {
@@ -701,6 +711,13 @@ const scopeCompletions = (
         detail: e.signature,
         documentation: { kind: "markdown", value: e.doc },
       })),
+    },
+    {
+      origin: "provided",
+      items: [
+        ...values,
+        ...(core === "Math" ? mrubyItems(MATH_FUNCTIONS, "Math", 2) : []),
+      ],
     },
   ], typed);
 };

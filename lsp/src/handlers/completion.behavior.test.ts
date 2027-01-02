@@ -1967,3 +1967,21 @@ describe("rows after a dot on the engine's own objects", () => {
     assertEquals(text.includes("Type"), false);
   });
 });
+
+describe("`::` on Ruby's own constants", () => {
+  const at = async (main: string) =>
+    (await given({ "app/main.rb": main })).complete();
+
+  it("lists their constants, and the functions of Math", async () => {
+    const math = await at("x = Math::‸\n");
+    assertEquals(math.top(2), ["PI", "E"]);
+    assertEquals([math.has("sin"), math.has("puts")], [true, false]);
+    assertEquals((await at("x = Math::P‸\n")).top(1), ["PI"]);
+    assertEquals((await at("x = Float::‸\n")).has("INFINITY"), true);
+  });
+
+  it("not on a namespace of the project's", async () => {
+    const menu = await at("module Foo\n  module Math\n  end\n  Math::‸\nend\n");
+    assertEquals(menu.has("sin"), false);
+  });
+});
