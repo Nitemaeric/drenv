@@ -1767,10 +1767,10 @@ describe("completion — every object's methods", () => {
     assertEquals(items[0].label, "to_s");
   });
 
-  it("completes `@gizmo = nil`", () => {
+  it("completes `@gizmo = nil` as an object not seen yet", () => {
     const labels = allLabelsOf(at("    @gizmo = nil", "@gizmo."));
-    for (const name of ["nil?", "to_a", "to_h", "to_i", "to_s", "is_a?"]) {
-      assert(labels.includes(name), name);
+    for (const name of ["nil?", "is_a?", "to_a", "to_h", "to_i"]) {
+      assertEquals(labels.includes(name), name.endsWith("?"), name);
     }
     assertEquals(allLabelsOf(at("    @gizmo = nil", "@gizmo.ni"))[0], "nil?");
   });

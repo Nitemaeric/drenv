@@ -156,6 +156,11 @@ const NUMBER: TypeGuess = { class: "Numeric", source: "computed" };
 const STRING: TypeGuess = { class: "String", source: "computed" };
 const NIL: TypeGuess = { class: "NilClass", source: "computed" };
 
+/** A variable seen to hold only `nil` gets its object from a write that is not
+ * seen: nobody means to call `nil.to_a` on it. */
+const notNil = (guess: TypeGuess | null): TypeGuess | null =>
+  guess?.class === "NilClass" ? null : guess;
+
 /** What a list holds, given what two parts of it do. `nil` beside a class is
  * that class: the element may be missing. */
 const mergeElements = (
@@ -2676,14 +2681,16 @@ export class Resolver implements ConstResolver {
       node.type === "global_variable"
     ) {
       const field = this.#typePath(uri, node);
-      if (field) return field.guess && { ...field.guess, source: "field" };
+      if (field) {
+        return field.guess && notNil({ ...field.guess, source: "field" });
+      }
     }
-    if (node.type === "identifier") return this.#typeLocal(uri, node);
+    if (node.type === "identifier") return notNil(this.#typeLocal(uri, node));
     if (
       node.type === "instance_variable" ||
       node.type === "class_variable"
     ) {
-      return this.#typeIvar(uri, node);
+      return notNil(this.#typeIvar(uri, node));
     }
     if (node.type === "call") {
       return this.#typeReturn(uri, node) ?? this.#typeExpression(uri, node);

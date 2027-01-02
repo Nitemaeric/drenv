@@ -125,7 +125,7 @@ describe("report: an unrelated function offered at `if @gizmo.nil?`", () => {
     });
   }
 
-  it("leads with `nil?` from the first letter when the ivar is nil", async () => {
+  it("leads with `nil?`, not with nil's methods, when only nil is assigned", async () => {
     const s = await given({
       "app/repl.rb": REPL,
       "app/main.rb": `
@@ -143,6 +143,7 @@ describe("report: an unrelated function offered at `if @gizmo.nil?`", () => {
     s.type("nil?", (s, line) => {
       const menu = s.complete();
       assertEquals(menu.top(1), ["nil?"], line);
+      assert(!menu.has("to_a"), line);
       onlyMembers(menu, line);
     });
   });

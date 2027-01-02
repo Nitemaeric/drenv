@@ -173,3 +173,47 @@ end
     assertEquals(s.hover()?.startsWith("**Foo#foo**"), true);
   });
 });
+
+describe("a variable seen to hold only nil", () => {
+  /** `to_a` is nil's, `go` the project's. */
+  const menuOf = async (main: string) => {
+    const s = await given({
+      "app/main.rb": `class Foo\n  def go; end\nend\n${main}`,
+    });
+    const menu = s.complete();
+    return ["nil?", "to_a", "go"].filter((label) => menu.has(label));
+  };
+  const game = (body: string) =>
+    `class Game\n  attr_accessor :foo\n  def initialize; @foo = nil; end\n  def tick\n    ${body}\n  end\nend\n`;
+
+  it("has no class of its own", async () => {
+    for (
+      const main of [
+        game("@foo.‸"),
+        game("foo = @foo\n    foo.‸"),
+        "def tick args\n  foo = nil\n  foo.‸\nend\n",
+        "def tick args\n  foo = nil if c\n  foo.‸\nend\n",
+        "def tick args\n  args.state.foo = nil\n  args.state.foo.‸\nend\n",
+      ]
+    ) assertEquals(await menuOf(main), ["nil?"], main);
+  });
+
+  it("is what another write puts in it", async () => {
+    for (
+      const main of [
+        game("@foo ||= Foo.new\n    @foo.‸"),
+        "def tick args\n  foo = nil\n  foo ||= Foo.new\n  foo.‸\nend\n",
+        "def tick args\n  foo = nil\n  [1].each { foo = Foo.new }\n  foo.‸\nend\n",
+      ]
+    ) assertEquals(await menuOf(main), ["nil?", "go"], main);
+  });
+
+  it("`nil` and a constant that is nil are nil", async () => {
+    for (
+      const main of [
+        "def tick args\n  nil.‸\nend\n",
+        "NONE = nil\ndef tick args\n  NONE.‸\nend\n",
+      ]
+    ) assertEquals(await menuOf(main), ["nil?", "to_a"], main);
+  });
+});
