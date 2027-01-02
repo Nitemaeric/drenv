@@ -1,7 +1,7 @@
 import { describe, it } from "@std/testing/bdd";
 import { assertEquals } from "@std/assert";
 
-import { asGrammarReads } from "./grammar-gaps.ts";
+import { asGrammarReads, parseWith } from "./grammar-gaps.ts";
 import { Ruby } from "./ruby.ts";
 import { Workspace } from "./workspace.ts";
 import { Resolver } from "./resolve.ts";
@@ -142,6 +142,80 @@ end
       signatures: { label: string }[];
     };
     assertEquals(help?.signatures[0].label.includes("go(a, b)"), true);
+  });
+});
+
+describe("`name <<item`: by whether Ruby has `name` as a local", () => {
+  const far = "  foo 1 # some filler text\n".repeat(400);
+  const reads = (text: string): string => {
+    const tree = ruby.parseRepaired(text);
+    const ids = tree.rootNode.descendantsOfType("heredoc_beginning").length;
+    const error = tree.rootNode.hasError || ruby.repairs(tree).length > 0;
+    tree.delete();
+    return error ? "error" : ids > 0 ? "heredoc" : "append";
+  };
+  for (
+    const [what, text] of Object.entries({
+      "set far above": `def t\n  list = []\n${far}  list <<item\nend\n`,
+      "a parameter far above": `def t(list)\n${far}  list <<item\nend\n`,
+      "a keyword": "def t(a, list: [])\n  list <<item\nend\n",
+      "a parameter on its own line":
+        "def t(\n  a,\n  list\n)\n  list <<item\nend\n",
+      "set above another def": "list = []\ndef o; 1; end\nlist <<item\n",
+      "set above a class":
+        "list = []\nclass A\n  def x; end\nend\nlist <<item\n",
+      "`def` in a string": 'list = []\nputs "def x"\nlist <<item\n',
+      "set in an if": "if x\n  list = 1\nend\nlist <<item\n",
+      "a for variable": "for a, list in x\n  1\nend\nlist <<item\n",
+      "a rescued error": "begin\n  1\nrescue => list\n  list <<item\nend\n",
+      "a lambda's parameter": "f = -> list { list <<item }\n",
+      "a do block's parameter far above":
+        `x.each do |list|\n${far}  list <<item\nend\n`,
+      "an outer local in a block":
+        "list = []\nx.each do |a|\n  list <<a\nend\n",
+      "a pattern's name": "case x\nin {list:}\n  list <<item\nend\n",
+      "a line like the name below": "list = []\nlist <<item\nitem\nfoo\n",
+    })
+  ) it(`appends: ${what}`, () => assertEquals(reads(text), "append"));
+
+  const body = "list <<item\nit's (\nitem\n";
+  for (
+    const [what, text] of Object.entries({
+      "never set": body,
+      "set in another def": `def o\n  list = 1\nend\n${body}`,
+      "set outside the def": `list = []\ndef o\n${body}end\n`,
+      "set outside the class": `list = []\nclass A\n${body}end\n`,
+      "a parameter of a block that ended":
+        `x.each { |list| 1 }\nx.each do\n  list = 1\nend\n${body}`,
+      "set in a comment and a string": `# list = 1\nx = "list = 1"\n${body}`,
+      "set in a heredoc": `x = <<~A\n  list = 1\nA\n${body}`,
+      "a setter": `def list=(v)\nend\nself.list = 1\n${body}`,
+      "read by a default": `def t(a = list)\n${body}end\n`,
+    })
+  ) it(`starts a heredoc: ${what}`, () => assertEquals(reads(text), "heredoc"));
+
+  it("keeps the append when other code in its file is repaired", () => {
+    const text =
+      "class A\n  def t(list)\n    list <<item\n    k.\n  end\n  def after; end\nend\n";
+    const tree = ruby.parseRepaired(text);
+    assertEquals(ruby.repairs(tree).map((r) => r.token), ["."]);
+    assertEquals(tree.rootNode.hasError, false);
+    tree.delete();
+  });
+
+  it("settles thousands of them in one more parse at most", () => {
+    let parses = 0;
+    const text = `def t(list)\n${"  list <<item\n".repeat(3000)}end\n`;
+    const tree = parseWith({
+      parse: (input) => {
+        parses++;
+        const read = typeof input === "string" ? input : input(0);
+        return ruby.parse(read);
+      },
+    }, text);
+    assertEquals(tree.rootNode.hasError, false);
+    assertEquals(parses <= 2, true);
+    tree.delete();
   });
 });
 

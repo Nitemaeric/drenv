@@ -164,6 +164,8 @@ export class Ruby {
   #headers = new Map<string, boolean | Fix>();
   /** Lines with a bracket that only looks unclosed: see `unclosedByLayout`. */
   #asWritten = new Set<string>();
+  /** Lines of the text in repair that append: see `parseWith`. */
+  #appends = new Set<string>();
 
   private constructor(newParser: () => RubyParser) {
     this.#newParser = newParser;
@@ -190,6 +192,11 @@ export class Ruby {
   /** The caller owns the tree and must `delete()` it: it lives on the WASM
    * heap, which the garbage collector does not see. */
   parse(text: string): Tree {
+    this.#appends = new Set();
+    return this.#parseText(text);
+  }
+
+  #parseText(text: string): Tree {
     const tree = this.#parse(text);
     if (!tree) {
       this.#revive();
@@ -221,12 +228,16 @@ export class Ruby {
   #parse(text: string, stop?: () => boolean): Tree | null {
     const stack = stackPointer?.value;
     try {
-      return parseWith({
-        parse: (input) =>
-          stop
-            ? this.#parser.parse(input, null, { progressCallback: stop })
-            : this.#parser.parse(input),
-      }, text);
+      return parseWith(
+        {
+          parse: (input) =>
+            stop
+              ? this.#parser.parse(input, null, { progressCallback: stop })
+              : this.#parser.parse(input),
+        },
+        text,
+        this.#appends,
+      );
     } catch (error) {
       // A heredoc end longer than the scanner accepts throws, and the wasm
       // parser then rejects every later parse until reset. The throw also
@@ -285,8 +296,14 @@ export class Ruby {
    *
    * A long text is repaired on the clock: see `#parseLong`. */
   parseRepaired(text: string): Tree {
-    if (text.length > LONG_TEXT) return this.#parseLong(text);
-    return this.#repaired(text, this.parse(text), (piece) => this.parse(piece));
+    this.#appends = new Set();
+    try {
+      if (text.length > LONG_TEXT) return this.#parseLong(text);
+      const plain = this.#parseText(text);
+      return this.#repaired(text, plain, (piece) => this.#parseText(piece));
+    } finally {
+      this.#appends = new Set();
+    }
   }
 
   /** tree-sitter's recovery from one unclosed bracket takes time that grows
@@ -375,7 +392,7 @@ export class Ruby {
       },
     );
     // Whole code after all, on a slow computer.
-    if (!patch) return this.parse(text);
+    if (!patch) return this.#parseText(text);
     const tree = this.#timed(text.length)(patch.text);
     if (!tree) throw new Error("the Ruby parser took too long");
     this.#repairs.set(tree, patch.repairs);
