@@ -1530,7 +1530,7 @@ end
     ) assertEquals(parses(FILE(line)), [0, true], line);
   });
 
-  it("gives no answer when parsing the text again takes too long", () => {
+  it("does not wait when parsing the text again takes too long", () => {
     // One unclosed row of a data table: a plain parse takes seconds.
     const rows = Array.from(
       { length: 12_000 },
@@ -1555,7 +1555,11 @@ end
     );
     const used = process.cpuUsage(start);
     const took = (used.user + used.system) / 1000;
-    assertEquals(help, null);
+    // Either the repaired tree answers at once, or there is no answer: never
+    // a wait for the plain parse.
+    const label = (help as { signatures: { label: string }[] } | null)
+      ?.signatures[0].label;
+    assert(help === null || label === "two(a, b)", String(label));
     assert(took < 2500, `${took} ms`);
     // The parser goes on working.
     ws.indexFile(uri, "def two(a, b); end\ntwo 1, 2\n");

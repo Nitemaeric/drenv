@@ -1256,28 +1256,29 @@ const memberDef = (
   // `HERO = Player.new` is an instance.
   const at = resolver.receiverClass(uri, recv);
   if (bare.type === "self") return selfMethod(ctx, uri, call, method);
+  const guess = at?.singleton ? null : resolver.receiverType(uri, recv);
+  let own: Def | undefined;
   if (at?.singleton) {
-    return settled(
+    own = settled(
       constructors(ctx, uri, call) ??
         resolver.nearestMethods(at.cls, method, true),
       uri,
     );
+  } else {
+    const arms = guess?.classes ?? (guess?.class ? [guess.class] : []);
+    const found: Def[] = [];
+    for (const cls of arms) {
+      if (!cls || CORE_CLASSES.has(cls)) continue;
+      const copies = resolver.nearestMethods(cls, method);
+      if (copies.length === 0) continue;
+      const hit = settled(copies, uri);
+      if (!hit) return undefined;
+      found.push(hit);
+    }
+    if (new Set(found).size === 1) own = found[0];
   }
-  const guess = resolver.receiverType(uri, recv);
-  const arms = guess?.classes ?? (guess?.class ? [guess.class] : []);
-  const found: Def[] = [];
-  for (const cls of arms) {
-    if (!cls || CORE_CLASSES.has(cls)) continue;
-    const copies = resolver.nearestMethods(cls, method);
-    if (copies.length === 0) continue;
-    const hit = settled(copies, uri);
-    if (!hit) return undefined;
-    found.push(hit);
-  }
-  const own = new Set(found).size === 1 ? found[0] : undefined;
-  if (own || (guess?.classes?.length ?? 1) !== 1 || method === "new") {
-    return own;
-  }
+  const one = (resolver.receiverType(uri, recv)?.classes?.length ?? 1) === 1;
+  if (own || !one || method === "new") return own;
   // What hover finds past the class itself: `K.include M`, `obj.extend(M)`.
   return onlyOwner(
     reached(ctx, uri, call.childForFieldName("method"), method) ?? [],
