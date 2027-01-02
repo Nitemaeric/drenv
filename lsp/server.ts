@@ -27,6 +27,9 @@ import {
 } from "./src/handlers/manifest.ts";
 import type { Pos } from "./src/types.ts";
 
+/** How long the editor must be quiet before diagnostics follow an edit. */
+const DEBOUNCE_MS = 150;
+
 /** LSP `exit` status: 0 after `shutdown`, 1 if `exit` arrives first. */
 export const exitStatus = (shutdownReceived: boolean): number =>
   shutdownReceived ? 0 : 1;
@@ -137,12 +140,31 @@ export default async function lsp() {
     });
   };
 
-  // An edit can change what another open file is told: which methods a module
-  // has, and whether a method runs from `tick`.
-  const republishOthers = async (edited?: string) => {
-    for (const u of openUris) {
-      if (u !== edited) await publishDiagnostics(u, true);
+  // Edited buffers waiting for the editor to be quiet. The next edit starts
+  // the wait over.
+  const edited = new Set<string>();
+  let waiting: ReturnType<typeof setTimeout> | undefined;
+  const publishEdited = async () => {
+    const now = [...edited];
+    edited.clear();
+    for (const u of now) {
+      if (openUris.has(u)) await publishDiagnostics(u);
     }
+    for (const u of openUris) {
+      if (!now.includes(u)) await publishDiagnostics(u, true);
+    }
+  };
+  const publishSoon = (uri?: string) => {
+    if (uri !== undefined) edited.add(uri);
+    clearTimeout(waiting);
+    // A timer is outside the dispatch loop's catch.
+    waiting = setTimeout(
+      () =>
+        publishEdited().catch((e) =>
+          console.error("drenv-lsp:", e instanceof Error ? e.stack : e)
+        ),
+      DEBOUNCE_MS,
+    );
   };
 
   const publishManifest = (uri: string) =>
@@ -376,7 +398,7 @@ export default async function lsp() {
           openUris.add(uri);
           ctx?.ws.indexFile(uri, params.textDocument.text);
           await publishDiagnostics(uri);
-          await republishOthers(uri);
+          publishSoon();
         }
         // These are notifications. A client that sends an id still needs a reply.
         if (id !== undefined) await conn.respond(id, null);
@@ -400,8 +422,7 @@ export default async function lsp() {
           } else {
             ctx.ws.applyEdits(uri, changes);
           }
-          await publishDiagnostics(uri);
-          await republishOthers(uri);
+          publishSoon(uri);
         }
         if (id !== undefined) await conn.respond(id, null);
         return;
@@ -438,7 +459,9 @@ export default async function lsp() {
               uri: sentUri,
               diagnostics: [],
             });
-            await republishOthers();
+            // An edit can change what another open file is told: which
+            // methods a module has, and whether a method runs from `tick`.
+            publishSoon();
           }
         }
         if (id !== undefined) await conn.respond(id, null);
@@ -526,4 +549,5 @@ export default async function lsp() {
       }
     }
   }
+  clearTimeout(waiting);
 }

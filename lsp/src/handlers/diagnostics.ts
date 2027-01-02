@@ -1,15 +1,16 @@
-import type { Node } from "../ruby.ts";
-import type { Param } from "../types.ts";
+import type { Node, Tree } from "../ruby.ts";
+import type { Param, Pos } from "../types.ts";
 import { nodeRange } from "../analyze.ts";
 import { MODULE_ANSWERS, NATIVE_MODULE_METHODS } from "../engine/core.ts";
 import { enclosingMethod } from "../resolve.ts";
 import {
   arrayPrimitivesRule,
   bulkConcatRule,
+  enclosingDefName,
   mutationDuringIteration,
   recursionRule,
   type SeverityAt,
-  tickReachability,
+  tickGraph,
   unusedMapRule,
 } from "../perf.ts";
 import type { Ctx } from "./ctx.ts";
@@ -182,6 +183,21 @@ const unclosedBrackets = (node: Node, out: unknown[]) => {
   }
 };
 
+/** What one tree says by itself. The rest of the workspace, and where the
+ * cursor is, decide later whether and how it is said. */
+type Found = {
+  diagnostic: Record<string, unknown>;
+  /** Said only while the project does not define this method itself. */
+  engineMethod?: [module: string, name: string];
+  /** Held back while the name ending here is still being typed. */
+  typedName?: Pos;
+  /** A perf hint: its severity depends on whether this method runs. */
+  runsIn?: { method: string | undefined };
+};
+
+// A file's own findings change only when it is parsed again.
+const foundByTree = new WeakMap<Tree, { ctx: Ctx; found: Found[] }>();
+
 export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return [];
@@ -201,7 +217,6 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
     }];
   }
   const out: unknown[] = [];
-  const severityAt: SeverityAt = tickReachability(ctx.ws);
 
   // Half-typed code is blanked or closed in the tree so the rest of the file
   // still parses. The error is that text, not everything it swallowed.
@@ -221,12 +236,55 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
     });
   }
 
+  let cached = foundByTree.get(tree);
+  if (cached?.ctx !== ctx) {
+    cached = { ctx, found: findIn(ctx, tree) };
+    foundByTree.set(tree, cached);
+  }
+
   // `Geometry.d` on the way to `distance` is not an unknown method yet. The
   // next edit elsewhere, or a save, ends the name.
   const typing = ctx.ws.typing?.uri === uri ? ctx.ws.typing.pos : null;
-  const stillTyped = (name: Node) => {
-    const { end } = nodeRange(name);
-    return end.line === typing?.line && end.character === typing.character;
+  const severity = tickGraph(ctx.ws);
+  for (const found of cached.found) {
+    const { diagnostic, engineMethod, typedName, runsIn } = found;
+    if (engineMethod && definedInWorkspace(ctx, ...engineMethod)) continue;
+    if (
+      typedName && typedName.line === typing?.line &&
+      typedName.character === typing.character
+    ) continue;
+    out.push(
+      runsIn
+        ? { ...diagnostic, severity: severity(runsIn.method) }
+        : diagnostic,
+    );
+  }
+  return out;
+};
+
+const findIn = (ctx: Ctx, tree: Tree): Found[] => {
+  const out: Record<string, unknown>[] = [];
+  const conditions = new Map<unknown, Omit<Found, "diagnostic">>();
+  /** Puts a condition on everything pushed since `from`. */
+  const onlyIf = (from: number, condition: Omit<Found, "diagnostic">) => {
+    for (const diagnostic of out.slice(from)) {
+      conditions.set(diagnostic, {
+        ...conditions.get(diagnostic),
+        ...condition,
+      });
+    }
+  };
+  // The perf rules ask for a severity as they fire. Note whose it is.
+  let asked: { method: string | undefined } | undefined;
+  const severityAt: SeverityAt = (node) => {
+    asked = { method: enclosingDefName(node) };
+    return 3;
+  };
+  const perf = (rule: typeof recursionRule, node: Node) => {
+    const from = out.length;
+    asked = undefined;
+    rule(node, out, severityAt);
+    if (asked) onlyIf(from, { runsIn: asked });
   };
 
   const visit = (node: Node) => {
@@ -241,6 +299,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
       });
     }
     unclosedBrackets(node, out);
+    const before = out.length;
 
     // Method validity — only asserted for receivers whose complete surface
     // we own (engine modules). `Array` etc. have core class methods beyond
@@ -256,14 +315,13 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
       const known = engineName !== null &&
         ctx.engine.validityReceivers.has(engineName) &&
         !dotEndsLine(node) &&
-        !(method && definedInWorkspace(ctx, engineName, method.text)) &&
         ctx.engine.api.get(engineName);
+      const from = out.length;
       if (known && method && !known.some((e) => e.label === method.text)) {
         // `Geometry.constants`, `Geometry.respond_to?(:x)`: mruby's own.
         if (
           !MODULE_ANSWERS.has(method.text) &&
-          !NATIVE_MODULE_METHODS.get(engineName)?.has(method.text) &&
-          !stillTyped(method)
+          !NATIVE_MODULE_METHODS.get(engineName)?.has(method.text)
         ) {
           out.push({
             range: nodeRange(method),
@@ -272,6 +330,7 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
             message:
               `\`${method.text}\` is not a method on ${engineName} (DragonRuby ${ctx.engine.label})`,
           });
+          onlyIf(from, { typedName: nodeRange(method).end });
         }
       } else if (known && method) {
         const matches = known.filter((e) => e.label === method.text);
@@ -546,14 +605,26 @@ export const diagnostics = (ctx: Ctx, uri: string): unknown[] => {
       }
     }
 
+    // A method the project defines on the module silences all of the above.
+    const engineCall = node.type === "call"
+      ? engineConstant(node.childForFieldName("receiver"))
+      : null;
+    const name = node.childForFieldName("method")?.text;
+    if (engineCall && name) {
+      onlyIf(before, { engineMethod: [engineCall, name] });
+    }
+
     mutationDuringIteration(node, out);
-    arrayPrimitivesRule(node, out, severityAt);
-    bulkConcatRule(node, out, severityAt);
-    recursionRule(node, out, severityAt);
-    unusedMapRule(node, out, severityAt);
+    perf(arrayPrimitivesRule, node);
+    perf(bulkConcatRule, node);
+    perf(recursionRule, node);
+    perf(unusedMapRule, node);
 
     for (let i = 0; i < node.namedChildCount; i++) visit(node.namedChild(i)!);
   };
   visit(tree.rootNode);
-  return out;
+  return out.map((diagnostic) => ({
+    diagnostic,
+    ...conditions.get(diagnostic),
+  }));
 };

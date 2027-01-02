@@ -189,6 +189,8 @@ Deno.test("a buffer the parser throws on still gets diagnostics and recovers", a
       position: { line: 1, character: 1 },
     });
     assertEquals(def?.length, 1);
+    // Diagnostics follow an edit once the editor is quiet.
+    await beat();
     assertEquals(published().at(-1).params.diagnostics, []);
 
     await sess.close();
@@ -720,5 +722,23 @@ Deno.test("deleting a directory drops the definitions under it", async () => {
     assertEquals(await targets(), 0);
     await editor.change(main, [{ text: "Subway\n" }]);
     assertEquals(await targets(), 1);
+  });
+});
+
+Deno.test("a burst of edits publishes diagnostics once", async () => {
+  await withProject({ "mygame/app/a.rb": SPIN }, async (editor, uri) => {
+    const a = uri("mygame/app/a.rb");
+    await editor.open(a, SPIN);
+    await severities(editor, a, [4]);
+    const count = () =>
+      editor.inbound.filter((m) =>
+        m.method === "textDocument/publishDiagnostics" && m.params.uri === a
+      ).length;
+    const before = count();
+    for (let i = 0; i < 5; i++) {
+      await editor.change(a, [{ text: `${SPIN}x = ${i}\n` }]);
+    }
+    await beat();
+    assertEquals(count() - before, 1);
   });
 });

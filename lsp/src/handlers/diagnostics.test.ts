@@ -1036,3 +1036,32 @@ describe("diagnostics — symbol keys, splats, and shape reads", () => {
     );
   });
 });
+
+describe("diagnostics — a file that did not change is not walked again", () => {
+  it("still answers for what changed elsewhere", () => {
+    const ctx = makeCtx(engine);
+    const a = "file:///a.rb";
+    const b = "file:///b.rb";
+    ctx.ws.indexFile(a, "def spin\n  spin\n  Geometry.nope\nend\n");
+    ctx.ws.indexFile(b, "\n");
+    const severities = () =>
+      (diagnostics(ctx, a) as Diag[]).map((d) => d.severity).sort();
+    assertEquals(severities(), [2, 4]);
+
+    const tree = ctx.ws.fileTree(a)!;
+    const root = tree.rootNode;
+    let walks = 0;
+    Object.defineProperty(tree, "rootNode", {
+      get: () => (walks++, root),
+    });
+    // `tick` reaches `spin`, and the project now has `Geometry.nope`.
+    ctx.ws.indexFile(
+      b,
+      "def tick args\n  spin\nend\nmodule Geometry\n  def self.nope\n  end\nend\n",
+    );
+    assertEquals(severities(), [3]);
+    ctx.ws.indexFile(b, "\n");
+    assertEquals(severities(), [2, 4]);
+    assertEquals(walks, 0);
+  });
+});
