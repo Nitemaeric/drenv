@@ -351,7 +351,7 @@ const withoutOpenAbove = (
 
 /** The signature of the call that `token`, blanked in the workspace tree,
  * leaves waiting for an argument: the buffer is parsed again as typed, with a
- * name at the cursor. This is the one parse a request may cost. */
+ * name at the cursor, and `closers` after it. */
 const pendingSignature = (
   ctx: Ctx,
   uri: string,
@@ -359,6 +359,7 @@ const pendingSignature = (
   text: string,
   token: Waiting,
   pos: Pos,
+  closers = "",
 ): unknown => {
   const offset = offsetOf(text, pos);
   const name = token.kind === "name";
@@ -371,7 +372,7 @@ const pendingSignature = (
   const typed = withoutOpenAbove(tree, text, token.end, token.row);
   const patched = parseAside(
     tree,
-    typed.slice(0, offset) + PENDING + space + typed.slice(offset),
+    typed.slice(0, offset) + PENDING + space + closers + typed.slice(offset),
   );
   if (!patched) return null;
   try {
@@ -452,12 +453,182 @@ const commandSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
   return call ? signCall(ctx, uri, call, pos) : null;
 };
 
-export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
+/** What closes the `#{` the line is left in, inside a string not closed yet:
+ * the open brackets, the `}` and the quote. Null anywhere else. */
+const openInterpolation = (line: string): string | null => {
+  const open: string[] = [];
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i]!;
+    const top = open.at(-1);
+    if (top === '"' || top === "'") {
+      if (ch === "\\") i++;
+      else if (ch === top) open.pop();
+      else if (top === '"' && ch === "#" && line[i + 1] === "{") {
+        open.push("}");
+        i++;
+      }
+    } else if (ch === "#") return null;
+    else if (ch === '"' || ch === "'") open.push(ch);
+    else if ("([{".includes(ch)) open.push(")]}"["([{".indexOf(ch)]!);
+    else if (ch === top) open.pop();
+  }
+  return open.includes("}") && open.includes('"')
+    ? open.reverse().join("")
+    : null;
+};
+
+/** Signature help inside `"#{…` before the string is closed: the tree holds
+ * none of it, so the buffer is parsed again with it closed. */
+const stringSignature = (ctx: Ctx, uri: string, pos: Pos): unknown => {
+  const tree = ctx.ws.fileTree(uri);
+  const text = ctx.ws.fileText(uri);
+  if (!tree || text === undefined) return null;
+  const line = text.split("\n")[pos.line] ?? "";
+  const closers = openInterpolation(line.slice(0, pos.character));
+  if (!closers || line.slice(pos.character).trim()) return null;
+  const offset = offsetOf(text, pos);
+  const waiting = waitingText(
+    text,
+    text.slice(0, offset).trimEnd().length,
+    pos.line,
+  );
+  const named = waiting?.kind === "name" || waiting?.kind === "keyword";
+  if (waiting && !(named && waiting.end === offset)) {
+    return pendingSignature(ctx, uri, tree, text, waiting, pos, closers);
+  }
+  const patched = parseAside(
+    tree,
+    text.slice(0, offset) + closers + text.slice(offset),
+  );
+  if (!patched) return null;
+  try {
+    return enclosingSignature(ctx, uri, patched, pos);
+  } finally {
+    patched.delete();
+  }
+};
+
+/** A writer or index call the cursor is giving an argument to: `x.hp = |`,
+ * `x[|`, `x[1] = |`. `column` is where its receiver ends, `active` the
+ * argument, `value` what is typed after the `[` or `=`. */
+type Written = {
+  method: string;
+  column: number;
+  active: number;
+  value: string;
+};
+
+const writtenAt = (line: string): Written | null => {
+  // Strings hold no brackets. A quote left over is the one the cursor is in.
+  const code = line.replace(
+    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g,
+    (s) => "s".repeat(s.length),
+  );
+  if (/["'#]|^\s*def\b/.test(code)) return null;
+  /** The `[` that the text before `end` is left inside, and its commas. */
+  const bracket = (end: number): { at: number; commas: number } | null => {
+    let depth = 0;
+    let commas = 0;
+    for (let i = end - 1; i >= 0; i--) {
+      const ch = code[i]!;
+      if (")]}".includes(ch)) depth++;
+      else if ("([{".includes(ch)) {
+        if (depth-- === 0) return ch === "[" ? { at: i, commas } : null;
+      } else if (ch === "," && depth === 0) commas++;
+    }
+    return null;
+  };
+  // `x[` reads an element. `puts [` is an array.
+  const indexes = (at: number) => /[\p{L}\p{N}_)\]}]$/u.test(code.slice(0, at));
+  let depth = 0;
+  let commas = 0;
+  for (let i = code.length - 1; i >= 0; i--) {
+    const ch = code[i]!;
+    const value = code.slice(i + 1);
+    if (")]}".includes(ch)) depth++;
+    else if ("([{".includes(ch)) {
+      if (depth > 0) depth--;
+      else if (ch === "[" && indexes(i)) {
+        return { method: "[]", column: i, active: commas, value };
+      } // `x.hp=(|`
+      else if (ch !== "(" || !/=\s*$/.test(code.slice(0, i))) return null;
+    } else if (depth > 0) continue;
+    else if (ch === ",") commas++;
+    else if (ch === ";") return null;
+    else if (
+      ch === "=" && !/[=<>!+\-*\/%|&^~]$/.test(code.slice(0, i)) &&
+      !/^[=~>]/.test(value)
+    ) {
+      if (commas > 0) return null;
+      const left = code.slice(0, i).trimEnd();
+      const name = /(?:&\.|\.)([\p{L}_][\p{L}\p{N}_]*)$/u.exec(left);
+      if (name) {
+        return { method: `${name[1]}=`, column: name.index, active: 0, value };
+      }
+      const inner = left.endsWith("]") ? bracket(left.length - 1) : null;
+      if (!inner || !indexes(inner.at)) return null;
+      const empty = !left.slice(inner.at + 1, -1).trim();
+      return {
+        method: "[]=",
+        column: inner.at,
+        active: empty ? 0 : inner.commas + 1,
+        value,
+      };
+    }
+  }
+  return null;
+};
+
+/** The expression of the tree that ends at this column. */
+const endingAt = (tree: Tree, row: number, column: number): Node | null => {
+  let node = tree.rootNode.descendantForPosition(
+    { row, column: Math.max(0, column - 1) },
+    { row, column },
+  );
+  const ends = (n: Node) =>
+    n.endPosition.row === row && n.endPosition.column === column;
+  if (!node || !ends(node)) return null;
+  while (
+    node.parent && ends(node.parent) &&
+    /^(call|element_reference|scope_resolution|parenthesized_statements)$/
+      .test(node.parent.type)
+  ) node = node.parent;
+  // The `)` or `]` that ends a call stands for the call.
+  return node.isNamed ? node : node.parent;
+};
+
+const writtenSignature = (
+  ctx: Ctx,
+  uri: string,
+  written: Written,
+  pos: Pos,
+): unknown => {
   const tree = ctx.ws.fileTree(uri);
   if (!tree) return null;
-  const command = commandSignature(ctx, uri, pos);
-  if (command) return command;
+  const recv = endingAt(tree, pos.line, written.column);
+  if (!recv || engineChain(ctx, uri, recv)) return null;
+  const def = memberDef(ctx, uri, recv, recv, written.method);
+  return def
+    ? renderUser(
+      ctx,
+      uri,
+      def,
+      recv,
+      pos,
+      `${recv.text}.${written.method}`,
+      written.active,
+    )
+    : null;
+};
 
+/** The signature of the nearest call of the tree whose arguments hold the
+ * cursor, else of the call just before it. */
+const enclosingSignature = (
+  ctx: Ctx,
+  uri: string,
+  tree: Tree,
+  pos: Pos,
+): unknown => {
   const at = (column: number): Node | null =>
     tree.rootNode.descendantForPosition({
       row: pos.line,
@@ -475,6 +646,22 @@ export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
     node = callFrom(node.parent);
   }
   return node ? signCall(ctx, uri, node, pos) : null;
+};
+
+export const signatureHelp = (ctx: Ctx, uri: string, pos: Pos): unknown => {
+  const tree = ctx.ws.fileTree(uri);
+  if (!tree) return null;
+  const line = ctx.ws.fileText(uri)?.split("\n")[pos.line] ?? "";
+  const written = writtenAt(line.slice(0, pos.character));
+  // `x.hp = take |` may be typing an argument of `take`, not of `hp=`.
+  const command = !!written &&
+    /[\p{L}\p{N}_?!][ \t]+(?![-=+*\/<>&|?:.,)\]}])/u.test(
+      written.value.trimStart(),
+    );
+  const own = () => written && writtenSignature(ctx, uri, written, pos);
+  return (!command && own()) || stringSignature(ctx, uri, pos) ||
+    commandSignature(ctx, uri, pos) ||
+    enclosingSignature(ctx, uri, tree, pos) || own() || null;
 };
 
 /** The signature of this call, with the parameter being typed at `pos`. A
@@ -939,6 +1126,8 @@ const renderUser = (
   call: Node,
   pos: Pos,
   head: string,
+  /** The argument being typed, where `call` has no argument list to say. */
+  argument?: number,
 ): unknown => {
   const { resolver } = ctx;
   const overloads = target.tags?.overloads ?? [];
@@ -947,7 +1136,11 @@ const renderUser = (
   let written: string[];
   let ret: string | undefined;
   if (overloads.length) {
-    const sig = pickOverload(overloads, call, pos, reads(ctx, uri, pos));
+    const sig = argument === undefined
+      ? pickOverload(overloads, call, pos, reads(ctx, uri, pos))
+      : overloads.length === 1
+      ? overloads[0]!
+      : null;
     if (!sig) return null;
     pieces = sig.params.map((p) => pieceOf(p.name, p.label, p.type));
     written = sig.params.map((p) => p.label);
@@ -963,13 +1156,15 @@ const renderUser = (
   // `new` returns the instance, whatever `initialize` does.
   if (target.name === "initialize" && head !== "super") ret = undefined;
 
-  const active = activeParameter(
-    written,
-    call,
-    pos,
-    reads(ctx, uri, pos),
-    arrowKey(ctx, uri, pos),
-  );
+  const active = argument === undefined
+    ? activeParameter(
+      written,
+      call,
+      pos,
+      reads(ctx, uri, pos),
+      arrowKey(ctx, uri, pos),
+    )
+    : positionalSlot(written.map(paramKind), argument) ?? written.length;
   const arrow = ret ? ` → ${formatType(ret)}` : "";
   const doc = target.doc
     ? {
@@ -1026,6 +1221,41 @@ const superSignature = (
   return def ? renderUser(ctx, uri, def, call, pos, "super") : null;
 };
 
+/** The project method that a call of `method` on `recv` at `call` runs. */
+const memberDef = (
+  ctx: Ctx,
+  uri: string,
+  call: Node,
+  recv: Node,
+  method: string,
+): Def | undefined => {
+  const { resolver } = ctx;
+  const bare = unwrapParens(recv) ?? recv;
+  // `(Game)::Host` and `(Foo::Bar)` name that class. `Game::(Host)` is a call.
+  // `HERO = Player.new` is an instance.
+  const at = resolver.receiverClass(uri, recv);
+  if (bare.type === "self") return selfMethod(ctx, uri, call, method);
+  if (at?.singleton) {
+    return settled(
+      constructors(ctx, uri, call) ??
+        resolver.nearestMethods(at.cls, method, true),
+      uri,
+    );
+  }
+  const guess = resolver.receiverType(uri, recv);
+  const arms = guess?.classes ?? (guess?.class ? [guess.class] : []);
+  const found: Def[] = [];
+  for (const cls of arms) {
+    if (!cls || CORE_CLASSES.has(cls)) continue;
+    const copies = resolver.nearestMethods(cls, method);
+    if (copies.length === 0) continue;
+    const hit = settled(copies, uri);
+    if (!hit) return undefined;
+    found.push(hit);
+  }
+  return new Set(found).size === 1 ? found[0] : undefined;
+};
+
 const userSignature = (
   ctx: Ctx,
   uri: string,
@@ -1035,34 +1265,8 @@ const userSignature = (
   method: string,
   pos: Pos,
 ): unknown => {
-  const { resolver } = ctx;
-  let def: Def | undefined;
-  const bare = unwrapParens(recv) ?? recv;
-  // `(Game)::Host` and `(Foo::Bar)` name that class. `Game::(Host)` is a call.
-  // `HERO = Player.new` is an instance.
-  const at = resolver.receiverClass(uri, recv);
-  if (bare.type === "self") {
-    def = selfMethod(ctx, uri, call, method);
-  } else if (at?.singleton) {
-    def = settled(
-      constructors(ctx, uri, call) ??
-        resolver.nearestMethods(at.cls, method, true),
-      uri,
-    );
-  } else {
-    const guess = resolver.receiverType(uri, recv);
-    const arms = guess?.classes ?? (guess?.class ? [guess.class] : []);
-    const found: Def[] = [];
-    for (const cls of arms) {
-      if (!cls || CORE_CLASSES.has(cls)) continue;
-      const copies = resolver.nearestMethods(cls, method);
-      if (copies.length === 0) continue;
-      const hit = settled(copies, uri);
-      if (!hit) return null;
-      found.push(hit);
-    }
-    if (new Set(found).size === 1) def = found[0];
-  }
-  if (!def) return null;
-  return renderUser(ctx, uri, def, call, pos, `${receiver}.${method}`);
+  const def = memberDef(ctx, uri, call, recv, method);
+  return def
+    ? renderUser(ctx, uri, def, call, pos, `${receiver}.${method}`)
+    : null;
 };

@@ -1612,3 +1612,59 @@ end
     }
   });
 });
+
+describe("signature help for writers, index calls and open strings", () => {
+  const SRC = (body: string) =>
+    `class Player
+  attr_accessor :hp
+  def [](i); end
+  def []=(i, v); end
+  def m(a, b); end
+end
+def take(n); end
+def tick args
+  pl = Player.new
+  i = 1
+${body}
+end
+`;
+  const sig = (body: string) => helpIn({ "main.rb": SRC(body) }).sig;
+
+  it("signs them", () => {
+    for (
+      const [line, want] of [
+        ["pl.hp = ‸", "pl.hp=(hp) @0"],
+        ["pl.hp=‸", "pl.hp=(hp) @0"],
+        ["pl.hp=(‸)", "pl.hp=(hp) @0"],
+        ["pl.hp = 1 + ‸", "pl.hp=(hp) @0"],
+        ["pl[‸]", "pl.[](i) @0"],
+        ["pl[‸", "pl.[](i) @0"],
+        ["pl[i ‸]", "pl.[](i) @0"],
+        ["pl[1] = ‸", "pl.[]=(i, v) @1"],
+        ["pl.[](‸)", "pl.[](i) @0"],
+        ["take(pl[‸])", "pl.[](i) @0"],
+        ["pl[take(‸)]", "take(n) @0"],
+        ["pl.hp = take ‸", "take(n) @0"],
+        ['s = "#{pl.m(1,‸', "pl.m(a, b) @1"],
+        ['s = "#{pl.m(‸', "pl.m(a, b) @0"],
+        ['s = "#{pl.m(1‸', "pl.m(a, b) @0"],
+        ['s = "a #{1} #{pl.m 1, ‸', "pl.m(a, b) @1"],
+      ]
+    ) assertEquals(sig(`  ${line}`), want, line);
+  });
+
+  it("stays quiet where there is no such call", () => {
+    for (
+      const line of [
+        "pl.hp == ‸",
+        "pl.hp += ‸",
+        "x = ‸",
+        "x = [‸]",
+        "take [‸]",
+        "# pl[‸",
+        's = "pl[‸"',
+        "a = [1]\n  a[‸]",
+      ]
+    ) assertEquals(sig(`  ${line}`)?.startsWith("pl.") ?? false, false, line);
+  });
+});
