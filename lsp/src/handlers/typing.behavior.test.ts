@@ -672,3 +672,33 @@ describe("a hash that gets the missing keys later", () => {
     }
   });
 });
+
+describe("a local that holds a hash, or something unknown", () => {
+  const menuOf = async (body: string) =>
+    (await given({
+      "app/main.rb": `def tick args\n  ${body.replaceAll("\n", "\n  ")}\nend\n`,
+    })).complete();
+  const LOOP = (start: string, on: string) =>
+    `min = ${start}\nfor p in points\n  min = p if p.x < 1\nend\n${on}`;
+
+  it("offers the hash's keys, and no class", async () => {
+    const menu = await menuOf(LOOP("{ x: 1, y: 2 }", "min.‸"));
+    assertEquals(menu.top(2), ["x", "y"]);
+    assertEquals([menu.has("nil?"), menu.has("each_pair")], [true, false]);
+    assertEquals(
+      (await menuOf("h = { x: 1, a: 1 }\nh = { x: 2 } if c\nh = go if d\nh.‸"))
+        .top(2),
+      ["x", "nil?"],
+    );
+  });
+
+  it("not where another value is no hash", async () => {
+    for (
+      const body of [
+        "h = { x: 1 }\nh = 's' if c\nh = go if d\nh.‸",
+        LOOP("compute", "min.‸"),
+        "h = { x: 1 }\nh = go\nh.‸",
+      ]
+    ) assertEquals((await menuOf(body)).has("x"), false, body);
+  });
+});

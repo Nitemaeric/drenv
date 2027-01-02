@@ -300,6 +300,15 @@ export const completion = (ctx: Ctx, uri: string, pos: Pos): unknown[] => {
         ], typed);
       }
     }
+    // It can be a hash: its keys, and no class.
+    const keys = guess ? [] : resolver.possibleKeys(uri, recv);
+    fields.push(
+      ...keys.filter((key) => !HASH_METHODS.has(key)).map((label) => ({
+        label,
+        kind: 5, // Field
+        detail: "hash key",
+      })),
+    );
     if (fields.length > 0) {
       return ranked([{ origin: "user", items: fields }, objectGroup()], typed);
     }

@@ -2953,6 +2953,24 @@ export class Resolver implements ConstResolver {
     return read(reach) ? { values, param } : null;
   }
 
+  /** The keys of the hashes the local `receiver` can hold, where what else it
+   * can hold is not known: `min = { x: 0 }`, then `min = p` in a loop. Those
+   * every such hash has. Empty when one of its values is no hash. */
+  possibleKeys(uri: string, receiver: Node): string[] {
+    const scope = receiver.type === "identifier"
+      ? localScope(receiver, receiver.text)
+      : null;
+    if (!scope) return [];
+    const { flow, reach, isParam } = this.#reaching(uri, scope, receiver);
+    const local = { uri, scope, name: receiver, flow, isParam };
+    const guesses = reach.writes.map((w) => this.#typeLocalWrite(local, w))
+      .filter((g) => g && g.class !== "NilClass");
+    if (guesses.some((g) => g!.class !== "Hash")) return [];
+    return (guesses[0]?.keys ?? []).filter((key) =>
+      guesses.every((g) => g!.keys?.includes(key))
+    );
+  }
+
   /** Whether `name` is a local of the scope it is in. */
   isLocal(uri: string, name: Node): boolean {
     const scope = localScope(name, name.text);
