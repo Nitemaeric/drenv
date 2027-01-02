@@ -1408,3 +1408,45 @@ end
     assertEquals(at("CLONE", "self.new(‸)").sig, "self.new(top_level) @0");
   });
 });
+
+describe("signature help before an argument not written yet", () => {
+  const FILE = (line: string, after: string) =>
+    `class Player
+  def two(a, b, c = 1); end
+end
+class Game
+  def own(x, y); end
+  def tick
+    pl = Player.new
+${line}${after}  end
+end
+`;
+  const PLACES = ["\n", "\n\n", "\n    x = 1\n"];
+  const sig = (line: string, after: string) =>
+    helpIn({ "main.rb": FILE(line, after) }).sig;
+
+  it("signs a call ending in a comma or `(`, wherever it is in the body", () => {
+    const two = "pl.two(a, b, c = 1)";
+    for (
+      const [line, want] of [
+        ["    pl.two 1,‸", `${two} @1`],
+        ["    pl.two 1, ‸", `${two} @1`],
+        ["    pl.two 1,\n      ‸", `${two} @1`],
+        ["    pl.two 1,\n      2,‸", `${two} @2`],
+        ["    x = pl.two 1,‸", `${two} @1`],
+        ["    return pl.two 1,‸", `${two} @1`],
+        ["    own 1,‸", "own(x, y) @1"],
+        ["    pl.two(1,‸", `${two} @1`],
+        ["    pl.two(1,\n      ‸", `${two} @1`],
+        ["    pl.two(\n      ‸", `${two} @0`],
+        ["    pl.two(\n      1,\n      ‸", `${two} @1`],
+        ["    own(1,‸", "own(x, y) @1"],
+        ["    own(1,\n      ‸", "own(x, y) @1"],
+      ]
+    ) {
+      for (const after of PLACES) {
+        assertEquals(sig(line, after), want, JSON.stringify(line + after));
+      }
+    }
+  });
+});
